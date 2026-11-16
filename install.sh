@@ -170,7 +170,25 @@ if grep -q 'OWNER/PILOT-REPO' orbi.toml; then
     printf 'orbi install: invalid GitHub repository: %s\n' "$source_repo" >&2
     exit 1
   fi
-  sed -i.bak "s#OWNER/PILOT-REPO#$source_repo#; /OWNER\\/BACKLOG-REPO/d" orbi.toml && rm -f orbi.toml.bak
+  # The Orbi checkout is the deployment home, not the task-pool
+  # checkout: `orbi setup` requires repo_dir to be a clone of the first
+  # source repo, so leaving the example's `repo_dir = "."` ends setup
+  # with `origin remote repo mismatch` for every repository except
+  # Orbi's own (Issue #322). Clone the task-pool repo next to the
+  # source, under its owner so two owners' same-named repositories
+  # never share a path, and point the config at both. The clone comes first: when it
+  # fails, the placeholder stays and the next run asks again.
+  task_repo_dir="$ORBI_HOME/repos/$source_repo"
+  if [ ! -e "$task_repo_dir/.git" ]; then
+    with_timeout 300 git clone "git@github.com:$source_repo.git" "$task_repo_dir"
+  fi
+  sed -i.bak \
+    -e "s#OWNER/PILOT-REPO#$source_repo#" \
+    -e '/OWNER\/BACKLOG-REPO/d' \
+    -e "s#^repo_dir = \"\\.\"#repo_dir = \"$task_repo_dir\"#" \
+    -e "s#^\\# deploy_home = \"/path/to/orbi\"#deploy_home = \"$ORBI_SRC\"#" \
+    -e "s#^workspace_root = \"\\.\\.\"#workspace_root = \"$ORBI_HOME/repos/${source_repo%%/*}\"#" \
+    orbi.toml && rm -f orbi.toml.bak
 fi
 
 # uv's tool bin directory may not be in PATH in the shell running curl|bash.
