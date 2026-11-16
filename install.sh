@@ -160,7 +160,9 @@ fi
 # repo before setup validates GitHub access; read from the terminal because
 # stdin is the installer itself in a curl | bash invocation.
 if grep -q 'OWNER/PILOT-REPO' orbi.toml; then
-  if [ ! -r /dev/tty ]; then
+  # Open the terminal instead of testing `-r`: the device node is
+  # world-readable with or without a controlling terminal (Issue #322).
+  if ! { : </dev/tty; } 2>/dev/null; then
     printf 'orbi install: cannot collect the GitHub repository without a terminal\n' >&2
     exit 1
   fi

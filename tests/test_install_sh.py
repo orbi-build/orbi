@@ -245,9 +245,10 @@ esac
 ORBI_SETUP_STUB = '#!/bin/sh\necho "$*" > "{marker}"\n'
 
 
-def run_install_at_a_terminal(tmp_path: Path, typed: str):
+def run_install_at_a_terminal(tmp_path: Path, typed: str | None):
     """Run the real script with a controlling terminal that types
-    `typed`: the repository prompt reads /dev/tty, never stdin."""
+    `typed`: the repository prompt reads /dev/tty, never stdin. With
+    `typed=None` the script gets a new session and no terminal at all."""
     home = tmp_path / "home"
     home.mkdir()
     git_log = tmp_path / "git.log"
@@ -273,9 +274,11 @@ def run_install_at_a_terminal(tmp_path: Path, typed: str):
             ["/bin/bash", str(INSTALL_SH)],
             env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True, start_new_session=True,
-            preexec_fn=lambda: fcntl.ioctl(slave, termios.TIOCSCTTY, 0),
+            preexec_fn=None if typed is None else (
+                lambda: fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+            ),
         )
-        os.write(master, typed.encode())
+        os.write(master, (typed or "").encode())
         _stdout, stderr = process.communicate(timeout=60)
     finally:
         os.close(master)
@@ -314,6 +317,26 @@ def test_a_failed_task_pool_clone_leaves_the_prompt_for_the_next_run(tmp_path):
     )
     assert returncode == 128
     assert clones[-1][0] == "git@github.com:acme/broken.git"
+    config = (orbi_home / "src" / "orbi.toml").read_text(encoding="utf-8")
+    assert "OWNER/PILOT-REPO" in config
+    assert not setup_marker.exists()
+
+
+def test_no_terminal_names_the_terminal_instead_of_a_raw_open_error(tmp_path):
+    # Issue #322: `[ -r /dev/tty ]` only reads the device node's
+    # permission bits, which are world-readable with or without a
+    # controlling terminal, so the guard never fired and the prompt died
+    # with bash's own `/dev/tty: No such device or address`.
+    returncode, stderr, orbi_home, _clones, setup_marker = (
+        run_install_at_a_terminal(tmp_path, None)
+    )
+    assert returncode == 1
+    assert (
+        "orbi install: cannot collect the GitHub repository without a "
+        "terminal" in stderr
+    )
+    assert "/dev/tty:" not in stderr
+    assert "GitHub task-pool repository" not in stderr
     config = (orbi_home / "src" / "orbi.toml").read_text(encoding="utf-8")
     assert "OWNER/PILOT-REPO" in config
     assert not setup_marker.exists()
