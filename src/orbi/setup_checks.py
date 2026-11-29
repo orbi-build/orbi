@@ -1,8 +1,9 @@
 """The prerequisite checks of `orbi setup` and `orbi check`.
 
 Extracted from :mod:`orbi.pilot_setup` (Issue #1861): every independent
-gate step lives here — the required commands and the scheduler user
-session, `gh auth`, the per-repo access/permission check (including the
+gate step lives here — the required commands and the `gh` version
+floor (Issue #2497), the scheduler user session, `gh auth`, the
+per-repo access/permission check (including the
 installation-token label probe), and the machine check sequence that
 `orbi check` runs first. The Pi prerequisite — its ONE probe, its
 findings and the `pi_executable` read — lives in :mod:`orbi.pi_exec`
@@ -23,7 +24,7 @@ import shutil
 import sys
 from uuid import uuid4
 
-from orbi import cli_source, pi_exec, scheduler
+from orbi import cli_source, gh_version, pi_exec, scheduler
 from orbi.config import PI_EXECUTABLE_DEFAULT
 from orbi.journal import quote_value
 from orbi.setup_config import SetupError
@@ -189,6 +190,16 @@ def session_unavailable_message(sched, detail: str) -> str:
     )
 
 
+def _setup_finding(check: str, reason: str, fix: str, _docs: str) -> SetupError:
+    """The setup gate's single-line finding for a check probe.
+
+    ``SetupError`` carries no structured reason/fix/docs triple, so —
+    like the missing-command guidance — the repair goes inline; the
+    finding's own fix text already names the official install source.
+    """
+    return SetupError(f"{reason} — {fix}")
+
+
 def check_commands(run_command, unit_name: str | None = None,
                    *, sched=None) -> dict:
     """Verify the required commands and the scheduler user session.
@@ -198,10 +209,12 @@ def check_commands(run_command, unit_name: str | None = None,
     checked explicitly because the CLI editable step calls
     ``uv tool install``); a missing command fails fast with the
     actionable install guidance for that command (``COMMAND_INSTALL_
-    HINTS``). The platform scheduler's user session must be reachable
-    (the scheduler's ``probe_args`` must succeed — a machine without
-    systemd/launchd or a headless session without a user session fails
-    fast with the concrete reason).
+    HINTS``). The installed ``gh`` must also meet the documented
+    minimum (Issue #2497: Ubuntu 24.04's 2.45.0 used to pass setup and
+    fail every tick). The platform scheduler's user session must be
+    reachable (the scheduler's ``probe_args`` must succeed — a machine
+    without systemd/launchd or a headless session without a user session
+    fails fast with the concrete reason).
     No mutation happens here.
     """
     try:
@@ -217,6 +230,7 @@ def check_commands(run_command, unit_name: str | None = None,
                 f"{install_hint(name)}"
             )
         paths[name] = path
+    gh_version.check_gh_version(run_command, _setup_finding, DOCS_LINKS)
     try:
         run_command(sched.probe_args(unit_name))
     except Exception as exc:
@@ -410,6 +424,7 @@ def run_machine_checks(*, run_command, collect_failures: bool = False, pi_execut
         failures.append(failure)
         sched = None
 
+    present: set[str] = set()
     for name in REQUIRED_COMMANDS:
         if shutil.which(name) is None:
             failure = CheckError(
@@ -421,7 +436,15 @@ def run_machine_checks(*, run_command, collect_failures: bool = False, pi_execut
                 raise failure
             failures.append(failure)
         else:
+            present.add(name)
             lines.append(f"check=command ok name={name}")
+
+    # Issue #2497: the installed gh must meet the documented minimum —
+    # a missing gh already carried the commands finding above.
+    if "gh" in present:
+        record(lambda: gh_version.check_gh_version(
+            run_command, CheckError, DOCS_LINKS,
+        ))
 
     if sched is not None:
         def check_session():
