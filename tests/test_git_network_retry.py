@@ -243,3 +243,121 @@ def test_git_network_command_does_not_retry_non_git_commands(monkeypatch):
     with pytest.raises(subprocess.CalledProcessError):
         runner.run_git_network_command(["gh", "pr", "create"], command_runner=fake_run)
     assert len(calls) == 1
+
+
+def _push_command() -> list[str]:
+    return ["git", "push", "origin", "HEAD:orbi/owner-repo-issue-1"]
+
+
+def test_git_push_and_fetch_keep_separate_budgets():
+    """Issue #2354: a push runs the repository's pre-push hooks first.
+
+    The hook is local work (a test suite, a type check), not a stalled
+    transport, so a push gets its own longer budget while an ordinary
+    fetch / remote query keeps the short network one.
+    """
+    budgets = {}
+
+    def fake_run(command, **kwargs):
+        budgets[command[1]] = kwargs["timeout"]
+        return "ok"
+
+    journal.run_git_network_command(
+        ["git", "fetch", "origin", "main"], command_runner=fake_run,
+    )
+    journal.run_git_network_command(_push_command(), command_runner=fake_run)
+
+    assert budgets["fetch"] == journal.GIT_NETWORK_TIMEOUT_SECONDS
+    assert budgets["push"] == journal.GIT_PUSH_TIMEOUT_SECONDS
+    assert journal.GIT_PUSH_TIMEOUT_SECONDS > journal.GIT_NETWORK_TIMEOUT_SECONDS
+
+
+def test_git_push_transient_transport_failure_retries_on_the_push_budget(
+    monkeypatch, caplog,
+):
+    """The existing transport retry still applies, with the push budget."""
+    calls, sleeps = [], []
+
+    def fake_run(command, **kwargs):
+        calls.append(kwargs)
+        if len(calls) < 3:
+            raise subprocess.CalledProcessError(
+                128, command,
+                stderr="fatal: unable to access 'https://github.com/o/r.git/': "
+                       "Connection timed out",
+            )
+        return "ok"
+
+    monkeypatch.setattr(runner.time, "sleep", sleeps.append)
+    with caplog.at_level("WARNING", logger="orbi.bootstrap"):
+        assert journal.run_git_network_command(
+            _push_command(), command_runner=fake_run,
+        ) == "ok"
+
+    assert len(calls) == 3
+    assert all(
+        call["timeout"] == journal.GIT_PUSH_TIMEOUT_SECONDS for call in calls
+    )
+    assert sleeps == [1, 2]
+    assert caplog.text.count("git_network_retry") == 2
+
+
+def test_pre_push_hook_rejection_is_not_retried_and_keeps_its_output(
+    monkeypatch,
+):
+    """A hook that REFUSES the push is a real failure, not a network blip.
+
+    The hook's own message stays in the stderr the failure report reads.
+    """
+    calls = []
+    stderr = (
+        "pre-push checks failed: 3 tests failed\n"
+        "error: failed to push some refs to 'git@github.com:o/r.git'"
+    )
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        raise subprocess.CalledProcessError(1, command, stderr=stderr)
+
+    monkeypatch.setattr(runner.time, "sleep", lambda _: pytest.fail("slept"))
+    with pytest.raises(subprocess.CalledProcessError) as caught:
+        journal.run_git_network_command(
+            _push_command(), command_runner=fake_run,
+        )
+
+    assert len(calls) == 1
+    assert caught.value.stderr == stderr
+
+
+def test_git_push_timeout_diagnostics_name_the_push_budget(
+    monkeypatch, caplog,
+):
+    """When the push budget is really exhausted, the journal says which one."""
+    calls, sleeps = [], []
+
+    def fake_run(command, **kwargs):
+        calls.append(kwargs)
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    monkeypatch.setattr(runner.time, "sleep", sleeps.append)
+    with caplog.at_level("WARNING", logger="orbi.bootstrap"):
+        with pytest.raises(subprocess.TimeoutExpired) as caught:
+            journal.run_git_network_command(
+                _push_command(), command_runner=fake_run,
+            )
+
+    assert len(calls) == 3
+    assert all(
+        call["timeout"] == journal.GIT_PUSH_TIMEOUT_SECONDS for call in calls
+    )
+    assert caught.value.timeout == journal.GIT_PUSH_TIMEOUT_SECONDS
+    assert (
+        f"command timed out after {journal.GIT_PUSH_TIMEOUT_SECONDS}s"
+        in caplog.text
+    )
+    # Never the fetch budget: the diagnostic must not misreport a push.
+    assert (
+        f"command timed out after {journal.GIT_NETWORK_TIMEOUT_SECONDS}s"
+        not in caplog.text
+    )
+

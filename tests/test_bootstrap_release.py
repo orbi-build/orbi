@@ -1329,8 +1329,9 @@ def test_prepare_release_version_updates_sources_and_commits(tmp_path, monkeypat
         "GIT_COMMITTER_NAME": "orbi-build[bot]",
         "GIT_COMMITTER_EMAIL": "327503608+orbi-build[bot]@users.noreply.github.com",
     }
+    # A push carries the push budget: its pre-push hooks run first (#2354).
     assert calls[2] == (["git", "push", "origin", "HEAD:refs/heads/main"], {
-        "cwd": work, "timeout": journal.GIT_NETWORK_TIMEOUT_SECONDS,
+        "cwd": work, "timeout": journal.GIT_PUSH_TIMEOUT_SECONDS,
     })
     assert calls[3] == (["git", "rev-parse", "HEAD"], {"cwd": work})
 
@@ -1359,8 +1360,9 @@ def test_prepare_release_version_updates_pyproject_without_orbi_init(
     assert commit_call[0] == [
         "git", "commit", "-m", "chore: prepare release v0.1.0",
     ]
+    # A push carries the push budget: its pre-push hooks run first (#2354).
     assert calls[2] == (["git", "push", "origin", "HEAD:refs/heads/main"], {
-        "cwd": work, "timeout": journal.GIT_NETWORK_TIMEOUT_SECONDS,
+        "cwd": work, "timeout": journal.GIT_PUSH_TIMEOUT_SECONDS,
     })
     assert calls[3] == (["git", "rev-parse", "HEAD"], {"cwd": work})
 
@@ -1390,8 +1392,9 @@ def test_prepare_release_version_updates_package_json(tmp_path, monkeypatch):
     assert commit_call[1]["env"]["GIT_AUTHOR_EMAIL"] == (
         "327503608+orbi-build[bot]@users.noreply.github.com"
     )
+    # A push carries the push budget: its pre-push hooks run first (#2354).
     assert calls[2] == (["git", "push", "origin", "HEAD:refs/heads/main"], {
-        "cwd": work, "timeout": journal.GIT_NETWORK_TIMEOUT_SECONDS,
+        "cwd": work, "timeout": journal.GIT_PUSH_TIMEOUT_SECONDS,
     })
     assert calls[3] == (["git", "rev-parse", "HEAD"], {"cwd": work})
 
@@ -2982,7 +2985,7 @@ def test_process_release_success_end_to_end(monkeypatch):
     )
     assert (["git", "push", "origin", "refs/tags/v0.3.0"], {
         "cwd": Path("/r"),
-        "timeout": journal.GIT_NETWORK_TIMEOUT_SECONDS,
+        "timeout": journal.GIT_PUSH_TIMEOUT_SECONDS,
     }) in state["commands"]
     assert not any("--force" in c or "-f" == c for c in commands)
     # The release Issue is closed.
