@@ -707,8 +707,9 @@ takes that option itself instead of returning the question: it does not check wh
 that option sits, the same round keeps drafting with the option's words replayed into
 the session (so the Issue records it under `Assumptions`), and `reply` names every
 option taken. Only a question with no recommended option is returned to the
-person: the request is empty, contradicts itself, or names no change at all. A
-request that names no change at all (`21`, `hello`, `test`) is answered with
+person: the request is empty, contradicts itself, names no change at all, or
+refers to an attached image in a way that matches more than one set of elements
+on that image. A request that names no change at all (`21`, `hello`, `test`) is answered with
 exactly one question, asked after the repository is read, whose 2 to 4 options are
 tasks that repository needs — the `label` is the task in a few words and the
 `description` one sentence naming what changes — and no option is marked
@@ -718,6 +719,19 @@ options are tasks that build a first version, taken from the README when it
 describes what to build. There is no `Other` option: the
 person's own answer is always allowed. A question is always returned in the shape it
 was accepted in, so a bare string comes back as `{"question": "..."}`.
+
+When the person attached an image and refers to things on it by the words shown
+on screen or by the kind of control ("the two 写需求 controls, one a button, one
+a link"), the drafting session reads those referents from the image first, by
+the visible text and the kind of control; source code, comments and design files
+never override what the image shows, and which existing element on the image the
+person means is never a decision taken by default. When exactly one set of
+elements on the image matches the reference, the session drafts as usual. When
+more than one set of elements on the image matches the same reference, it asks
+exactly one question with 2 to 4 options, each option naming one candidate set
+by its visible text, and never marks one as the recommended default, so the
+question comes back to the person. An image the session's model cannot view
+keeps the attachment instruction: ask the person to describe it.
 
 `after` is the 1-based number of an EARLIER Issue in the same draft that this one
 waits for, or is absent. `labels` is the match the drafting session made from the

@@ -2078,6 +2078,38 @@ def test_the_no_change_rule_reaches_the_prompt_and_the_ask_user_tool():
     assert "README" in source
 
 
+# --- a reference to an attached image is read from the image (Issue #2485) --
+
+# One rule in both texts the model reads: the prompt and the ask_user tool
+# description. The image is the reference, repository text never overrides
+# it, and a reference matching several sets goes back as one unmarked
+# question.
+SCREENSHOT_ONSCREEN_WORDS = "words shown on screen or by the kind of control"
+SCREENSHOT_BY_VISIBLE_TEXT = "by the visible text and the kind of control"
+SCREENSHOT_IMAGE_FIRST = "read those referents from the image first"
+SCREENSHOT_IMAGE_OVER_REPOSITORY = "never override what the image shows"
+SCREENSHOT_SEVERAL_SETS = (
+    "more than one set of elements on the image matches"
+)
+SCREENSHOT_NO_DEFAULT = "never mark one as the recommended default"
+
+
+def test_the_screenshot_rule_reaches_the_prompt_and_the_ask_user_tool():
+    """Issue #2485: the prompt and the tool both read referents from the
+    attached image first, keep the image over the repository, and send a
+    reference matching several sets back as one question with no
+    recommended option."""
+    prompt = draft.draft_system_prompt()
+    source = flattened(draft.DRAFT_EXTENSION)
+    for text in (
+        SCREENSHOT_ONSCREEN_WORDS, SCREENSHOT_BY_VISIBLE_TEXT,
+        SCREENSHOT_IMAGE_FIRST, SCREENSHOT_IMAGE_OVER_REPOSITORY,
+        SCREENSHOT_SEVERAL_SETS, SCREENSHOT_NO_DEFAULT,
+    ):
+        assert text in prompt, text
+        assert text in source, text
+
+
 def test_the_drafting_rules_write_assumptions_only_when_a_decision_was_taken():
     """Issue #2148: the prompt no longer asks for an Assumptions section in
     every Issue body, matching the skill's non-empty rule."""

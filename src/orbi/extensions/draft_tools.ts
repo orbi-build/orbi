@@ -331,10 +331,24 @@ export const askUserTool = {
 		"never mark one as the recommended default, so the question comes " +
 		"back to the person to pick. In a repository with no code yet, " +
 		"offer tasks that build a first version, and take them from the " +
-		"README when it describes what to build. Call this otherwise only " +
-		"when the request itself does not say what to build and no " +
-		"deliverable default can be written, and never in the same turn as " +
-		"write_draft or reply.",
+		"README when it describes what to build. This also applies to an " +
+		"attached image: when the person refers to things on it by the " +
+		"words shown on screen or by the kind of control, read those " +
+		"referents from the image first, by the visible text and the kind " +
+		"of control. Source code, comments and design files never override " +
+		"what the image shows. When exactly one set of elements on the " +
+		"image matches the reference, draft as usual, with no question. " +
+		"When more than one set of elements on the image matches the same " +
+		"reference, ask exactly one question with 2 to 4 options, each " +
+		"naming one candidate set by its visible text, and never mark one " +
+		"as the recommended default, so the question comes back to the " +
+		"person. A reference that matches no element on the image changes " +
+		"nothing, and an image the model cannot view keeps the attachment " +
+		"instruction, which asks the person to describe it. Call this " +
+		"otherwise only when the request itself does not say what to build " +
+		"and no deliverable default can be written, or when its reference " +
+		"to an attached image matches more than one set of elements on " +
+		"that image, and never in the same turn as write_draft or reply.",
 	parameters: askParameters,
 	async execute(_toolCallId: string, args: object) {
 		return writeAnswer(ASK_USER_TOOL, "questions", args);

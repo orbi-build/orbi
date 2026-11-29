@@ -94,6 +94,27 @@ MATCHED_LABELS_RULE = (
     "nothing matches. Any other label name is refused."
 )
 
+# Issue #2485: a person can point at things on an attached screenshot by
+# the words shown on screen or by the kind of control. The image is the
+# reference, so repository text never overrides it; only a reference that
+# matches several sets of elements goes back to the person, with no default.
+SCREENSHOT_REFERENCE_RULE = (
+    "When the person attached an image and refers to things on it by the "
+    "words shown on screen or by the kind of control (\"the two 写需求 "
+    "controls, one a button, one a link\"), read those referents from the "
+    "image first, by the visible text and the kind of control. Source "
+    "code, comments and design files never override what the image shows. "
+    "When exactly one set of elements on the image matches the reference, "
+    "draft as usual, with no question. When more than one set of elements "
+    "on the image matches the same reference, ask exactly one question "
+    "with 2 to 4 options, each naming one candidate set by its visible "
+    "text, and never mark one as the recommended default, so the question "
+    "comes back to the person. A reference that matches no element on the "
+    "image leaves these rules unchanged, and an image the session's model "
+    "cannot view keeps the attachment instruction, which asks the person "
+    "to describe it."
+)
+
 # The drafting rules are the engine's own (Issues #2041, #2147).
 DRAFTING_RULES = (
     "Rules for every draft:\n"
@@ -122,8 +143,10 @@ DRAFTING_RULES = (
     "what you chose and why. With no decision taken, the Issue body "
     "carries no Assumptions section.\n"
     "- Ask a question only when, after reading the repository, the request "
-    "itself still does not say what to build — it is empty or contradicts "
-    "itself — and no deliverable default version can be written. Then ask "
+    "itself still does not say what to build — it is empty, contradicts "
+    "itself, or its reference to an attached image matches more than one "
+    "set of elements on that image — and no deliverable default version "
+    "can be written. Then ask "
     "at most three questions in one call. A question is one sentence in "
     "the person's language, with an OPTIONAL header of one to three words "
     "naming the decision, and OPTIONAL 2 to 4 options when the person has "
@@ -134,11 +157,14 @@ DRAFTING_RULES = (
     "Never add an \"Other\" option and never say the person chose the "
     "recommended option: the person always answers in their own words.\n"
     "- " + NO_CHANGE_QUESTION_RULE + "\n"
+    "- " + SCREENSHOT_REFERENCE_RULE + "\n"
     "- Every other disagreement — which library, font or place to use, "
     "what to leave out, how to word a deliverable version of a change "
     "request that cannot be done as asked — is a decision: take the most "
     "reasonable default and record it under Assumptions instead of "
-    "asking.\n"
+    "asking. That never covers which existing element on an attached "
+    "image the person means: it is read from the image, and several "
+    "matching sets take the one question above.\n"
     "- Do not repeat the draft or the questions in the reply.\n"
     "- Never tell the person to create the Issue themselves, and never "
     "give a new-Issue link.\n"

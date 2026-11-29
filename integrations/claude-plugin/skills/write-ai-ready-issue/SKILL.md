@@ -107,11 +107,26 @@ itself is not a question — it is a line under `Assumptions`.
 Every other disagreement — which library, font or place to use, what to leave
 out, how to word that deliverable version — is the same: choose the most
 reasonable default, write one line under `Assumptions` in each Issue saying
-what you chose and why, and draft.
+what you chose and why, and draft. That never covers which existing element on
+an attached image the person means: it is read from the image.
+
+When the person attached an image and refers to things on it by the words shown
+on screen or by the kind of control ("the two 写需求 controls, one a button, one
+a link"), read those referents from the image first, by the visible text and the
+kind of control. Source code, comments and design files never override what the
+image shows. When exactly one set of elements on the image matches the
+reference, draft as usual with no question. When more than one set of elements
+on the image matches the same reference, ask exactly one question with 2 to 4
+options, each option naming one candidate set by its visible text, and never
+mark one as the recommended default, so the question comes back to the person.
+An image your model cannot view keeps the attachment instruction: ask the person
+to describe it.
 
 Ask the person only when, after reading the code, the request itself still does
-not say what to build — it is empty or contradicts itself — and no deliverable
-default version can be written. Then ask at most three questions in one reply.
+not say what to build — it is empty, contradicts itself, or its reference to an
+attached image matches more than one set of elements on that image — and no
+deliverable default version can be written. Then ask at most three questions in
+one reply.
 Each question carries a header of one to three words naming the decision and
 2 to 4 options, every option a label of one to five words plus one sentence of
 what it means or its trade-off. When one option is the reasonable default, it

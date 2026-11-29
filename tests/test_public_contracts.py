@@ -344,6 +344,33 @@ def test_the_no_change_request_question_is_documented():
         assert marker in text, f"no-change question contract misses: {marker!r}"
 
 
+def test_the_screenshot_reference_rule_is_documented():
+    """Issue #2485: referents on an attached image are read from the image
+    first, repository text never overrides it, and more than one matching
+    set goes back as one question with no recommended option."""
+    text = public_contracts_text()
+    for marker in (
+        "reads those referents from the image first",
+        "never override what the image shows",
+        "more than one set of elements on the image matches",
+        "never marks one as the recommended default",
+    ):
+        assert marker in text, f"screenshot rule contract misses: {marker!r}"
+    chinese = ZH_PUBLIC_CONTRACTS.read_text(encoding="utf-8")
+    for marker in (
+        "先从图片读出所指的对象",
+        "绝不覆盖图片所示",
+        "有多组元素与同一所指匹配",
+        "不把任何一个标为推荐默认值",
+    ):
+        assert marker in chinese, f"screenshot rule contract misses: {marker!r}"
+    for path in (PUBLIC_CONTRACTS, ZH_PUBLIC_CONTRACTS):
+        assert "ask_user" not in path.read_text(encoding="utf-8"), (
+            f"{path} must describe the question in plain words, never name "
+            "the engine's ask_user tool (Issue #2485)"
+        )
+
+
 def test_the_command_receipt_contract_is_documented():
     text = public_contracts_text()
     for marker in RECEIPT_CONTRACT_MARKERS:
