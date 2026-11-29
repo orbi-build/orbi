@@ -203,12 +203,13 @@ def review_and_merge_if_clean(worktree: Path, branch: str, base_branch: str,
     """Run one independent review round; merge when the verdict is clean.
 
     Issue #1626: the review record (reviewed_head plus the hash of the
-    Issue body the session rendered) authorizes exactly one later
-    merge-only tick. Every exit drops it except a deferral (pending CI,
-    UNKNOWN mergeability, or a head pushed in this tick): findings, a
-    malformed verdict, an exception, a gate failure, the ai-blocked skip
-    and the completed merge all clear it, so a stale pass can never
-    authorize a later merge.
+    Issue body the session rendered) authorizes later merge-only ticks.
+    Every exit drops it except a deferral (pending CI, UNKNOWN
+    mergeability, a head pushed in this tick) or a policy handoff that
+    retries the merge (Issue #2333): findings, a malformed verdict, an
+    exception, a gate failure, the ai-blocked skip and the completed
+    merge all clear it, so a stale pass can never authorize a later
+    merge.
     """
     keep_review_record: list[bool] = []
     try:
@@ -306,7 +307,8 @@ def _round_preflight_phase(work: _Round) -> bool:
             "without a clean verdict; the bounded loop is a human "
             "decision, so the AI cannot safely continue this PR"
         )
-    # Issue #2333: a clearance reports the round the pass ran in.
+    # Issue #2333: a clearance reports the round the pass ran in, so the
+    # budget governs it like any other round.
     work.round = rounds + 1
     work.report.review_round = work.round  # the failure report's source
     work.external_pr_url = (
@@ -359,9 +361,10 @@ def _round_preflight_phase(work: _Round) -> bool:
 def _round_verdict_phase(work: _Round) -> bool:
     """Acquire the verdict, then apply it; True when the round ends here.
 
-    A merge-only resume (the ai-awaiting-merge label, or the recorded pass
-    of Issue #1626) synthesizes a clean verdict on the frozen head and
-    starts no session; every other round clears any stale record, runs the
+    A recorded pass on this head and Issue body synthesizes a clean
+    verdict on the frozen head and starts no session; the
+    ai-awaiting-merge label reuses that record only, never alone
+    (#2333). Every other round clears any stale record, runs the
     independent review session and parses its machine-readable verdict. A
     blocked_on_human_decision verdict raises HumanDecisionRequired with the
     finding note and fix direction; unfixed Blocker/Major findings are
