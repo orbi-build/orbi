@@ -561,6 +561,8 @@ MESSAGES: dict[str, tuple[str, str]] = {
     "release.section_milestone": ("## Milestone", "## Milestone"),
     "release.yielded": ("Orbi release yielded: a concurrent release instance already pushed the same version commit\ntag: {tag}\nbase_branch: {base_branch}\nremote_commit: {remote_commit}\nrun_id={run_id}", "Orbi release 已让出：另一个并发 release 实例已经推送了同一个版本提交\ntag: {tag}\nbase_branch: {base_branch}\nremote_commit: {remote_commit}\nrun_id={run_id}"),
     "release.waiting": ("Orbi release waiting for deliveries", "Orbi release 正在等待其他交付完成"),
+    # The live phase at that wait (Issue #2270): one complete sentence -- the gate passes the numbers, never prose.
+    "release.delivery_wait_phase": ("waiting deliveries: {issues}; waited {waited}s / {limit}s", "等待其他交付完成：{issues}；已等待 {waited}s / {limit}s"),
 
     # Runner-owned scene/status comments outside the progress comment.
     "runner.external_pr_routed": ("Orbi: the `ai-pr-opened` state of this triage Issue comes from external contribution PR #{pr_number} (state: {state}), not from a runner scene; routing it through the external takeover review on the next claim instead of blocking it.", "Orbi：这个 triage Issue 的 `ai-pr-opened` 状态来自外部贡献 PR #{pr_number}（state: {state}），而不是 runner 场景；下次认领时会走外部接管评审，而不是把它阻塞掉。"),
