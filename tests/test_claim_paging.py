@@ -150,8 +150,14 @@ def _epic_sweep_fake(epics, reads, comments, closed):
 
 def test_epic_behind_200_newer_open_epics_is_closed(monkeypatch):
     """Acceptance 3 (Issue #2330): 201 open Epics where only the OLDEST has
-    every child closed — the sweep gets past the first window and closes it."""
-    epics = [_epic(1, complete=True)] + [_epic(number) for number in range(2, 202)]
+    every child closed — the sweep gets past the first window and closes it.
+
+    The order is GitHub's own for this query: it carries no sort qualifier, so
+    `gh issue list --search` answers newest-created first (verified with a live
+    call) and the oldest Epic is the 201st, behind the whole first window.
+    """
+    epics = [_epic(number) for number in range(201, 1, -1)]
+    epics.append(_epic(1, complete=True))
     reads, comments, closed = [], {}, []
     sweep = _epic_sweep_fake(epics, reads, comments, closed)
     monkeypatch.setattr(seam, "run_command", sweep)
@@ -159,9 +165,11 @@ def test_epic_behind_200_newer_open_epics_is_closed(monkeypatch):
     evidence = claim.reconcile_open_epics("o/r", "abc12345", "en")
 
     assert closed == [1]
-    assert evidence[0] == "Epic #1 closed after verification (#9000 delivered)"
-    # The other 200 Epics fail closed and are kept open, one evidence line each.
+    # The 200 newer Epics of the first window fail closed and are kept open,
+    # one evidence line each; the 201st — the oldest — is the one closed.
     assert len(evidence) == 201
+    assert all("kept open" in line for line in evidence[:200])
+    assert evidence[200] == "Epic #1 closed after verification (#9000 delivered)"
     # The first window was full, so the sweep read the next one too.
     assert reads == [200, 400]
     # The fake models only the sweep's own argv: anything else is loud.
