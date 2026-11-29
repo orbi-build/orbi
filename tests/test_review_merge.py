@@ -34,6 +34,7 @@ import orbi.gitops as gitops
 import orbi.pi_session as pi_session
 from orbi import progress, scene
 from tests.fakes.gitops import remote_head_answer
+from tests.fakes import policy_wait
 from tests.test_progress_wiring import make_fake_gh
 from tests.fakes.progress import (
     patched_comment_bodies, progress_comment_body,
@@ -1535,7 +1536,11 @@ def test_merge_gate_does_not_hand_off_without_failed_preflight(
 
 
 def test_review_handoff_marks_issue_awaiting_merge(monkeypatch, tmp_path):
+    """Issue #1216/#2333: a recorded pass that the policy blocks becomes
+    the awaiting-merge handoff without another session."""
     calls = []
+    _seed_run_state(tmp_path)
+    review_wait.record_reviewed(tmp_path, "h1", _REVIEW_BODY_SHA)
     monkeypatch.setattr(seam, "issue_comments", lambda *a, **k: [])
     from unittest.mock import patch
     with patch.object(review_merge, "freeze_pr", lambda *a, **k: _pr()), \
@@ -1562,6 +1567,8 @@ def test_review_handoff_marks_issue_awaiting_merge(monkeypatch, tmp_path):
             tmp_path, "branch", "main", _review_merge_config(tmp_path),
             "owner/repo", 4, title="Review task", priority="normal",
             scene=_scene(), merge_only=True,
+            review_record=review_wait.read_reviewed(tmp_path),
+            issue_body_sha256=_REVIEW_BODY_SHA,
         ) is False
         assert any(
             isinstance(call, str) and "maintainer action" in call
@@ -1602,6 +1609,10 @@ def _drive_merge_handoff(monkeypatch, tmp_path, state, *, preflight=None,
             list(labels)),
     )
     make_fake_gh(monkeypatch)
+    # Issue #2333: the clearance reuses the recorded pass of this head and
+    # Issue body; it never starts a session here.
+    _seed_run_state(tmp_path)
+    review_wait.record_reviewed(tmp_path, head, _REVIEW_BODY_SHA)
     with patch.object(
                 review_merge, "freeze_pr",
                 lambda *a, **k: {**_pr(), "head_oid": head},
@@ -1620,6 +1631,8 @@ def _drive_merge_handoff(monkeypatch, tmp_path, state, *, preflight=None,
             tmp_path, "branch", "main", _review_merge_config(tmp_path),
             "owner/repo", 4, title="Review task", priority="normal",
             scene=_scene(), merge_only=True,
+            review_record=(head, _REVIEW_BODY_SHA),
+            issue_body_sha256=_REVIEW_BODY_SHA,
         )
 
 
@@ -1726,7 +1739,11 @@ def test_awaiting_merge_retry_reannounces_a_malformed_handoff(
 
 
 def test_resumed_awaiting_merge_succeeds_without_review(monkeypatch, tmp_path):
+    """Issue #1216/#2333: a recorded pass for this head and Issue body is
+    the clearance's proof, so no session runs."""
     calls = []
+    _seed_run_state(tmp_path)
+    review_wait.record_reviewed(tmp_path, "h1", _REVIEW_BODY_SHA)
     monkeypatch.setattr(
         seam, "issue_labels", lambda *a, **k: ["ai-awaiting-merge"],
     )
@@ -1755,6 +1772,8 @@ def test_resumed_awaiting_merge_succeeds_without_review(monkeypatch, tmp_path):
             tmp_path, "branch", "main", _review_merge_config(tmp_path),
             "owner/repo", 4, title="Review task", priority="normal",
             scene=_scene(), merge_only=True,
+            review_record=review_wait.read_reviewed(tmp_path),
+            issue_body_sha256=_REVIEW_BODY_SHA,
         ) is True
     # Issue #2426: the terminal is ONE whole-set replacement that ends on
     # ai-merged alone.
@@ -4223,6 +4242,159 @@ def test_merge_only_gate_failure_clears_the_record_for_the_next_review(
     assert review_wait.read_reviewed(tmp_path) is None
 
 
+def test_policy_handoff_keeps_the_recorded_pass(monkeypatch, tmp_path):
+    """Issue #2333: the policy wait is permission to retry the merge, not
+    proof the review applies, so the clean-pass checkpoint survives the
+    handoff (it used to be dropped, leaving the label as the only proof)."""
+    state = policy_wait.bind_clearance(
+        monkeypatch, tmp_path,
+        session=lambda: _review_session(_pass_verdict_text()),
+        fake_gh=make_fake_gh,
+        gate=lambda pr: (_ for _ in ()).throw(
+            review_merge.MergeHandoffRequired(
+                "approval required",
+                preflight=["merge_gate: FAILED approval required"],
+            ),
+        ),
+    )
+    assert review_merge.review_and_merge_if_clean(
+        tmp_path, "branch", "main", _review_merge_config(tmp_path),
+        "owner/repo", 4, title="Review task", priority="normal",
+        scene=_scene(),
+    ) is False
+    assert state.sessions == [1]
+    assert review_wait.read_reviewed(tmp_path) == ("h1", _REVIEW_BODY_SHA)
+
+
+def test_policy_clearance_merges_on_an_unchanged_recorded_pass(
+        monkeypatch, tmp_path):
+    """Issue #2333 acceptance 2: unchanged reviewed inputs still merge on
+    clearance without a second model session, and the receipt reports the
+    round the pass actually ran (never 0)."""
+    state = policy_wait.bind_clearance(
+        monkeypatch, tmp_path,
+        session=lambda: pytest.fail("unchanged inputs must not re-review"),
+        fake_gh=make_fake_gh,
+    )
+    review_wait.record_reviewed(tmp_path, "h1", _REVIEW_BODY_SHA)
+    assert review_merge.review_and_merge_if_clean(
+        tmp_path, "branch", "main", _review_merge_config(tmp_path),
+        "owner/repo", 4, title="Review task", priority="normal",
+        scene=_scene(), merge_only=True,
+        review_record=review_wait.read_reviewed(tmp_path),
+        issue_body_sha256=_REVIEW_BODY_SHA,
+    ) is True
+    assert state.sessions == []
+    assert state.gates == ["h1"]
+    assert "- review_rounds=1" in state.receipt["body"].splitlines()
+
+
+def test_policy_clearance_reviews_an_edited_issue_body(monkeypatch, tmp_path):
+    """Issue #2333 acceptance 1: an edit between the handoff and the policy
+    clearance reaches a new independent review before the merge."""
+    state = policy_wait.bind_clearance(
+        monkeypatch, tmp_path,
+        session=lambda: _review_session(_pass_verdict_text()),
+        fake_gh=make_fake_gh,
+    )
+    review_wait.record_reviewed(tmp_path, "h1", "b" * 64)
+    assert review_merge.review_and_merge_if_clean(
+        tmp_path, "branch", "main", _review_merge_config(tmp_path),
+        "owner/repo", 4, title="Review task", priority="normal",
+        scene=_scene(), merge_only=True,
+        review_record=("h1", "b" * 64),
+        issue_body_sha256=_REVIEW_BODY_SHA,
+    ) is True
+    assert state.sessions == [1]
+    assert state.gates == ["h1"]
+
+
+def test_policy_clearance_finding_blocks_the_merge(monkeypatch, tmp_path):
+    """Issue #2333 acceptance 1: a finding in the review of the edited
+    ticket prevents completion; the gate never runs."""
+    state = policy_wait.bind_clearance(
+        monkeypatch, tmp_path,
+        session=lambda: _review_session(_findings_verdict_text()),
+        fake_gh=make_fake_gh,
+    )
+    review_wait.record_reviewed(tmp_path, "h1", "b" * 64)
+    assert review_merge.review_and_merge_if_clean(
+        tmp_path, "branch", "main", _review_merge_config(tmp_path),
+        "owner/repo", 4, title="Review task", priority="normal",
+        scene=_scene(), merge_only=True,
+        review_record=("h1", "b" * 64),
+        issue_body_sha256=_REVIEW_BODY_SHA,
+    ) is False
+    assert state.sessions == [1]
+    assert state.gates == []
+    assert ["ai-fix-needed"] in state.labels
+
+
+def test_policy_clearance_without_a_record_reviews(monkeypatch, tmp_path):
+    """Issue #2333: the waiting label alone is not proof — a lost or
+    legacy record (a handoff before this rule) runs the ordinary review."""
+    state = policy_wait.bind_clearance(
+        monkeypatch, tmp_path,
+        session=lambda: _review_session(_pass_verdict_text()),
+        fake_gh=make_fake_gh,
+    )
+    assert review_merge.review_and_merge_if_clean(
+        tmp_path, "branch", "main", _review_merge_config(tmp_path),
+        "owner/repo", 4, title="Review task", priority="normal",
+        scene=_scene(), merge_only=True,
+    ) is True
+    assert state.sessions == [1]
+    assert state.gates == ["h1"]
+
+
+def test_policy_clearance_reports_a_preceding_completed_round(
+        monkeypatch, tmp_path):
+    """Issue #2333: a completed fix round before the pass is included, so
+    the receipt of the clearance merge reports both rounds."""
+    state = policy_wait.bind_clearance(
+        monkeypatch, tmp_path,
+        session=lambda: pytest.fail("unchanged inputs must not re-review"),
+        fake_gh=make_fake_gh,
+    )
+    review_wait.record_reviewed(tmp_path, "h1", _REVIEW_BODY_SHA)
+    assert review_merge.review_and_merge_if_clean(
+        tmp_path, "branch", "main", _review_merge_config(tmp_path),
+        "owner/repo", 4, title="Review task", priority="normal",
+        scene=_scene(review_round=1), merge_only=True,
+        review_record=review_wait.read_reviewed(tmp_path),
+        issue_body_sha256=_REVIEW_BODY_SHA,
+    ) is True
+    assert state.sessions == []
+    assert "- review_rounds=2" in state.receipt["body"].splitlines()
+
+
+def test_policy_clearance_polls_do_not_add_rounds(monkeypatch, tmp_path):
+    """Issue #2333: approval polling is not a review round — every retry
+    of the same wait reports the one round the pass ran."""
+    reports = []
+    for _attempt in range(2):
+        state = policy_wait.bind_clearance(
+            monkeypatch, tmp_path,
+            session=lambda: pytest.fail("no session on a poll"),
+            fake_gh=make_fake_gh,
+        )
+        review_wait.record_reviewed(tmp_path, "h1", _REVIEW_BODY_SHA)
+        assert review_merge.review_and_merge_if_clean(
+            tmp_path, "branch", "main", _review_merge_config(tmp_path),
+            "owner/repo", 4, title="Review task", priority="normal",
+            scene=_scene(), merge_only=True,
+            review_record=review_wait.read_reviewed(tmp_path),
+            issue_body_sha256=_REVIEW_BODY_SHA,
+        ) is True
+        assert state.sessions == []
+        reports.append([
+            line for line in state.receipt["body"].splitlines()
+            if line.startswith("- review_rounds=")
+        ])
+    assert reports == [["- review_rounds=1"], ["- review_rounds=1"]]
+
+
+
 @pytest.mark.parametrize(
     "mergeable,expect_violation",
     [("CONFLICTING", True), ("MERGEABLE", False), ("UNKNOWN", False)],
@@ -5105,7 +5277,9 @@ def test_record_pushed_head_degrades_without_the_run_state(
 def test_rendered_issue_body_hash_follows_the_template(tmp_path):
     """Issue #1626: the hash a session records and a merge-only tick
     compares comes from the same template rule — a prompt that does not
-    consume the Issue body renders an empty one."""
+    consume the Issue body renders an empty one. Issue #2333: a hand-built
+    config carries the `Path(".")` placeholder instead of a template, so
+    the stock prompt is assumed and the body is the reviewed input."""
     body = "the issue body"
     template = tmp_path / "prompt_review.md"
     template.write_text("Review.\n{{ISSUE_BODY}}\n", encoding="utf-8")
@@ -5115,6 +5289,9 @@ def test_rendered_issue_body_hash_follows_the_template(tmp_path):
     template.write_text("Review only.\n", encoding="utf-8")
     assert pi_session.rendered_issue_body_sha256(template, body) == (
         pi_session.issue_body_sha256("")
+    )
+    assert pi_session.rendered_issue_body_sha256(Path("."), body) == (
+        pi_session.issue_body_sha256(body)
     )
 
 
