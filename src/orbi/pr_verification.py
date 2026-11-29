@@ -30,7 +30,7 @@ import logging
 import re
 from pathlib import Path
 
-from orbi import pr_head_sync
+from orbi import failure, pr_head_sync
 from orbi import run_state
 from orbi.comment_trust import line_run_markers
 from orbi.delivery_scene import RunContext
@@ -65,7 +65,16 @@ class ReportedMissingFixesError(RuntimeError):
 
 
 class MissingFixesError(RuntimeError):
-    """A delivery PR body does not carry its native-close keyword."""
+    """A delivery PR body does not carry its native-close keyword.
+
+    The reason is decided at the source (Issue #2506): the record travels on
+    the type, so the failure report names `pr_body_fixes_missing` instead of
+    falling through to `unclassified`.
+    """
+
+    failure_record = failure.Failure(
+        "pr_body_fixes_missing", *failure.DISPOSITIONS["pr_body_fixes_missing"],
+    )
 
 
 class ResumePrClosedError(UnrecoverableDeliveryError):

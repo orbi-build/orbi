@@ -845,6 +845,7 @@ at all — readers ignore it (`parse` returns `None`).
 | `no_commit_delivered` | the agent session ended without a commit on the task branch (HEAD is still the frozen base) | `fix_ticket` | false |
 | `no_file_change` | the delivered commits change no file (the head tree equals the frozen base tree) | `fix_ticket` | false |
 | `attachment_unavailable` | an image the Issue attaches cannot be read (Issue #2364): the session does not start, because an attachment is often the request itself | `fix_ticket` | false |
+| `pr_body_fixes_missing` | the delivery PR body lost its `Fixes #N` closing keyword (Issue #2506): resume verification refuses the PR, because merging it would not close the source Issue | `fix_ticket` | false |
 | `unclassified` | any other runner exception | `fix_ticket` | false |
 
 Actions: `requeue` relabels the Issue `ai-ready` (or presses retry) —
@@ -862,8 +863,10 @@ no-commit stop says the run produced no commit and the ticket needs a
 change, a no-file-change stop says the run changed no file and that an
 Issue the session found already satisfied can simply be closed
 (Issue #2358), an unreadable attachment names the file and asks the person to
-upload it again or remove it (Issue #2364), an undetermined cause says so
-instead of blaming the Issue text
+upload it again or remove it (Issue #2364), a delivery PR body that lost its
+`Fixes #N` says exactly that and asks for the keyword back on the PR body
+instead of claiming the cause is unknown (Issue #2506), an undetermined
+cause says so instead of blaming the Issue text
 (Issue #1651), and a configured base branch that does not exist says that
 (Issue #1749) — and the terminal progress comment repeats that same
 sentence. The

@@ -93,6 +93,9 @@ REASON_CODES = frozenset({
     # itself, so the session never starts; the person uploads it again or
     # removes it.
     "attachment_unavailable",
+    # The delivery PR body lost its `Fixes #N` closing keyword (#2506): the
+    # PR would merge without closing the source Issue.
+    "pr_body_fixes_missing",
     # Any other runner exception the classifier does not recognize.
     "unclassified",
 })
@@ -328,6 +331,7 @@ DISPOSITIONS: dict[str, tuple[str, bool]] = {
     "no_commit_delivered": ("fix_ticket", False),
     "no_file_change": ("fix_ticket", False),
     "attachment_unavailable": ("fix_ticket", False),
+    "pr_body_fixes_missing": ("fix_ticket", False),
     "unclassified": ("fix_ticket", False),
 }
 

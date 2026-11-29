@@ -61,6 +61,12 @@ FAILURE_MESSAGES: dict[str, tuple[str, str]] = {
         "an image attached to this Issue could not be read",
         "这个 Issue 附带的图片无法读取",
     ),
+    # Issue #2506: the delivery PR body lost its closing keyword, so the
+    # headline names that cause instead of "could not be determined".
+    "failure.disposition_pr_body_fixes_missing": (
+        "the delivery PR body is missing the `Fixes #N` closing keyword",
+        "交付 PR 的正文缺少 `Fixes #N` 关闭关键字",
+    ),
     # The two dispositions whose reason owns its own action sentence
     # (Issue #2351 with #1651/#1749): the headline names what is actually
     # wrong, so it never asks for a ticket edit the action does not ask for.
@@ -148,6 +154,15 @@ FAILURE_MESSAGES: dict[str, tuple[str, str]] = {
         "中删除它；然后去掉 `ai-blocked`：该 Issue 没有打开的 PR 时加 "
         "`ai-ready`，有 PR 时加 `ai-fix-needed`——Orbi 会用能读出"
         "的文件重新运行这个 Issue。",
+    ),
+    "failure.terminal_pr_body_fixes_missing": (
+        "Restore the `Fixes #N` line in the delivery PR body so GitHub "
+        "closes this Issue when the PR merges, then remove `ai-blocked` and "
+        "add `ai-ready` when this Issue has no open PR, or `ai-fix-needed` "
+        "when one is open — Orbi resumes the same PR.",
+        "请在交付 PR 的正文里恢复 `Fixes #N` 那一行，让 GitHub 在 PR 合并时"
+        "关闭这个 Issue；然后去掉 `ai-blocked`：该 Issue 没有打开的 PR 时加 "
+        "`ai-ready`，有 PR 时加 `ai-fix-needed`——Orbi 会继续同一个 PR。",
     ),
     "failure.terminal_check_credentials": (
         "Verify the GitHub/provider credential this run needed — it must be "

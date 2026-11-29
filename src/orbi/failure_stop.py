@@ -51,6 +51,13 @@ _REASON_WORDING = {
         "failure.terminal_attachment_unavailable",
         "failure.disposition_attachment_unavailable",
     ),
+    # A delivery PR body that lost its `Fixes #N` (Issue #2506): the cause is
+    # known exactly, so the headline names it and the repair restores the
+    # keyword on the PR body instead of asking for an Issue edit.
+    "pr_body_fixes_missing": (
+        "failure.terminal_pr_body_fixes_missing",
+        "failure.disposition_pr_body_fixes_missing",
+    ),
 }
 
 # action_code -> the headline disposition that action really asks for

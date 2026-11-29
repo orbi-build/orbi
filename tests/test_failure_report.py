@@ -1301,6 +1301,48 @@ def test_blocked_guard_escalation_keeps_the_next_step_line(
     ) not in finish
 
 
+def test_missing_fixes_escalation_names_the_pr_body_cause(
+        monkeypatch, tmp_path):
+    """Issue #2506: three identical missing-`Fixes #N` failures escalate to
+    the terminal stop; that comment names the cause (the delivery PR body no
+    longer carries the closing keyword) instead of "the cause of the failure
+    could not be determined", and its machine block carries the dedicated
+    reason code."""
+    from orbi import pr_verification
+
+    exc = pr_verification.MissingFixesError(
+        "PR body is missing `Fixes #9`; the keyword must point at the source "
+        "Issue so GitHub closes it natively when the PR merges into the "
+        "default branch"
+    )
+    fingerprint = runner_health.failure_fingerprint(exc)
+    history = [
+        {
+            "id": 900 + index,
+            "body": (
+                f"<!-- orbi:run={RUN_ID} -->\n"
+                f"<!-- orbi:fail={fingerprint} -->\n"
+                "Orbi needs a fix: boom"
+            ),
+            "authorAssociation": "OWNER",
+            "author": {"login": "maintainer"},
+        }
+        for index in range(failure_report.FAILURE_STREAK_LIMIT - 1)
+    ]
+    publisher = FakePublisher()
+    outcome, posted, _ = _report(
+        monkeypatch, tmp_path, session=False, publisher=publisher,
+        exc=exc, history=history, classify=True, evidence=False, finish=False,
+        action="Update PR to include `Fixes #9`.", reason="missing `Fixes #9`",
+    )
+    assert outcome == "blocked"
+    body = posted[0]
+    assert failure.parse(body).reason_code == "pr_body_fixes_missing"
+    assert "could not be determined" not in body
+    assert language.text(
+        "en", "failure.disposition_pr_body_fixes_missing") in body
+
+
 def test_recoverable_failure_without_a_pr_posts_the_issue_comment_only(
         monkeypatch, tmp_path):
     """The reporter's PR copy is optional (the blocked terminal state is

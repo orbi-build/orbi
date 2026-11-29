@@ -79,6 +79,7 @@ def test_reason_and_action_codes_are_closed_sets_with_expected_members():
         "no_commit_delivered",
         "no_file_change",
         "attachment_unavailable",
+        "pr_body_fixes_missing",
         "unclassified",
     }
     assert failure.ACTION_CODES == {
@@ -529,11 +530,12 @@ def test_every_retry_unsafe_stop_words_its_own_action(reason_code):
     assert failure.parse(body) == record
 
 
-def test_the_fourteen_retry_unsafe_codes_are_covered():
+def test_the_fifteen_retry_unsafe_codes_are_covered():
     """The twelve codes of Issue #2351 plus `attachment_unavailable`
-    (Issue #2364) and `base_branch_changed` (Issue #2458): the table above
-    must not silently shrink to a subset."""
-    assert len(RETRY_UNSAFE) == 14
+    (Issue #2364), `base_branch_changed` (Issue #2458) and
+    `pr_body_fixes_missing` (Issue #2506): the table above must not silently
+    shrink to a subset."""
+    assert len(RETRY_UNSAFE) == 15
 
 
 def test_two_reasons_with_the_same_action_get_the_same_wording():
@@ -586,6 +588,41 @@ def test_a_no_file_change_stop_keeps_the_no_commit_wording_unchanged():
         language.text("en", "failure.terminal_ticket_change"),
     )
     assert failure.stop_wording(record_of("no_file_change"), "en") != no_commit
+
+
+@pytest.mark.parametrize("language_code", ["en", "zh"])
+def test_a_missing_fixes_keyword_is_classified_at_the_source(language_code):
+    """Issue #2506: the missing `Fixes #N` on the run's own PR carries its own
+    reason code from the raising type, so the blocked comment names the cause
+    instead of "the cause of the failure could not be determined"."""
+    from orbi.pr_verification import MissingFixesError
+
+    error = MissingFixesError(
+        "PR body is missing `Fixes #9`; the keyword must point at the source "
+        "Issue so GitHub closes it natively when the PR merges into the "
+        "default branch"
+    )
+    record = failure_report._classify_failure(error, outcome="blocked")
+    assert record.reason_code == "pr_body_fixes_missing"
+    assert (record.action_code, record.retry_safe) == ("fix_ticket", False)
+    assert failure.render(record) == (
+        '<!-- orbi:failure:v1 {"schema":1,"outcome":"blocked",'
+        '"reason_code":"pr_body_fixes_missing","action_code":"fix_ticket",'
+        '"retry_safe":false} -->'
+    )
+    headline = failure.stop_wording(record, language_code)[0]
+    assert language.text(
+        language_code, "failure.disposition_unknown_cause") not in headline
+    assert language.text(
+        language_code, "failure.disposition_pr_body_fixes_missing") in headline
+    body = failure.failure_comment_body(
+        outcome="blocked", action="", reason=str(error), diagnosis=str(error),
+        scene="- run: `-`", evidence="", pr_url=None,
+        issue="orbi-build/orbi#2506", run_id="a1b2c3d4",
+        failure_record=record, language_code=language_code,
+    )
+    assert failure.parse(body) == record
+    assert headline in body
 
 
 def test_a_no_commit_stop_says_the_run_produced_no_commit():
