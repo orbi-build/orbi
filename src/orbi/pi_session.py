@@ -730,9 +730,10 @@ def rendered_issue_body_sha256(prompt_review: Path, issue_body: str) -> str:
     (a custom prompt without the placeholder keeps the same behavior). A
     hand-built config carries the `Path(".")` placeholder instead of a
     template (Issue #2333); the stock prompt is assumed there, so the
-    body is the reviewed input.
+    body is the reviewed input. Any other path that is not a template
+    still fails fast on the read below.
     """
-    if not prompt_review.is_file():
+    if prompt_review == Path("."):
         return issue_body_sha256(issue_body)
     template = prompt_review.read_text(encoding="utf-8")
     if "{{ISSUE_BODY}}" not in template:
