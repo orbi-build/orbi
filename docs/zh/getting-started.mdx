@@ -34,6 +34,10 @@ bash install.sh
 `npm install -g --ignore-scripts @earendil-works/pi-coding-agent`）——
 Node ≥ 22.19（npm 随附其中）是它唯一不替你安装的前提：请从
 [官方下载页](https://nodejs.org/en/download)自行安装 Node，安装器会校验版本。
+当你的 Node 来自发行版包管理器（Ubuntu 的 `nodejs`：npm 的全局前缀
+`/usr`/`/usr/local` 属于 root，直接安装会以 `EACCES` 失败）时，安装器改为把
+Pi 装进 `~/.npm-global`——绝不使用 `sudo`——并打印要加进 shell profile 的那一行
+`export PATH="$HOME/.npm-global/bin:$PATH"`。
 安装器会询问你的任务池仓库，通过 SSH 把它克隆到 `~/.orbi/repos/<owner>/<name>`，
 并把 `repo_dir` 和 `deploy_home` 写入 `~/.orbi/src/orbi.toml`，Orbi
 源码 checkout 因此始终是部署目录。
@@ -83,7 +87,7 @@ provider——失败即快速退出，并给出原因、修复动作和官方文
 |---|---|---|
 | Python 3.14 | Runner 和测试契约（CI 固定同一 minor 版本） | 由 `uv` 提供 |
 | [uv](https://docs.astral.sh/uv/) | 把 `orbi` CLI 装进隔离的 tool 环境（setup 的 CLI editable 步骤会调 `uv tool install`） | `uv --version` |
-| [Pi](https://github.com/earendil-works/pi) CLI，需 Node ≥ 22.19.0 | 开发 agent；每个任务一个完整 session——由一键安装器安装（经 npm）；手动安装命令：`npm install -g --ignore-scripts @earendil-works/pi-coding-agent` | `pi --version` |
+| [Pi](https://github.com/earendil-works/pi) CLI，需 Node ≥ 22.19.0 | 开发 agent；每个任务一个完整 session——由一键安装器安装（经 npm）：系统 npm 全局前缀不可写时装进 `~/.npm-global`，且绝不使用 `sudo`；手动安装命令：`npm install -g --ignore-scripts @earendil-works/pi-coding-agent` | `pi --version` |
 | Git | worktree、分支、base 新鲜度 | `git --version` |
 | [GitHub CLI（`gh`）≥ 2.99](https://github.com/cli/cli/blob/trunk/docs/install_linux.md) | Issue、标签、PR、merge，`orbi draft` 附带的图片 | `gh --version`，再 `gh auth status` |
 | systemd user session（Linux） | 每 5 分钟触发一个 tick 的用户级 timer。没给你的用户开 linger 时，退出登录 timer 就会停：执行一次 `loginctl enable-linger "$USER"`（#322） | `systemctl --user status`；`loginctl show-user "$USER" -p Linger` 显示 `Linger=yes` |

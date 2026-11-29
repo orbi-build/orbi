@@ -107,6 +107,29 @@ PI_PACKAGE="@earendil-works/pi-coding-agent"
 PI_REPO_URL="https://github.com/earendil-works/pi"
 NODE_INSTALL_URL="https://nodejs.org/en/download"
 
+# npm writes global packages into {prefix}/lib/node_modules and links
+# their bins into {prefix}/bin (npm help folders). A Node from the
+# system package manager (Ubuntu's nodejs, prefix /usr or /usr/local)
+# owns that prefix, so the plain `npm install -g` stops the whole
+# install with `EACCES … mkdir '/usr/local/lib/node_modules/@earendil-works'`
+# before any Orbi setup runs (Issue #2493). `npm prefix -g` prints that
+# prefix (npm-prefix(1)); when this user cannot write it, Pi is installed
+# into a user-owned prefix instead and npm is never run with sudo. That
+# prefix is the one both scheduler units already put on the Runner's
+# PATH (~/.npm-global/bin in systemd/orbi@.service and
+# launchd/org.orbi.runner.plist), so a scheduled run finds the same pi.
+PI_USER_PREFIX="${PI_USER_PREFIX:-$HOME/.npm-global}"
+
+npm_prefix_writable() {
+  local prefix="$1"
+  [ -n "$prefix" ] || return 1
+  if [ -d "$prefix/lib/node_modules" ]; then
+    [ -w "$prefix/lib/node_modules" ]
+  else
+    [ -w "$prefix" ]
+  fi
+}
+
 if pi --version >/dev/null 2>&1; then
   printf 'orbi install: pi already installed; skipping\n' >&2
 else
@@ -131,7 +154,20 @@ else
     exit 1
   fi
   printf 'orbi install: pi not found; installing it with npm\n' >&2
-  with_timeout 300 npm install -g --ignore-scripts @earendil-works/pi-coding-agent
+  npm_global_prefix="$(npm prefix -g 2>/dev/null || true)"
+  if npm_prefix_writable "$npm_global_prefix"; then
+    with_timeout 300 npm install -g --ignore-scripts @earendil-works/pi-coding-agent
+  else
+    mkdir -p "$PI_USER_PREFIX"
+    printf 'orbi install: the npm global prefix (%s) is not writable by you;\n' \
+      "${npm_global_prefix:-unknown}" >&2
+    printf 'installing Pi into %s instead — npm is never run with sudo.\n' \
+      "$PI_USER_PREFIX" >&2
+    with_timeout 300 npm install -g --prefix "$PI_USER_PREFIX" --ignore-scripts @earendil-works/pi-coding-agent
+    export PATH="$PI_USER_PREFIX/bin:$PATH"
+    printf 'orbi install: add this line to your shell profile so later shells find pi:\n' >&2
+    printf '  export PATH="%s/bin:$PATH"\n' "$PI_USER_PREFIX" >&2
+  fi
   if ! pi --version >/dev/null 2>&1; then
     printf 'orbi install: the pi install did not produce a working `pi --version`\n' >&2
     printf 'a broken or too-old Node is the usual cause; Pi details: %s\n' \
