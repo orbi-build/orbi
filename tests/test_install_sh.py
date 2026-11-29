@@ -68,11 +68,14 @@ def make_stub_dir(
     return bin_dir
 
 
-def run_install(tmp_path: Path, bin_dir: Path) -> subprocess.CompletedProcess:
+def run_install(
+    tmp_path: Path, bin_dir: Path, env_extra: dict[str, str] | None = None
+) -> subprocess.CompletedProcess:
     env = {
         **os.environ,
         "PATH": str(bin_dir),
         "ORBI_HOME": str(tmp_path / "orbi-home"),
+        **(env_extra or {}),
     }
     return subprocess.run(
         ["/bin/bash", str(INSTALL_SH)],
@@ -89,6 +92,39 @@ PI_INSTALL_CMD = "npm install -g --ignore-scripts @earendil-works/pi-coding-agen
 PI_REPO_URL = "https://github.com/earendil-works/pi"
 NODE_FLOOR = "22.19.0"
 NODE_INSTALL_URL = "https://nodejs.org/en/download"
+
+
+def npm_stub(args_file: Path, global_prefix: Path, fallback_bin: Path) -> str:
+    """npm as the Pi step meets it (Issue #2493).
+
+    `npm prefix -g` prints `global_prefix` (the documented source of
+    the global prefix, npm-prefix(1)); every install call is logged and,
+    like a real npm, links a working `pi` into the install's bin: the
+    `--prefix` value's `bin/` when one is given, else `fallback_bin`
+    (the PATH entry a plain global install already links into).
+    """
+    return (
+        "#!/bin/sh\n"
+        f'if [ "$1" = prefix ] && [ "$2" = -g ]; then'
+        f" echo {global_prefix}; exit 0; fi\n"
+        f'printf "%s\\n" "$@" > {args_file}\n'
+        "prefix=\n"
+        "prev=\n"
+        'for arg in "$@"; do\n'
+        '  [ "$prev" = --prefix ] && prefix=$arg\n'
+        "  prev=$arg\n"
+        "done\n"
+        "bin=\n"
+        'if [ -n "$prefix" ]; then\n'
+        '  mkdir -p "$prefix/bin"\n'
+        '  bin="$prefix/bin"\n'
+        "else\n"
+        f"  bin={fallback_bin}\n"
+        "fi\n"
+        "printf '#!/bin/sh\\nexit 0\\n' > \"$bin/pi\"\n"
+        'chmod 755 "$bin/pi"\n'
+        "exit 0\n"
+    )
 
 
 def pass_stubs() -> dict[str, str]:
@@ -395,6 +431,11 @@ def test_install_sh_declares_the_pi_step_contract():
     assert body.index(PI_INSTALL_CMD) < body.index("uv tool install"), (
         "the Pi step must precede the `uv tool install` line"
     )
+    # Issue #2493: which prefix a global install writes into is read from
+    # npm itself (npm-prefix(1)), never guessed from a path.
+    assert "npm prefix -g" in body, (
+        "the writable-prefix decision must come from `npm prefix -g`"
+    )
 
 
 def reached_clone_stubs(
@@ -444,19 +485,16 @@ def test_pi_installed_with_npm_when_missing(tmp_path):
     # Acceptance 1: pi absent → the exact npm command → re-verified
     # `pi --version` → the flow continues to the clone. node here is
     # ABOVE the floor (26.8.1), covering the greater-than branch of the
-    # version gate; the exact-floor case has its own test below.
+    # version gate; the exact-floor case has its own test below. The
+    # global prefix is writable (nvm/Homebrew/nodejs.org tarball), so the
+    # command stays the plain global one (Issue #2493 acceptance 2).
     stubs, marker = reached_clone_stubs(tmp_path, {})
     stubs["node"] = "#!/bin/sh\necho v26.8.1\n"
     npm_args = tmp_path / "npm-args"
+    global_prefix = tmp_path / "global-prefix"
+    global_prefix.mkdir()
     bin_dir = tmp_path / "stubbin"
-    stubs["npm"] = (
-        "#!/bin/sh\n"
-        f"printf '%s\\n' \"$@\" > {npm_args}\n"
-        # The global install provides pi the way the real npm would.
-        f"printf '#!/bin/sh\\nexit 0\\n' > {bin_dir}/pi\n"
-        f"chmod 755 {bin_dir}/pi\n"
-        "exit 0\n"
-    )
+    stubs["npm"] = npm_stub(npm_args, global_prefix, bin_dir)
     bin_dir = make_stub_dir(tmp_path, stubs)
     result = run_install(tmp_path, bin_dir)
     assert marker.exists(), (
@@ -469,30 +507,32 @@ def test_pi_installed_with_npm_when_missing(tmp_path):
     for token in ("install", "-g", "--ignore-scripts",
                   "@earendil-works/pi-coding-agent"):
         assert token in args, f"npm must be called with {token!r}, got {args!r}"
+    assert "--prefix" not in args, (
+        f"a writable global prefix keeps today's command, got {args!r}"
+    )
 
 
 def test_node_at_the_exact_floor_passes_the_gate(tmp_path):
     # v22.19.0 itself satisfies `>= 22.19.0`: the gate must let the
     # install through to npm (the equality branch of the comparison).
     # The npm stub provides pi so the flow continues to the clone.
-    npm_called = tmp_path / "npm-called"
+    npm_args = tmp_path / "npm-args"
+    global_prefix = tmp_path / "global-prefix"
+    global_prefix.mkdir()
     stubs, marker = reached_clone_stubs(tmp_path, {})
     bin_dir = tmp_path / "stubbin"
     stubs["node"] = f"#!/bin/sh\necho v{NODE_FLOOR}\n"
-    stubs["npm"] = (
-        "#!/bin/sh\n"
-        f"echo called > {npm_called}\n"
-        f"printf '#!/bin/sh\\nexit 0\\n' > {bin_dir}/pi\n"
-        f"chmod 755 {bin_dir}/pi\n"
-        "exit 0\n"
-    )
+    stubs["npm"] = npm_stub(npm_args, global_prefix, bin_dir)
     bin_dir = make_stub_dir(tmp_path, stubs)
     result = run_install(tmp_path, bin_dir)
     assert marker.exists(), (
         f"node at the exact floor was rejected: rc={result.returncode} "
         f"stdout={result.stdout!r} stderr={result.stderr!r}"
     )
-    assert npm_called.exists()
+    assert npm_args.exists(), "npm must be invoked at the exact floor"
+    assert ".npm-global" not in result.stderr, (
+        "a writable global prefix must not trigger the fallback message"
+    )
 
 
 def test_node_missing_stops_before_any_configuration(tmp_path):
@@ -557,6 +597,55 @@ def test_pi_install_failure_fails_fast_before_the_clone(tmp_path):
     assert "pi --version" in result.stderr
     assert PI_REPO_URL in result.stderr
     assert not marker.exists()
+
+
+def test_pi_install_falls_back_to_a_user_prefix_when_the_global_prefix_is_not_writable(
+    tmp_path,
+):
+    # Issue #2493 acceptance 1, the Ubuntu 24.04 scene: Node comes from
+    # the distribution, so the npm global prefix belongs to root and
+    # today's `npm install -g` stops the whole install with
+    # `EACCES ... mkdir '/usr/local/lib/node_modules/@earendil-works'`.
+    # The installer must install Pi into ~/.npm-global, make that bin
+    # reachable for the rest of the run, and print the one profile line —
+    # never with sudo.
+    home = tmp_path / "home"
+    home.mkdir()
+    # A prefix nobody can write: `[ -w ]` is false for a missing path
+    # even when the tests run as root (it needs the path to exist), so
+    # the scene is deterministic on every CI host.
+    root_owned_prefix = tmp_path / "root-owned-prefix"
+    sudo_called = tmp_path / "sudo-called"
+    npm_args = tmp_path / "npm-args"
+    stubs, marker = reached_clone_stubs(tmp_path, {})
+    stubs["node"] = "#!/bin/sh\necho v26.8.1\n"
+    stubs["sudo"] = f"#!/bin/sh\necho called > {sudo_called}\nexit 1\n"
+    # The fallback bin is NOT on PATH: the re-verified `pi --version`
+    # passes only if the installer exported the user-owned prefix.
+    stubs["npm"] = npm_stub(npm_args, root_owned_prefix, tmp_path / "system-bin")
+    bin_dir = make_stub_dir(tmp_path, stubs)
+    result = run_install(tmp_path, bin_dir, {"HOME": str(home)})
+    user_prefix = home / ".npm-global"
+    assert marker.exists(), (
+        f"the installer never passed the Pi step: rc={result.returncode} "
+        f"stdout={result.stdout!r} stderr={result.stderr!r}"
+    )
+    args = npm_args.read_text(encoding="utf-8").split()
+    assert args[:3] == ["install", "-g", "--prefix"], (
+        f"the fallback must install under an explicit prefix, got {args!r}"
+    )
+    assert str(user_prefix) in args, (
+        f"the fallback prefix must be the user-owned {user_prefix}, got {args!r}"
+    )
+    assert "@earendil-works/pi-coding-agent" in args
+    assert str(root_owned_prefix) in result.stderr, (
+        "the message must name the prefix that is not writable"
+    )
+    assert f'export PATH="{user_prefix}/bin:$PATH"' in result.stderr, (
+        f"the profile line must be printed, got {result.stderr!r}"
+    )
+    assert "shell profile" in result.stderr
+    assert not sudo_called.exists(), "npm is never run with sudo"
 
 
 @pytest.mark.parametrize("name", ["install.sh"])
