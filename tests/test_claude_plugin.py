@@ -1210,6 +1210,35 @@ def test_skill_writes_a_default_answer_as_an_assumption():
     check_skill_writes_a_default_answer_as_an_assumption()
 
 
+# --- on-screen references are read from the attached image (Issue #2485) ---
+
+# The skill states both halves in plain words and never names the engine's
+# ask_user tool: referents come from the image first and repository text never
+# overrides it; several matching sets go back as one unmarked question.
+SCREENSHOT_SKILL_PHRASES = (
+    "read those referents from the image first",
+    "never override what the image shows",
+    "more than one set of elements on the image matches",
+    "ask exactly one question with 2 to 4 options",
+    "never mark one as the recommended default",
+)
+
+
+def test_skill_reads_on_screen_references_from_the_attached_image():
+    """Issue #2485: a reference to the attached image is resolved from the
+    image, and only several matching sets go back to the person."""
+    flat = " ".join(read_plugin_file(PLUGIN_DIR, SKILL_REL).split())
+    for phrase in SCREENSHOT_SKILL_PHRASES:
+        assert phrase in flat, (
+            f"SKILL.md must read on-screen references from the attached "
+            f"image ({phrase!r}, Issue #2485)"
+        )
+    assert "ask_user" not in flat, (
+        "SKILL.md must describe the question in plain words, never name "
+        "the engine's ask_user tool (Issue #2485)"
+    )
+
+
 def test_fixture_skill_with_a_suggested_answer_fails(tmp_path):
     """Counter-proof: restore the removed question form and the check fails."""
     skill_text = read_plugin_file(PLUGIN_DIR, SKILL_REL).replace(
