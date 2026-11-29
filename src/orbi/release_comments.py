@@ -17,7 +17,7 @@ from orbi.run_fields import RunFields
 
 
 def release_success_comment_body(run_id: str, run_info: RunFields,
-                                 release_url: str, tag: str,
+                                 release_url: str | None, tag: str,
                                  release_commit: str,
                                  scope_evidence: list[str],
                                  gate_evidence: list[str],
@@ -36,11 +36,17 @@ def release_success_comment_body(run_id: str, run_info: RunFields,
     the run's fields as values (Issue #2055).
     """
     info = run_info.as_fields()
+    headline = (
+        language.text(language_code, "release.released_headline",
+                      release_url=release_url)
+        if release_url else
+        language.text(language_code, "release.published_url_unavailable",
+                      tag=tag)
+    )
     return "\n".join([
         field_block(
             run_id,
-            language.text(language_code, "release.released_headline",
-                          release_url=release_url),
+            headline,
             {**info, "tag": tag, "release_commit": release_commit},
             language_code=language_code, status_url=status_url,
             issue=issue, title=title,

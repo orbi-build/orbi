@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import orbi.release_closeout as release_closeout
+import orbi.release_git as release_git
 import orbi.release_run as release_run
 import orbi.runner as runner
 from orbi import gh_response
@@ -348,6 +349,23 @@ def make_release_race_clones(tmp_path):
     return winner, loser
 
 
+def make_release_transport(monkeypatch, handler):
+    """Route `gh release` calls to `handler`; everything else to the seam.
+
+    The seam fake already installed by a release/process fixture is the
+    fallback, so a test only states the `gh release` behavior it needs
+    (Issue #2254).
+    """
+    original = release_git.run_command
+
+    def transport(command, **kwargs):
+        if command[0] == "gh" and command[1] == "release":
+            return handler(command)
+        return original(command, **kwargs)
+
+    monkeypatch.setattr(seam, "run_command", transport)
+
+
 def make_release_gh(monkeypatch, *, release_exists=False,
                     release_body="## Changelog"):
     """Answer `gh release view` / `gh release create` / `gh release edit`."""
@@ -368,7 +386,10 @@ def make_release_gh(monkeypatch, *, release_exists=False,
             })
         if command[:3] == ["gh", "release", "create"]:
             state["exists"] = True
-            return ""
+            # A noninteractive `gh release create` prints the new release's
+            # URL on success (Issue #2254); the wrapper must consume it.
+            return ("https://github.com/o/r/releases/tag/"
+                    + command[3] + "\n")
         if command[:3] == ["gh", "release", "edit"]:
             state["body"] = command[command.index("--notes") + 1]
             return ""
@@ -429,7 +450,8 @@ def make_release_process_env(monkeypatch, *, body=RELEASE_DECLARATION_BODY,
                              release_tree_files=("pyproject.toml", "package.json"),
                              prepare_release_version_error=None,
                              range_prs=None, range_commit_sink=None,
-                             fail_merged_add=False):
+                             fail_merged_add=False,
+                             real_publish_release=False):
     """Full fake environment for `process_release`.
 
     Returns a dict of captured state: edit_issue / comment_issue calls,
@@ -680,7 +702,13 @@ def make_release_process_env(monkeypatch, *, body=RELEASE_DECLARATION_BODY,
         state["published"].append(kwargs)
         return release_url
 
-    monkeypatch.setattr(release_run, "publish_release", fake_publish_release)
+    # Issue #2254: the publish/closeout tests exercise the REAL
+    # `publish_release` (the URL contract is the behavior under test).
+    monkeypatch.setattr(
+        release_run, "publish_release",
+        release_closeout.publish_release if real_publish_release
+        else fake_publish_release,
+    )
     return state
 
 

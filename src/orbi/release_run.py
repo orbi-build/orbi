@@ -469,20 +469,27 @@ def process_release(issue: dict, config: RunnerConfig,
             attribution_footer=config.attribution_footer,
             attribution_link=config.attribution_link,
         )
+        language_code = language.of(config)
+        released_message = (
+            language.text(
+                language_code, "release.released",
+                release_url=release_url,
+            )
+            if release_url else
+            language.text(
+                language_code, "release.published_url_unavailable",
+                tag=tag,
+            )
+        )
         publish(
-            action=lambda: publisher.milestone(
-                language.text(
-                    language.of(config), "release.released",
-                    release_url=release_url,
-                ),
-            ),
+            action=lambda: publisher.milestone(released_message),
         )
         release_success_closeout(
             repo=source_repo, number=number, run_id=run_id,
             run_info=run_info, tag=tag, release_commit=release_commit,
             release_url=release_url, scope_evidence=scope_evidence,
             gate_evidence=gate_evidence, test_evidence=test_evidence,
-            ready_label=ready_label, language_code=language.of(config),
+            ready_label=ready_label, language_code=language_code,
             status_url=config.status_url, title=title,
         )
         publish(
@@ -490,7 +497,7 @@ def process_release(issue: dict, config: RunnerConfig,
         )
         event(
             "run_end", issue=number, result="release_success", tag=tag,
-            url=release_url,
+            url=release_url or "",
             elapsed=f"{time.monotonic() - started:.1f}s",
         )
         return release_url
