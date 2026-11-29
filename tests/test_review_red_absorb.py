@@ -258,8 +258,13 @@ def start_delivery(clone: Path, *, file="delivery.txt",
     return head
 
 
-def run_tick(clone: Path, tmp_path: Path) -> bool:
-    """One review tick of the delivery, on the real clone."""
+def run_tick(clone: Path, tmp_path: Path, *, review_round: int = 0) -> bool:
+    """One review tick of the delivery, on the real clone.
+
+    `review_round` is the scene's COMPLETED round count: 0 opens round 1
+    (the delivery's first review), 1 means one round already reviewed this
+    head (Issue #2480's "the previous round's evidence" state).
+    """
     config = config_domain.RunnerConfig(
         repo_dir=clone, deploy_home=tmp_path / "deploy",
         base_branch="main", base_sha="b1", run_id=RUN_ID,
@@ -276,7 +281,7 @@ def run_tick(clone: Path, tmp_path: Path) -> bool:
         scene=run_state.ResumeScene(
             parsed=scene_mod.Scene(
                 run_id=RUN_ID, base_branch="main", base_sha="b1",
-                pr_url=PR_URL,
+                pr_url=PR_URL, review_round=review_round,
             ),
             scene_at="2026-11-25T00:00:00Z",
         ),
@@ -469,3 +474,158 @@ def test_local_absorb_conflict_rolls_back_and_marks_the_delivery(
     assert not any("Absorb contract violated" in body
                    for body in fake.issue_comments)
     assert "base_merge_conflict" in caplog.text
+
+
+# --------------------------------------------------------------------------
+# Issue #2480: a repository with no CI checks reports an empty rollup
+# --------------------------------------------------------------------------
+
+
+def test_a_head_with_no_check_result_absorbs_the_base_before_review(
+        clone, tmp_path, monkeypatch, caplog,
+):
+    """Acceptance 1 of Issue #2480: a round already reviewed this head
+    (`review_round=1`), its checks are empty because the repository has no
+    CI, so no check result exists that the absorb could invalidate — the
+    behind-only head is absorbed and pushed before any session, exactly like
+    the red case of Issue #2423, and the next tick reviews (and merges) the
+    new head."""
+    prompt_files(tmp_path)
+    git(clone, "commit", "--allow-empty", "-m", "base fix")
+    git(clone, "push", "origin", "main")
+    base_commit = git(clone, "rev-parse", "origin/main")
+    start_delivery(clone)
+    marker = tmp_path / "session-started"
+    install_fake_pi(monkeypatch, tmp_path, review_pi(marker))
+    fake = FakeGh(clone, rollup=[])
+    install(monkeypatch, fake)
+    caplog.set_level("INFO")
+
+    assert run_tick(clone, tmp_path, review_round=1) is False
+
+    head = git(clone, "rev-parse", "HEAD")
+    git(clone, "merge-base", "--is-ancestor", "origin/main", "HEAD")
+    assert git(clone, "rev-parse", "HEAD^2") == base_commit
+    assert git(clone, "rev-parse", f"origin/{BRANCH}") == head
+    assert fake.pushes == [["git", "push", "origin", f"HEAD:{BRANCH}"]]
+    assert run_state.read_run_state(clone)["pushed_head"] == head
+    # No review session on the stale head, no round, no comment, no label.
+    assert not marker.exists()
+    assert fake.issue_comments == []
+    assert fake.label_edits == []
+    assert "review_base_absorbed" in caplog.text
+
+    # The next tick finds the head contains the base: the review runs and
+    # the delivery merges, which is the outcome the ticket is about.
+    assert run_tick(clone, tmp_path, review_round=1) is True
+    assert marker.exists()
+    assert fake.pushes == [["git", "push", "origin", f"HEAD:{BRANCH}"]]
+    assert fake.pr_state == "MERGED"
+
+
+def test_a_behind_head_whose_checks_only_passed_keeps_the_review_path(
+        clone, tmp_path, monkeypatch,
+):
+    """The no-CI arm never widens to a green head: a rollup that holds a
+    concluded, passing check is CI evidence the absorb would invalidate, so
+    the tick reviews as today (even with a previous round) and the merge
+    gate absorbs after the pass."""
+    prompt_files(tmp_path)
+    git(clone, "commit", "--allow-empty", "-m", "base fix")
+    git(clone, "push", "origin", "main")
+    stale_head = start_delivery(clone)
+    marker = tmp_path / "session-started"
+    install_fake_pi(monkeypatch, tmp_path, review_pi(marker))
+    fake = FakeGh(clone, rollup=list(PASSED))
+    install(monkeypatch, fake)
+
+    # False: the round ends with the merge gate's own after-pass absorb.
+    assert run_tick(clone, tmp_path, review_round=1) is False
+
+    # The session ran on the stale head, exactly as it did before #2480.
+    assert marker.read_text(encoding="utf-8") == stale_head
+
+
+def test_a_head_with_no_checks_that_contains_the_base_keeps_the_review_path(
+        clone, tmp_path, monkeypatch,
+):
+    """Acceptance 2 of Issue #2480: nothing to absorb, nothing changes —
+    the session runs on the head itself and the clean verdict merges it."""
+    prompt_files(tmp_path)
+    start_delivery(clone, behind=False)
+    marker = tmp_path / "session-started"
+    install_fake_pi(monkeypatch, tmp_path, review_pi(marker))
+    fake = FakeGh(clone, rollup=[])
+    install(monkeypatch, fake)
+
+    assert run_tick(clone, tmp_path, review_round=1) is True
+
+    assert marker.exists()
+    assert fake.pushes == []
+    assert fake.pr_state == "MERGED"
+
+
+def test_a_head_with_no_checks_whose_absorb_conflicts_keeps_the_conflict_path(
+        clone, tmp_path, monkeypatch, caplog,
+):
+    """Acceptance 3 of Issue #2480: the no-CI arm reaches the SAME
+    `BaseMergeConflict` path as the red arm — rolled back, nothing pushed,
+    ai-fix-needed plus the base-advance failure comment, no session."""
+    prompt_files(tmp_path)
+    (clone / "shared.txt").write_text("base", encoding="utf-8")
+    git(clone, "add", ".")
+    git(clone, "commit", "-m", "base change")
+    git(clone, "push", "origin", "main")
+    git(clone, "checkout", "-b", BRANCH, "origin/main~1")
+    (clone / "shared.txt").write_text("delivery", encoding="utf-8")
+    git(clone, "add", ".")
+    git(clone, "commit", "-m", "delivery change")
+    original = git(clone, "rev-parse", "HEAD")
+    git(clone, "push", "origin", f"HEAD:{BRANCH}")
+    marker = tmp_path / "session-started"
+    install_fake_pi(monkeypatch, tmp_path, review_pi(marker))
+    fake = FakeGh(clone, rollup=[])
+    install(monkeypatch, fake)
+    caplog.set_level("INFO")
+
+    assert run_tick(clone, tmp_path, review_round=1) is False
+
+    assert git(clone, "rev-parse", "HEAD") == original
+    assert git(clone, "status", "--porcelain", "--untracked-files=no") == ""
+    assert fake.pushes == []
+    assert git(clone, "rev-parse", f"origin/{BRANCH}") == original
+    assert not marker.exists()
+    assert ["ai-fix-needed"] in fake.label_edits
+    assert any("cannot absorb origin/main" in body
+               for body in fake.issue_comments)
+    assert "base_merge_conflict" in caplog.text
+
+
+
+def test_the_first_round_of_a_check_less_head_still_reviews_it(
+        clone, tmp_path, monkeypatch,
+):
+    """The round boundary of Issue #2480: in round 1 no session has reviewed
+    this head yet, so the check-less behind-only head is reviewed as today
+    (the pass reaches the merge gate's own absorb) — the pre-session absorb
+    starts with the round whose evidence already exists."""
+    prompt_files(tmp_path)
+    git(clone, "commit", "--allow-empty", "-m", "base fix")
+    git(clone, "push", "origin", "main")
+    stale_head = start_delivery(clone)
+    marker = tmp_path / "session-started"
+    install_fake_pi(monkeypatch, tmp_path, review_pi(marker))
+    fake = FakeGh(clone, rollup=[])
+    install(monkeypatch, fake)
+
+    # False: the round ends with the merge gate's own after-pass absorb.
+    assert run_tick(clone, tmp_path) is False
+
+    # The session ran on the stale head; the merge gate absorbed the base
+    # afterwards and pushed the absorbed head (today's path, unchanged).
+    assert marker.read_text(encoding="utf-8") == stale_head
+    head = git(clone, "rev-parse", "HEAD")
+    git(clone, "merge-base", "--is-ancestor", "origin/main", "HEAD")
+    assert git(clone, "rev-parse", f"origin/{BRANCH}") == head
+    assert fake.pushes == [["git", "push", "origin", f"HEAD:{BRANCH}"]]
+

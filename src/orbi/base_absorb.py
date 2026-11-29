@@ -1,4 +1,5 @@
-"""Merge the latest base into a delivery branch (Issues #877, #1626, #2423).
+"""Merge the latest base into a delivery branch (Issues #877, #1626, #2423,
+#2480).
 
 A delivery branch sits behind `origin/<base>` whenever the base moved after
 its head was pushed, and the engine merges that base in with ONE plain
@@ -6,11 +7,13 @@ its head was pushed, and the engine merges that base in with ONE plain
 conflict. The callers are:
 
 - the merge gate, after a clean review verdict (Issue #1626);
-- the review tick, BEFORE its session, when the head's checks are red and
-  the head is merely behind (`absorb_red_behind_head`, Issue #2423): a red
-  check cannot pass review and the review session may not merge the base for
-  a conflict-free head, so nothing else would ever absorb it — the delivery
-  repeated the same red result on the same old head until it stopped;
+- the review tick, BEFORE its session, when the head's checks are red (or,
+  from the second round on, the repository reports no check at all) and the
+  head is merely behind (`absorb_red_behind_head`, Issues #2423 and #2480):
+  a red check cannot pass review, and a check-less head whose review keeps
+  reporting a base-only failure has no other absorb either, so nothing else
+  would ever pick the base fix up — the delivery repeated the same result on
+  the same old head until it stopped;
 - the closeout's pre-push absorb (`orbi.delivery_push`), which shares the
   merge primitive and differs only in its failure contract (it lets the PR
   open on the agent's head).
@@ -129,8 +132,10 @@ def absorb_origin_base(worktree: Path, base_branch: str, head_ref: str, *,
 
 def absorb_red_behind_head(
     worktree: Path, pr: dict, base_branch: str, *, repo_dir: Path,
+    review_round: int,
 ) -> Absorbed:
-    """Absorb the base into a red, behind-only, conflict-free PR head.
+    """Absorb the base into a red or check-less, behind-only, conflict-free
+    PR head.
 
     Issue #2423: ONE condition set — the PR is OPEN on the frozen head,
     GitHub reports it MERGEABLE (never CONFLICTING), its rollup holds at
@@ -139,15 +144,28 @@ def absorb_red_behind_head(
     base BEFORE any session runs and the next tick reviews the new head.
     Nothing here counts a round, posts a comment or writes a label.
 
+    Issue #2480: a rollup with NO entry at all joins that arm from the
+    SECOND round on (`review_round > 1`). In a repository with no CI nothing
+    is ever reported, so the stale head's only "red" evidence is the review
+    session's own run of the repository gate: from round two a session has
+    already reported that failure on this exact head, may not merge the base
+    for a conflict-free head, and the merge gate never runs because the
+    verdict is not a pass. An empty rollup holds no check result the absorb
+    could invalidate, so the behind-only head is absorbed and reviewed on
+    the new head. The FIRST round still reviews the head: no session has run
+    on it yet, and a pass reaches the merge gate's own absorb. A rollup that
+    holds ANY entry — pending or concluded — keeps the #2423 rule: a CI
+    result exists, so only a failure redirects the tick.
+
     The ONE PR read (state, mergeability, head, rollup) also answers the
     review tick's CONFLICTING arm, so the tick keeps a single read; an
     unreadable answer authorizes no absorb, exactly as before. Every other
-    case — a moved head, no failing check, a fresh head — returns a record
-    with no absorbed head, and the caller decides from the answer: with a
-    base tip the head contains, the failing names are the base-branch-red
-    comparison's input (Issue #2442); without one it reviews as it always
-    did. `BaseMergeConflict` propagates: the merge was rolled back and
-    nothing was pushed.
+    case — a moved head, a rollup with no failed check, a fresh head —
+    returns a record with no absorbed head, and the caller decides from the
+    answer: with a base tip the head contains, the failing names are the
+    base-branch-red comparison's input (Issue #2442); without one it reviews
+    as it always did. `BaseMergeConflict` propagates: the merge was rolled
+    back and nothing was pushed.
     """
     try:
         state = pr_view(
@@ -160,10 +178,11 @@ def absorb_red_behind_head(
     if (conflicting or state.get("state") != "OPEN"
             or state.get("headRefOid") != pr["head_oid"]):
         return Absorbed(conflicting=conflicting)
-    _pending, failed, _passed = classify_checks(
-        state.get("statusCheckRollup") or [],
-    )
-    if not failed:
+    rollup = state.get("statusCheckRollup") or []
+    _pending, failed, _passed = classify_checks(rollup)
+    if not failed and (rollup or review_round <= 1):
+        # A CI result exists and none failed, or no session has reviewed
+        # this check-less head yet (Issue #2480): nothing to redirect here.
         return Absorbed()
     fetch_base_ref(repo_dir, base_branch, cwd=worktree)
     failed_names = tuple(entry["name"] for entry in failed)
@@ -185,7 +204,7 @@ def absorb_red_behind_head(
     run_state.record_pushed_head(worktree, head)
     event(
         "review_base_absorbed", pr=pr["number"], base_branch=base_branch,
-        head=head, failed=", ".join(failed_names),
+        head=head, failed=", ".join(failed_names) or "none",
     )
     return Absorbed(
         head=head, failed=failed_names, base_tip=base_sha,
