@@ -332,6 +332,7 @@ def _round_preflight_phase(work: _Round) -> bool:
         try:
             absorbed = base_absorb.absorb_red_behind_head(
                 worktree, pr, work.base_branch, repo_dir=config.repo_dir,
+                review_round=work.round,
             )
         except base_absorb.BaseMergeConflict as exc:
             # Rolled back, unpushed, no session: the #877 text would lie.
