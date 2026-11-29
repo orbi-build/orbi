@@ -174,12 +174,14 @@ def process_release(issue: dict, config: RunnerConfig,
             activity={}, language_code=publisher.language_code,
         )
 
-    def on_delivery_wait(detail: str) -> None:
+    def on_delivery_wait(numbers: list[int], waited: float,
+                         limit: float) -> None:
         state = progress()
-        state["phase"] = f"waiting deliveries: {detail}"
-        publish(
-            action=lambda: publisher.patch(progress_body_with_outcome(state)),
-        )
+        state["phase"] = language.text(
+            language.of(config), "release.delivery_wait_phase",
+            issues=", ".join(f"Issue #{n}" for n in numbers),
+            waited=int(waited), limit=int(limit))
+        publish(action=lambda: publisher.patch(progress_body_with_outcome(state)))
 
     def on_ci_wait(detail: str) -> None:
         # The CI wait is reflected in the live progress

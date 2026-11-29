@@ -2,9 +2,10 @@
 
 The irreversible tail of a release run, extracted verbatim from the
 1520-line `orbi.release`: the annotated tag primitives, the GitHub
-Release publish, the Milestone close, the Epic reconciliation sweep and
-the terminal success closeout (the `ai-merged` transition, the Issue
-close, the Milestone evidence and the success comment).
+Release publish (its GitHub writes live in `orbi.release_publish`, Issue
+#2334), the Milestone close, the Epic reconciliation sweep and the
+terminal success closeout (the `ai-merged` transition, the Issue close,
+the Milestone evidence and the success comment).
 
 The module owns no orchestration: `orbi.release_run.process_release`
 calls every step here, in the same order it always did. It imports
@@ -44,12 +45,8 @@ from orbi.progress import run_marker
 from orbi.release_comments import (
     release_failure_comment_body, release_success_comment_body,
 )
-from orbi.release_git import (
-    release_create,
-    release_edit_notes,
-    release_view,
-    run_git_write,
-)
+from orbi.release_git import run_git_write
+from orbi.release_publish import publish_release_for_tag
 from orbi.run_fields import RunFields
 
 
@@ -155,6 +152,9 @@ def publish_release(*, repo: str, tag: str, version: str,
     release commit, the per-item scope evidence, the gate evidence, the
     test evidence and the run marker (the same stable machine-readable
     marker every run comment carries).
+
+    The GitHub writes are `orbi.release_publish`: a create that raises is
+    reconciled by tag before it is reported as a failure (Issue #2334).
     """
     notes = "\n".join([
         f"# {version}",
@@ -182,21 +182,10 @@ def publish_release(*, repo: str, tag: str, version: str,
         *(["", f"Released by [Orbi]({attribution_link})"]
           if attribution_footer else []),
     ])
-    try:
-        release = release_view(repo, tag, fields="tagName,url,body")
-        if changelog not in release.get("body", ""):
-            release_edit_notes(repo, tag, notes=notes)
-        return release.get("url") or None
-    except subprocess.CalledProcessError as exc:
-        if "not found" not in (exc.stderr or ""):
-            raise
-    created_url = release_create(repo, tag=tag, version=version, notes=notes)
-    if created_url is not None:
-        return created_url
-    try:
-        return release_view(repo, tag, fields="tagName,url").get("url") or None
-    except (subprocess.CalledProcessError, ValueError):
-        return None
+    return publish_release_for_tag(
+        repo=repo, tag=tag, version=version, changelog=changelog,
+        notes=notes, release_commit=release_commit, run_id=run_id,
+    )
 
 
 # The GitHub issue index is eventually consistent —

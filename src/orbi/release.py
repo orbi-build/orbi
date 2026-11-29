@@ -348,7 +348,7 @@ def check_release_gates(repo: str, release_commit: str,
                         delivery_wait_seconds: float = RELEASE_DELIVERIES_WAIT_SECONDS,
                         delivery_waited_seconds: float = 0.0,
                         on_wait: Callable[[str], None] | None = None,
-                        on_delivery_wait: Callable[[str], None] | None = None,
+                        on_delivery_wait: Callable[[list[int], float, float], None] | None = None,
                         repo_has_ci: bool = False,
                         ) -> tuple[list[str], bool]:
     """Enforce the pre-release gates and return their evidence.
@@ -426,16 +426,16 @@ def check_release_gates(repo: str, release_commit: str,
                 open_deliveries.add(number)
     if open_deliveries:
         numbers = sorted(open_deliveries)
-        detail = ", ".join(f"Issue #{number}" for number in numbers)
         event(
             "release_waiting_deliveries", issue=release_number,
             open=numbers, waited=f"{int(delivery_waited_seconds)}s",
             limit=f"{int(delivery_wait_seconds)}s",
         )
         if on_delivery_wait is not None:
+            # Data, never prose: the callback renders the wait phase in
+            # the run's message language (Issue #2270).
             on_delivery_wait(
-                f"{detail}; waited {int(delivery_waited_seconds)}s / "
-                f"{int(delivery_wait_seconds)}s"
+                numbers, delivery_waited_seconds, delivery_wait_seconds,
             )
         if delivery_waited_seconds >= delivery_wait_seconds:
             # A spent wait budget is a terminal, human-decided stop — its
