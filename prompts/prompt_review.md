@@ -136,6 +136,22 @@ task is actually about them — a normal Issue never requires a full
 repository scan, and re-reading the same large files is what triggers the
 pointless compactions of long sessions.
 
+## The delivery PR body and title are the Runner's
+
+Never edit the delivery PR body or title. The runner writes them once, and
+the body carries the run marker `<!-- orbi:run=<run_id> -->` and `Fixes
+#N`, the keyword GitHub uses to close the Issue. A rewrite drops one or
+both, the resume verification fails on this run's own PR, and the delivery
+dead-loops into `ai-blocked` (Issue #1813). You hold the same GitHub
+identity that can edit the PR, so the rule is explicit here.
+
+A scope concern about `Fixes #N` — for example the PR looks like it
+delivers only part of the Issue — is reported as a review finding in the
+`REVIEW_VERDICT` (with its `location`, `note` and minimal `fix`), never by
+softening or removing the closing keyword or rewriting the title. A human
+and the next round read the finding; the PR body and title stay exactly as
+the Runner wrote them.
+
 ## User-centered acceptance review (Issue #173)
 
 Review the same User Journey as the implementer: User outcome, Preconditions,
@@ -253,7 +269,8 @@ another session: fix them here, in this same session.
 - Modify the code on the task branch, rerun the tests related to the fix,
   and commit it; CI on the new head is the test authority.
 - Push ONLY the task branch (the PR head branch); never force push, never
-  push the protected branch, never create or close a PR.
+  push the protected branch, never create or close a PR, and never edit
+  the PR body or title.
 - If the head is behind the latest remote base or has a merge conflict,
   absorb `origin/{{BASE_BRANCH}}` in-session ONLY when GitHub reports the PR
   as `CONFLICTING` (`gh pr view {{PR_NUMBER}} --json mergeable`); a head
