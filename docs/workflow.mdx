@@ -339,6 +339,14 @@ Rules of the chain:
   the next tick reviews the new head. A red check the base has already
   fixed therefore no longer ends the delivery — re-queuing the ticket with
   `ai-fix-needed` picks the fix up.
+- The same absorb runs when the PR reports NO check at all — from the
+  SECOND review round on (Issue #2480): an empty rollup holds no result the
+  absorb could invalidate, and the stale head would otherwise be reviewed
+  again and again while the review's own local gate kept reporting a failure
+  the base had already fixed. Round one still reviews the head (no session
+  has run on it yet, and a pass reaches the merge gate's own absorb), and a
+  rollup that carries any entry — pending or concluded — keeps the red-only
+  rule above.
 - A head that already CONTAINS the base and fails a check that also failed
   on that base commit is paused as
   [`base_ci_red`](#a-delivery-paused-on-a-red-base-branch-base_ci_red)
