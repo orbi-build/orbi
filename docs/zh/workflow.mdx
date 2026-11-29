@@ -1081,9 +1081,10 @@ gh issue edit <ops-issue> --add-blocked-by <dev-or-release-issue>
 | 发布票（使用发布流程时） | `ai-release`，打完 tag 并发布 Release 后 `ai-merged` | **已发布**——版本已发出 |
 | ops 票 | `ai-ops-only`，由 ops 运行关闭，检查输出贴在其上 | **运行时已验证**——运行中的系统按票面要求回答 |
 
-纯 ops 运行在会话贴出证据且没有提交时关闭它的 Issue
-（`src/orbi/ops_delivery.py`），所以关闭的 ops 票记录的是「检查跑过、输出在票上」：
-判定要看它最后那条证据评论。检查结果是红的那张票不负责修复——原文输出就是下一张
+纯 ops 运行在会话没有提交时关闭它的 Issue（`src/orbi/ops_delivery.py`）。
+引擎不检查有没有贴出证据评论，所以「已关闭」本身不能证明检查跑过：判定要看它最后
+那条证据评论，没有证据评论的已关闭 ops 票按「未验证」对待（#2326）。关闭还会放行
+所有 `blocked by` 它的 Issue，因为 GitHub 原生依赖只看前置票是否已关闭。检查结果是红的那张票不负责修复——原文输出就是下一张
 开发票的复现材料，修好后由一张新的 ops 票再检查一次。
 
 ## 仓库级交付策略（`.github/orbi.toml`）

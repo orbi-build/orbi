@@ -1371,10 +1371,13 @@ credentials, never from a per-ticket switch:
 | release ticket, when one is used | `ai-release`, `ai-merged` after the tag and Release | **released** — the version is published |
 | ops ticket | `ai-ops-only`, closed by the ops run with the check output on it | **verified in runtime** — the running system answered as the ticket demanded |
 
-A pure ops run closes its Issue when the session posted its evidence and
-committed nothing (`src/orbi/ops_delivery.py`), so a closed ops ticket records
-that the check RAN and that its output is on the ticket: read its final
-evidence comment for the verdict. A check that comes back red is not repaired
+A pure ops run closes its Issue when the session committed nothing
+(`src/orbi/ops_delivery.py`). The engine does not check that an evidence
+comment was posted, so closing alone does not prove the check ran: read the
+ticket's final evidence comment for the verdict, and treat a closed ops ticket
+with no evidence comment as unverified (#2326). Closing also releases every
+Issue marked `blocked by` it, because GitHub's native dependency only checks
+that the blocker is closed. A check that comes back red is not repaired
 by that ticket — the quoted output is the reproduction for the next dev
 ticket, and a fresh ops ticket checks the fix after it merges.
 

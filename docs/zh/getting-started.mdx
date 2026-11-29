@@ -34,6 +34,9 @@ bash install.sh
 `npm install -g --ignore-scripts @earendil-works/pi-coding-agent`）——
 Node ≥ 22.19（npm 随附其中）是它唯一不替你安装的前提：请从
 [官方下载页](https://nodejs.org/en/download)自行安装 Node，安装器会校验版本。
+安装器会询问你的任务池仓库，通过 SSH 把它克隆到 `~/.orbi/repos/<owner>/<name>`，
+并把 `repo_dir` 和 `deploy_home` 写入 `~/.orbi/src/orbi.toml`，Orbi
+源码 checkout 因此始终是部署目录。
 手动安装时，`orbi setup` 找不到 `orbi.toml` 会生成一个：相邻存在
 `.orbi.example.toml` 就用它，否则用 CLI 包内自带的示例——且不会覆盖已有配置。
 
@@ -83,7 +86,7 @@ provider——失败即快速退出，并给出原因、修复动作和官方文
 | [Pi](https://github.com/earendil-works/pi) CLI，需 Node ≥ 22.19.0 | 开发 agent；每个任务一个完整 session——由一键安装器安装（经 npm）；手动安装命令：`npm install -g --ignore-scripts @earendil-works/pi-coding-agent` | `pi --version` |
 | Git | worktree、分支、base 新鲜度 | `git --version` |
 | [GitHub CLI（`gh`）≥ 2.99](https://github.com/cli/cli/blob/trunk/docs/install_linux.md) | Issue、标签、PR、merge，`orbi draft` 附带的图片 | `gh --version`，再 `gh auth status` |
-| systemd user session（Linux） | 每 5 分钟触发一个 tick 的用户级 timer | `systemctl --user status` |
+| systemd user session（Linux） | 每 5 分钟触发一个 tick 的用户级 timer。没给你的用户开 linger 时，退出登录 timer 就会停：执行一次 `loginctl enable-linger "$USER"`（#322） | `systemctl --user status`；`loginctl show-user "$USER" -p Linger` 显示 `Linger=yes` |
 | launchd（macOS） | 每 5 分钟触发一个 tick 的用户级 agent——尚未在真机验证，欢迎回报 | `launchctl print gui/$(id -u)` |
 | 可用的模型 provider | Pi 能真正使用的模型——Pi 自身配置的 provider，或指向 OpenAI-compatible endpoint（本地 `llama.cpp` server 或任意兼容 API）的 `pi_providers` 文件 | 一次真实 `pi --print` 调用（见下）；第 4 步给出两条路径 |
 

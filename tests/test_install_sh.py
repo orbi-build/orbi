@@ -8,9 +8,13 @@ opaque ``required command missing: systemctl``. The tests run the real
 script with a stubbed PATH (no network, no real clone), so the gate
 logic is exercised exactly as a user's shell would.
 """
+import fcntl
 import os
+import pty
 import shutil
 import subprocess
+import sys
+import termios
 from pathlib import Path
 
 import pytest
@@ -219,6 +223,138 @@ def test_macos_without_timeout_reaches_the_clone_step(tmp_path):
     )
     assert marker.read_text().strip() == "reached"
     assert "command not found" not in result.stderr
+
+
+# The task-pool checkout (Issue #322). The Orbi checkout is the
+# deployment home; `orbi setup` requires `repo_dir` to be a clone of the
+# first configured source repo. The installer used to write the user's
+# repository into `source_repos` and leave `repo_dir = "."`, so setup
+# ended `origin remote repo mismatch` for every repository except
+# orbi-build/orbi (reproduced on a clean Ubuntu 24.04 VM, 2026-11-16).
+EXAMPLE_CONFIG = REPO_ROOT / "src" / "orbi" / "example_config.toml"
+GIT_CLONE_STUB = """#!/bin/sh
+echo "$*" >> "{log}"
+[ "$1" = clone ] || exit 0
+[ "$2" != git@github.com:acme/broken.git ] || exit 128
+mkdir -p "$3/.git"
+case "$2" in
+  *orbi-build/orbi.git)
+    mkdir -p "$3/src/orbi"
+    cp "{example}" "$3/src/orbi/example_config.toml" ;;
+esac
+"""
+ORBI_SETUP_STUB = '#!/bin/sh\necho "$*" > "{marker}"\n'
+
+
+def run_install_at_a_terminal(tmp_path: Path, typed: str | None):
+    """Run the real script with a controlling terminal that types
+    `typed`: the repository prompt reads /dev/tty, never stdin. With
+    `typed=None` the script gets a new session and no terminal at all."""
+    home = tmp_path / "home"
+    home.mkdir()
+    git_log = tmp_path / "git.log"
+    setup_marker = tmp_path / "setup-ran"
+    stubs = {
+        **pass_stubs(),
+        "uname": "#!/bin/sh\necho Linux\n",
+        "systemctl": "#!/bin/sh\nexit 0\n",
+        "git": GIT_CLONE_STUB.format(log=git_log, example=EXAMPLE_CONFIG),
+        "orbi": ORBI_SETUP_STUB.format(marker=setup_marker),
+    }
+    bin_dir = make_stub_dir(tmp_path, stubs)
+    orbi_home = tmp_path / "orbi-home"
+    env = {
+        **os.environ,
+        "PATH": str(bin_dir),
+        "ORBI_HOME": str(orbi_home),
+        "HOME": str(home),
+    }
+    master, slave = pty.openpty()
+    try:
+        process = subprocess.Popen(
+            ["/bin/bash", str(INSTALL_SH)],
+            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True, start_new_session=True,
+            preexec_fn=None if typed is None else (
+                lambda: fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+            ),
+        )
+        os.write(master, (typed or "").encode())
+        _stdout, stderr = process.communicate(timeout=60)
+    finally:
+        os.close(master)
+        os.close(slave)
+    clones = [
+        line.split()[1:] for line in git_log.read_text().splitlines()
+        if line.startswith("clone ")
+    ]
+    return process.returncode, stderr, orbi_home, clones, setup_marker
+
+
+# Typing into the pty hangs on the hosted macos-15 runner: `read
+# </dev/tty` never returns, even when the input is typed after the prompt
+# or the child takes the terminal's foreground group (PR #2483, cause not
+# yet found). These scenes fake a Linux host (`uname`, `systemctl`
+# stubs), so Linux CI keeps them authoritative.
+_typed_terminal_linux_only = pytest.mark.skipif(
+    sys.platform == "darwin",
+    reason="typed input on a pty hangs on hosted macOS (PR #2483); "
+           "these scenes fake a Linux host",
+)
+
+
+@_typed_terminal_linux_only
+def test_the_task_pool_repository_gets_its_own_checkout(tmp_path):
+    returncode, stderr, orbi_home, clones, setup_marker = (
+        run_install_at_a_terminal(tmp_path, "acme/widgets\n")
+    )
+    assert returncode == 0, stderr
+    task_checkout = orbi_home / "repos" / "acme" / "widgets"
+    assert clones == [
+        ["git@github.com:orbi-build/orbi.git", str(orbi_home / "src")],
+        ["git@github.com:acme/widgets.git", str(task_checkout)],
+    ]
+    config = (orbi_home / "src" / "orbi.toml").read_text(encoding="utf-8")
+    lines = config.splitlines()
+    assert '  "acme/widgets",' in lines
+    assert "OWNER/" not in config.split("\nrepo_dir", 1)[0]
+    assert f'repo_dir = "{task_checkout}"' in lines
+    assert f'deploy_home = "{orbi_home / "src"}"' in lines
+    assert f'workspace_root = "{orbi_home / "repos" / "acme"}"' in lines
+    assert 'repo_dir = "."' not in lines
+    assert setup_marker.read_text().strip() == "setup"
+
+
+@_typed_terminal_linux_only
+def test_a_failed_task_pool_clone_leaves_the_prompt_for_the_next_run(tmp_path):
+    returncode, _stderr, orbi_home, clones, setup_marker = (
+        run_install_at_a_terminal(tmp_path, "acme/broken\n")
+    )
+    assert returncode == 128
+    assert clones[-1][0] == "git@github.com:acme/broken.git"
+    config = (orbi_home / "src" / "orbi.toml").read_text(encoding="utf-8")
+    assert "OWNER/PILOT-REPO" in config
+    assert not setup_marker.exists()
+
+
+def test_no_terminal_names_the_terminal_instead_of_a_raw_open_error(tmp_path):
+    # Issue #322: `[ -r /dev/tty ]` only reads the device node's
+    # permission bits, which are world-readable with or without a
+    # controlling terminal, so the guard never fired and the prompt died
+    # with bash's own `/dev/tty: No such device or address`.
+    returncode, stderr, orbi_home, _clones, setup_marker = (
+        run_install_at_a_terminal(tmp_path, None)
+    )
+    assert returncode == 1
+    assert (
+        "orbi install: cannot collect the GitHub repository without a "
+        "terminal" in stderr
+    )
+    assert "/dev/tty:" not in stderr
+    assert "GitHub task-pool repository" not in stderr
+    config = (orbi_home / "src" / "orbi.toml").read_text(encoding="utf-8")
+    assert "OWNER/PILOT-REPO" in config
+    assert not setup_marker.exists()
 
 
 def test_sed_in_place_uses_the_bsd_compatible_form():
