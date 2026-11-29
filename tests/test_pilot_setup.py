@@ -182,6 +182,8 @@ def fake_run_factory(state: dict):
             return ""
         if head[:3] == ["git", "rev-parse", "origin/main"]:
             return "0123456789abcdef0123456789abcdef01234567"
+        if head[:2] == ["gh", "--version"]:
+            return "gh version 2.104.0 (2025-05-01)\n"
         if head[:2] == ["gh", "auth"]:
             return ""
         if head[:3] == ["gh", "repo", "view"]:
@@ -257,6 +259,18 @@ def fake_run_factory(state: dict):
         raise AssertionError(f"unexpected command: {command}")
 
     return fake_run, calls
+
+
+def ok_command(command, **kwargs):
+    """A run_command double for the setup gates whose probes succeed.
+
+    `gh --version` reports a `gh` above the documented minimum
+    (Issue #2497); every other command answers with the generic word the
+    older doubles returned.
+    """
+    if list(command) == ["gh", "--version"]:
+        return "gh version 2.104.0 (2025-05-01)\n"
+    return "loaded"
 
 
 def test_fake_run_factory_rejects_an_unexpected_command():
@@ -417,9 +431,7 @@ def test_check_commands_reports_the_required_commands(monkeypatch):
         setup_checks.shutil, "which",
         lambda name: f"/usr/bin/{name}",
     )
-    result = pilot_setup.check_commands(
-        run_command=lambda command, **kwargs: "loaded",
-    )
+    result = pilot_setup.check_commands(run_command=ok_command)
     assert result == {
         "git": "/usr/bin/git",
         "gh": "/usr/bin/gh",
@@ -431,6 +443,21 @@ def test_check_commands_reports_the_required_commands(monkeypatch):
         "orbi": "/usr/bin/orbi",
         "systemd": "session-ok",
     }
+
+
+def test_check_commands_refuses_a_gh_older_than_the_documented_minimum():
+    """Issue #2497: Ubuntu 24.04's packaged `gh` is 2.45.0 and setup used
+    to pass it; the commands step now refuses it with one line naming the
+    installed version and the 2.99.0 minimum."""
+    with pytest.raises(pilot_setup.SetupError) as excinfo:
+        pilot_setup.check_commands(
+            run_command=lambda command, **kwargs: (
+                "gh version 2.45.0 (2024-05-01)\n"
+            ),
+        )
+    reason = str(excinfo.value)
+    assert "2.45.0" in reason
+    assert "2.99.0" in reason
 
 
 def test_check_commands_fails_fast_on_a_missing_command(monkeypatch):
@@ -455,9 +482,7 @@ def test_check_commands_fails_fast_when_uv_is_missing(monkeypatch):
         lambda name: None if name == "uv" else f"/usr/bin/{name}",
     )
     with pytest.raises(pilot_setup.SetupError) as excinfo:
-        pilot_setup.check_commands(
-            run_command=lambda command, **kwargs: "loaded",
-        )
+        pilot_setup.check_commands(run_command=ok_command)
     reason = str(excinfo.value)
     assert "uv" in reason
     assert "curl -LsSf https://astral.sh/uv/install.sh | sh" in reason
@@ -485,19 +510,17 @@ def test_check_commands_fails_fast_without_a_user_bus(monkeypatch):
         setup_checks.shutil, "which",
         lambda name: f"/usr/bin/{name}",
     )
+    def no_user_bus(command, **kwargs):
+        if list(command) == ["gh", "--version"]:
+            return "gh version 2.104.0 (2025-05-01)\n"
+        raise subprocess.CalledProcessError(
+            1, command, stderr="Failed to connect to user scope bus",
+        )
+
     with pytest.raises(
         pilot_setup.SetupError, match="user session unavailable",
     ):
-        pilot_setup.check_commands(
-            run_command=lambda command, **kwargs: (
-                (_ for _ in ()).throw(
-                    subprocess.CalledProcessError(
-                        1, command,
-                        stderr="Failed to connect to user scope bus",
-                    )
-                )
-            ),
-        )
+        pilot_setup.check_commands(run_command=no_user_bus)
 
 
 def test_check_auth_passes_when_gh_is_logged_in():

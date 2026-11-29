@@ -125,10 +125,11 @@ Install `gh` from the official GitHub CLI repository — the minimum tested
 version is **2.99.0**: the Runner's queue scans use `gh api --paginate --slurp`
 (added in gh 2.48.0) and the native `blockedBy` dependency field (added in
 gh 2.94.0), and `orbi draft --create` uploads a draft's images with
-`gh issue create --attach` (added in gh 2.99.0). A too-old package passes
-`orbi setup` and then fails every tick
-with `unknown flag: --slurp` / `Unknown JSON field: "blockedBy"` and no
-Issue is ever claimed — Ubuntu 24.04's distribution package (2.45.0) is
+`gh issue create --attach` (added in gh 2.99.0). `orbi setup` and
+`orbi check` refuse an older `gh` with one line naming the installed
+version and this minimum, so a too-old package never reaches the ticks that
+fail with `unknown flag: --slurp` / `Unknown JSON field: "blockedBy"` and
+claim no Issue — Ubuntu 24.04's distribution package (2.45.0) is
 such a case; Fedora (2.97.0) predates `--attach`, while Arch (2.100.0)
 currently satisfies the minimum natively. On Ubuntu/Debian, install or repair from the official
 apt repository (the [official Linux install

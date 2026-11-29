@@ -716,14 +716,16 @@ E2E_ORBI_STUB = (
     'exec {python} -m orbi.cli "$@"\n'
 )
 
-# The setup's GitHub reads and writes, answered locally: `gh repo view`
+# The setup's GitHub reads and writes, answered locally: `gh --version`
+# reports a gh above the documented minimum (Issue #2497), `gh repo view`
 # reports the task-pool repo with a write permission, `gh label list`
 # reports no labels (so the alignment creates the platform set) and
 # `gh label create` accepts every write. (Verified against the calls
-# setup_checks/setup_config make: auth status, repo view --json, label
-# list --json, label create --force.)
+# setup_checks/setup_config make: --version, auth status, repo view
+# --json, label list --json, label create --force.)
 E2E_GH_STUB = """#!/bin/sh
 case "$1 $2" in
+  "--version "*) echo 'gh version 2.104.0 (2025-05-01)' ;;
   "auth status") exit 0 ;;
   "repo view") echo '{"nameWithOwner":"acme/widgets","viewerPermission":"ADMIN","defaultBranchRef":{"name":"main"}}' ;;
   "label list") echo '[]' ;;

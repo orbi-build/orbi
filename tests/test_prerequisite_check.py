@@ -84,6 +84,8 @@ def fake_run_factory(state: dict):
             raise subprocess.CalledProcessError(
                 1, command, stderr="Failed to connect to bus",
             )
+        if head[:2] == ["gh", "--version"]:
+            return state.get("gh_version", "gh version 2.104.0 (2025-05-01)\n")
         if head[:2] == ["gh", "auth"]:
             if state.get("gh_logged_out"):
                 raise subprocess.CalledProcessError(
@@ -297,11 +299,14 @@ def test_machine_collection_reports_scheduler_session_failure(monkeypatch):
     monkeypatch.setattr(setup_checks.shutil, "which", lambda _name: "/bin/tool")
     monkeypatch.setattr(setup_checks, "check_auth", lambda _run: None)
 
-    # Only the scheduler probe fails; the pi version probe (Issue #1079)
-    # is a separate check and succeeds here.
+    # Only the scheduler probe fails; the gh version probe (Issue #2497)
+    # and the pi version probe (Issue #1079) are separate checks and
+    # succeed here.
     def run(command, **_kwargs):
         if list(command) == ["pi", "--version"]:
             return "0.85.1"
+        if list(command) == ["gh", "--version"]:
+            return "gh version 2.104.0 (2025-05-01)\n"
         raise RuntimeError("user bus unavailable")
 
     _, failures = setup_checks.run_machine_checks(
@@ -324,6 +329,25 @@ def test_missing_command_carries_the_install_hint_and_link(monkeypatch):
     assert "required command missing: gh" in failure.reason
     assert setup_checks.install_hint("gh") in failure.fix
     assert failure.docs == "https://cli.github.com/"
+
+
+def test_gate_refuses_a_gh_older_than_the_documented_minimum():
+    """Issue #2497: a distribution `gh` (Ubuntu 24.04 ships 2.45.0) used to
+    pass `orbi check` and then fail every tick; the gate names the installed
+    version and the minimum in one structured finding."""
+    with pytest.raises(pilot_setup.CheckError) as excinfo:
+        setup_checks.run_machine_checks(
+            run_command=fake_run_factory(
+                {"gh_version": "gh version 2.45.0 (2024-05-01)\n"},
+            ),
+        )
+    failure = excinfo.value
+    assert failure.check == "gh"
+    assert "2.45.0" in failure.reason
+    assert "2.99.0" in failure.reason
+    line = pilot_setup.format_check_failure(failure)
+    assert line.startswith("check_failed check=gh ")
+    assert "2.45.0" in line and "2.99.0" in line
 
 
 def test_orbi_install_hint_uses_the_selected_interpreter():
