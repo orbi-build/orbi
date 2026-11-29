@@ -2,7 +2,8 @@
 
 The #1626 review record is the one condition: a clean verdict records the
 reviewed head, and every deferral (the review session's own push, the
-merge gate's base absorb, pending CI) keeps that record while it waits.
+merge gate's base absorb, pending CI) or policy handoff keeps that record
+while it waits (Issue #2333).
 This module owns that record — moved here from `orbi.run_state` (Article
 3.5: the domain that grows owns the state it grows with) — the clock the
 record stamps (`reviewed_at`, the LOCAL clock: it measures this machine's
@@ -87,8 +88,9 @@ def clear_reviewed(worktree: Path) -> None:
     """Delete the review record from the run state.
 
     Issue #1626: called before every review session and on every
-    review_and_merge_if_clean exit except a DeliveryDeferred, so a stale
-    pass (or one a session wrote) can never authorize a later merge.
+    review_and_merge_if_clean exit except a DeliveryDeferred or a policy
+    handoff (Issue #2333), so a stale pass (or one a session wrote) can
+    never authorize a later merge.
     """
     state = _review_record_state(worktree)
     if state is None:

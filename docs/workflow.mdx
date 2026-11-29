@@ -121,7 +121,9 @@ ai-ready                a task is queued (orbi add, or a human adds
   -> ai-awaiting-merge  known policy blocker: the Issue comment names the
                         one maintainer action; Orbi re-checks the merge only
                         on a tick whose queue is otherwise empty, and merges
-                        the named head after the maintainer acted
+                        the named head after the maintainer acted — with the
+                        recorded review only while its head and Issue body
+                        still match (an edit during the wait re-reviews)
 ```
 
 A failure of an existing run/PR is classified (Issue #50): an
@@ -144,7 +146,7 @@ human decides the next step.
 
 Opened-PR candidates are considered oldest Issue first, across a bounded scan of up to 100 candidates. Running or CI-pending candidates are skipped so another delivery can proceed.
 
-A saved clean review can avoid another review session after a deferred merge. Reuse requires the stored PR head and the hash of the Issue body actually included in the review prompt to match. An outside head change or a change to that rendered body requires review again; a custom prompt that omits `{{ISSUE_BODY}}` does not use body changes for this check. When the Runner absorbs a non-conflicting base update itself, it updates the recorded head, pushes it and defers merge until a later tick checks that head’s CI. The merge gate still verifies the current head and base before merging.
+A saved clean review can avoid another review session after a deferred merge or after a policy wait (`ai-awaiting-merge`). Reuse requires the stored PR head and the hash of the Issue body actually included in the review prompt to match. An outside head change or a change to that rendered body requires review again; a custom prompt that omits `{{ISSUE_BODY}}` does not use body changes for this check. The policy wait is not proof the reviewed inputs still apply: an approval poll is not a review, an edit to the ticket while Orbi waited runs a new independent review before the merge, and the merged receipt reports the round that review round ran in (`review_rounds`), never `0` and never one per poll. When the Runner absorbs a non-conflicting base update itself, it updates the recorded head, pushes it and defers merge until a later tick checks that head’s CI. The merge gate still verifies the current head and base before merging.
 
 ## CI usage: what a delivery triggers and how to keep runs down
 
@@ -473,7 +475,7 @@ commits — initialize them per repository (see
 | `ai-pr-opened` | PR created and verified; awaiting the independent review |
 | `ai-fix-needed` | The PR head is not mergeable yet, or an AI-recoverable failure of the run/PR (Issue #50); the next tick resumes the same run, branch, worktree and PR |
 | `ai-merged` | Success terminal state; the Runner merged the PR and confirmed the merge commit on the protected branch. The merge also clears an `ai-ready` residue, so a merged Issue is `ai-merged` alone (Issue #1526; existing merged Issues are not backfilled). Every delivery-label change is ONE whole-set replacement computed from the Issue's real labels, so the Issue holds either exactly the labels it had or exactly the labels the change intended — and a non-delivery label such as `bug` or `p0` always survives (Issue #2426) |
-| `ai-awaiting-merge` | Review and checks passed, but a known repository policy blocker remains; the comment names the maintainer action. Re-checked only on a tick whose queue is otherwise empty (Issue #1745), then Orbi merges the named PR head |
+| `ai-awaiting-merge` | Review and checks passed, but a known repository policy blocker remains; the comment names the maintainer action. Re-checked only on a tick whose queue is otherwise empty (Issue #1745), then Orbi merges the named PR head — reusing the recorded review only while its head and Issue body still match, so an edited ticket is reviewed again first (Issue #2333) |
 | `ai-blocked` | The delivery stopped and cannot recover on its own: an external precondition the AI cannot safely judge or fix (Issue #50), or a failure whose action is `fix_ticket` or `decide` (for example `no_commit_delivered`, `release_failed`, `review_budget_exhausted`; see the reason table under "Failure record" below). The blocked comment states the reason and the action; a human must decide the next step |
 | `ai-human-review` | The human acceptance gate (Issue #763): a person confirmed the delivery's acceptance checklist. Only a human applies or removes it — the Runner never touches it |
 | `ai-needs-detail` | The thin-ticket clarification gate (Issue #1088): the ticket states too little to deliver, so Orbi stopped BEFORE any work. The Runner swaps `ai-ready` for it and posts ONE comment naming the missing pieces; a human adds them and re-adds `ai-ready` |

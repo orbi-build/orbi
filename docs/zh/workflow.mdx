@@ -107,7 +107,8 @@ ai-ready                任务排队（orbi add，或人工加标签）；含义
                         （Issue #1895）
   -> ai-awaiting-merge  已知策略阻塞：Issue 评论写明维护者要做的一件事；
                         Orbi 只在队列无事可做的 tick 重试合并，
-                        维护者完成后合并指定 head
+                        维护者完成后合并指定 head——仅当记录的评审 head 与
+                        Issue 正文仍然匹配才复用该评审（等待期间被编辑则重新评审）
 ```
 
 已有 run/PR 的失败被分类（Issue #50）：**可恢复失败**（Pi 执行失败、
@@ -124,7 +125,7 @@ ai-ready                任务排队（orbi add，或人工加标签）；含义
 
 已有 PR 的候选按 Issue 创建时间从早到晚扫描，一次最多检查 100 个；正在执行或 CI 待完成的候选会跳过，让其他交付继续。
 
-延后合并时，已保存的通过评审可以省去一次新评审。复用要求保存的 PR head 和实际注入评审 prompt 的 Issue 正文 hash 都匹配。外部修改 head 或注入的正文时，需要重新评审；自定义 prompt 不含 `{{ISSUE_BODY}}` 时，正文改动不参与这项判断。Runner 自己吸收无冲突的 base 更新后，会更新记录里的 head、推送，并延后到后续 tick 检查这个 head 的 CI，合并门禁仍会核对当前 head 和 base。
+延后合并或策略等待（`ai-awaiting-merge`）之后，已保存的通过评审可以省去一次新评审。复用要求保存的 PR head 和实际注入评审 prompt 的 Issue 正文 hash 都匹配。外部修改 head 或注入的正文时，需要重新评审；自定义 prompt 不含 `{{ISSUE_BODY}}` 时，正文改动不参与这项判断。策略等待并不代表被评审的输入仍然适用：等待批准本身不是评审，等待期间 Issue 被编辑会先跑一次新的独立评审再合并，合并回执报告的是那次评审所在的轮次（`review_rounds`），既不会是 `0`，也不会每次轮询加一轮。Runner 自己吸收无冲突的 base 更新后，会更新记录里的 head、推送，并延后到后续 tick 检查这个 head 的 CI，合并门禁仍会核对当前 head 和 base。
 
 ## CI 用量：一次交付会触发什么，如何减少运行次数
 
@@ -386,7 +387,7 @@ GitHub 标签是外部状态机。它们不是 commit 创建的——每个仓�
 | `ai-pr-opened` | PR 已创建并验收；等待独立审查 |
 | `ai-fix-needed` | PR head 尚不可合并，或已有 run/PR 的可恢复失败（Issue #50）；下一 tick 在同一 run、branch、worktree、PR 上继续 |
 | `ai-merged` | 成功终态；Runner 已合并 PR 并确认 merge commit 落在保护分支。合并同时清除 `ai-ready` 残留，因此合并后的 Issue 只剩 `ai-merged`（Issue #1526；不回溯已合并的 Issue）。每次交付标签变更都是基于 Issue 真实标签的一次整体替换：失败后 Issue 要么保持变更前的标签，要么正是变更想要的标签，而 `bug`、`p0` 这类非交付标签始终保留（Issue #2426） |
-| `ai-awaiting-merge` | 评审和检查已通过，但已知仓库策略仍阻塞合并；评论写明维护者动作。只在队列无事可做的 tick 重试（Issue #1745），随后由 Orbi 合并指定 PR head |
+| `ai-awaiting-merge` | 评审和检查已通过，但已知仓库策略仍阻塞合并；评论写明维护者动作。只在队列无事可做的 tick 重试（Issue #1745），随后由 Orbi 合并指定 PR head——仅当记录的评审 head 与 Issue 正文仍匹配时才复用，被编辑过的 ticket 会先重新评审（Issue #2333） |
 | `ai-blocked` | 交付已停下且无法自动恢复：AI 无法安全判断或修复的外部前置条件（Issue #50），或动作为 `fix_ticket`、`decide` 的失败（如 `no_commit_delivered`、`release_failed`、`review_budget_exhausted`，见下文「失败记录」一节的原因表）。blocked comment 写明原因和动作；人工必须决定下一步 |
 | `ai-human-review` | 人工验收门禁（Issue #763）：人已确认该交付的验收清单。只有人能打或摘——Runner 永不增删 |
 | `ai-needs-detail` | 薄 ticket 闸门（Issue #1088）：ticket 说得太少无法交付，Orbi 在开工前停住。Runner 把 `ai-ready` 换成它，并只发一条列出缺失项的评论；人补齐后重新加 `ai-ready` |

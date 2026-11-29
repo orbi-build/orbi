@@ -27,6 +27,7 @@ import orbi.answer as answer_module
 import orbi.merge_exec as merge_exec
 import orbi.pi_session as pi_session
 import orbi.review_merge as review_merge
+import orbi.review_wait as review_wait
 from orbi import (
     acceptance_section, claim, question, stopped_scans, ticket_command,
 )
@@ -45,6 +46,7 @@ from tests.test_review_merge import (
 
 REPO = "acme/app"
 TICKET = 100
+BODY_SHA = "0" * 64
 RUN_MARKER = "<!-- orbi:run=abcdef12 -->"
 BODY = "## Outcome\nUsers keep notes.\n"
 APPENDED_MARKER = f"<!-- {acceptance_section.ACCEPTANCE_MARKER} -->"
@@ -821,11 +823,17 @@ def test_a_newer_answer_sends_the_waiting_merge_to_a_fix_round(
     stopped_ticket(gh, labels=(PR_OPENED_LABEL,))
     post(gh, value="Add the assumption")
     _seed_run_state(tmp_path)
+    # Issue #2333: the policy clearance reuses the recorded pass for this
+    # head and Issue body, so the amended answer is what sends it to the
+    # fix round.
+    review_wait.record_reviewed(tmp_path, "h1", BODY_SHA)
 
     merged = review_merge.review_and_merge_if_clean(
         tmp_path, branch, "main", _review_merge_config(tmp_path), REPO,
         TICKET, title="Note app", priority="normal", scene=_scene(),
         merge_only=True,
+        review_record=("h1", BODY_SHA),
+        issue_body_sha256=BODY_SHA,
     )
 
     assert merged is False

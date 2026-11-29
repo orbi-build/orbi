@@ -5669,6 +5669,50 @@ def test_run_review_round_marks_awaiting_merge_as_merge_only(
     assert reviews[0][1]["merge_only"] is True
 
 
+def test_run_review_round_passes_the_record_to_a_policy_clearance(
+        monkeypatch, tmp_path):
+    """Issue #2333: the `ai-awaiting-merge` tick still asks for a
+    merge-only retry, but hands the round the recorded pass and the digest
+    of the Issue body the session would read, so an edited ticket is
+    reviewed instead of the label synthesizing a pass."""
+    body = "the issue body"
+    body_sha = pi_session.issue_body_sha256(body)
+    prompt = tmp_path / "prompt_review.md"
+    prompt.write_text("Review.\n{{ISSUE_BODY}}\n", encoding="utf-8")
+    edits, comments, reviews, _ = _review_round_env(
+        monkeypatch, tmp_path, label="ai-awaiting-merge",
+        record=("h1", body_sha),
+    )
+    issue = {"number": 39, "title": "task", "body": body}
+    assert review_merge._run_review_round(
+        PR_URL, issue,
+        config_domain.RunnerConfig(
+            repo_dir=tmp_path, base_branch="main", prompt_review=prompt,
+        ),
+        "owner/repo",
+    ) is False
+    assert reviews[0][1]["merge_only"] is True
+    assert reviews[0][1]["review_record"] == ("h1", body_sha)
+    assert reviews[0][1]["issue_body_sha256"] == body_sha
+
+
+def test_run_review_round_clears_the_record_for_an_external_policy_clearance(
+        monkeypatch, tmp_path):
+    """Issue #2333: an external takeover is never merge-only and never
+    authorizes a merge from a local record."""
+    _edits, _comments, reviews, _ = _review_round_env(
+        monkeypatch, tmp_path, label="ai-awaiting-merge",
+        external="true", record=("h1", "b" * 64),
+    )
+    issue = {"number": 39, "title": "task", "body": "body"}
+    assert review_merge._run_review_round(
+        PR_URL, issue,
+        config_domain.RunnerConfig(repo_dir=tmp_path, base_branch="main"),
+        "owner/repo",
+    ) is False
+    assert "review_record" not in reviews[0][1]
+
+
 def test_run_review_round_failure_comment_follows_the_config_language(
         monkeypatch, tmp_path,
 ):
