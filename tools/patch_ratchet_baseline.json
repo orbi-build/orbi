@@ -1,5 +1,5 @@
 {
-  "boundary_total": 1211,
+  "boundary_total": 1214,
   "command_shape_asserts": 433,
   "internal_total": 1597,
   "monkeypatch_setattr_runner": 104,
@@ -54,6 +54,6 @@
     "signal": 1,
     "subprocess": 21,
     "sys": 4,
-    "time": 70
+    "time": 73
   }
 }
