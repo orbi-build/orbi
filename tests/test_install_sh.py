@@ -13,6 +13,7 @@ import os
 import pty
 import shutil
 import subprocess
+import sys
 import termios
 from pathlib import Path
 
@@ -274,12 +275,8 @@ def run_install_at_a_terminal(tmp_path: Path, typed: str | None):
             ["/bin/bash", str(INSTALL_SH)],
             env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.PIPE, text=True, start_new_session=True,
-            # Take the terminal and its foreground group: without the
-            # group, `read </dev/tty` hung on the macos-15 runner
-            # (PR #2483), likely stopped by SIGTTIN.
             preexec_fn=None if typed is None else (
-                lambda: (fcntl.ioctl(slave, termios.TIOCSCTTY, 0),
-                         os.tcsetpgrp(slave, os.getpgrp()))
+                lambda: fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
             ),
         )
         os.write(master, (typed or "").encode())
@@ -294,6 +291,19 @@ def run_install_at_a_terminal(tmp_path: Path, typed: str | None):
     return process.returncode, stderr, orbi_home, clones, setup_marker
 
 
+# Typing into the pty hangs on the hosted macos-15 runner: `read
+# </dev/tty` never returns, even when the input is typed after the prompt
+# or the child takes the terminal's foreground group (PR #2483, cause not
+# yet found). These scenes fake a Linux host (`uname`, `systemctl`
+# stubs), so Linux CI keeps them authoritative.
+_typed_terminal_linux_only = pytest.mark.skipif(
+    sys.platform == "darwin",
+    reason="typed input on a pty hangs on hosted macOS (PR #2483); "
+           "these scenes fake a Linux host",
+)
+
+
+@_typed_terminal_linux_only
 def test_the_task_pool_repository_gets_its_own_checkout(tmp_path):
     returncode, stderr, orbi_home, clones, setup_marker = (
         run_install_at_a_terminal(tmp_path, "acme/widgets\n")
@@ -315,6 +325,7 @@ def test_the_task_pool_repository_gets_its_own_checkout(tmp_path):
     assert setup_marker.read_text().strip() == "setup"
 
 
+@_typed_terminal_linux_only
 def test_a_failed_task_pool_clone_leaves_the_prompt_for_the_next_run(tmp_path):
     returncode, _stderr, orbi_home, clones, setup_marker = (
         run_install_at_a_terminal(tmp_path, "acme/broken\n")
