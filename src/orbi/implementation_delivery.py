@@ -65,6 +65,7 @@ from orbi.github import (
     issue_priority,
 )
 from orbi.github_feedback import pr_delivery_rollup
+from orbi import gh_rate_limit
 from orbi.journal import (
     LOGGER,
     event,
@@ -305,6 +306,9 @@ def _start_implementation(issue: dict, source_repo: str,
             attempt, exc, record_failed=_record_failed_attempt,
         )
         return IssueResult("failed", None)
+    except gh_rate_limit.GitHubRateLimited:
+        # Issue #2482: end the tick; no labels, comment or worktree cleanup.
+        return IssueResult("rate-limited", None)
     except Exception as exc:
         return _handle_terminal_failure(attempt, exc)
 

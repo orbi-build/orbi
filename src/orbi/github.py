@@ -24,7 +24,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from urllib.parse import quote
 
-from orbi import checks, gh_response, merge_gate_reads, notify
+from orbi import checks, gh_rate_limit, gh_response, merge_gate_reads, notify
 from orbi.delivery_labels import label_name_set, label_patch
 from orbi import delivery_labels
 from orbi.journal import LOGGER, event, run_command, single_line
@@ -115,17 +115,17 @@ def run_gh_read_command(
 ) -> str:
     """Run one read-only gh command with bounded transient-failure retries.
 
-    A rate limit (a 403 with `x-ratelimit-remaining: 0`), a 429 or a
-    GitHub-side 5xx used to crash a whole tick that was only reading.
-    Only provably read-only commands (`_is_readonly_gh_command`) whose
-    response carries a transient status are retried; a `gh` subcommand
-    that prints no status line keeps GitHub's own server sentence
-    (`gh_response.transient_command`), so the retry Issue #738 added
-    survives for every read. No write path can ever reach this retry
-    loop; every retry logs a structured `gh_read_retry` line, and the
-    last error is re-raised carrying the response status so the failure
-    handling classifies it from the status rather than the text
-    (Issue #1760).
+    A 429 with quota left or a GitHub-side 5xx used to crash a whole
+    tick that was only reading. A PRIMARY rate limit is not retried:
+    `gh_rate_limit` raises it with the reset, so the tick ends instead
+    of failing a finished delivery (Issue #2482). Only provably
+    read-only commands (`_is_readonly_gh_command`) whose response
+    carries a transient status are retried; a status-less `gh`
+    subcommand keeps GitHub's own server sentence, so the retry Issue
+    #738 added survives for every read. No write path can reach this
+    retry loop; every retry logs a `gh_read_retry` line, and the last
+    error is re-raised carrying the response status so the failure
+    handling classifies it from the status, not the text (Issue #1760).
     """
     execute = command_runner or run_command
     command = gh_response.include_headers(command)
@@ -147,6 +147,11 @@ def run_gh_read_command(
         except subprocess.CalledProcessError as exc:
             detail = (exc.stderr or "").strip()
             failure = gh_response.failed_request(exc)
+            if gh_rate_limit.primary_rate_limited(failure):
+                # Issue #2482: the window cannot reset inside the backoff.
+                raise gh_rate_limit.rate_limit_failure(
+                    execute, failure, command,
+                )
             retryable = (
                 _is_readonly_gh_command(command)
                 and gh_response.transient_command(failure)

@@ -65,7 +65,8 @@ def record_reviewed(worktree: Path, head: str,
                     now: float | None = None) -> None:
     """Record the reviewed head a deferred merge may resume against.
 
-    Issue #1626: written ONCE per clean verdict, before the merge gate.
+    Issue #1626: written as soon as a clean verdict is parsed, before the
+    re-freeze read (Issue #2482), and again before the merge gate.
     A later tick with a green CI, the same PR head and the same rendered
     Issue body merges without another review session. A missing run state
     (a recreated worktree) records nothing, and the next tick reviews.
@@ -88,9 +89,10 @@ def clear_reviewed(worktree: Path) -> None:
     """Delete the review record from the run state.
 
     Issue #1626: called before every review session and on every
-    review_and_merge_if_clean exit except a DeliveryDeferred or a policy
-    handoff (Issue #2333), so a stale pass (or one a session wrote) can
-    never authorize a later merge.
+    review_and_merge_if_clean exit except a DeliveryDeferred, a policy
+    handoff (Issue #2333) or a primary GitHub rate limit that ended the
+    tick after the pass (Issue #2482), so a stale pass (or one a session
+    wrote) can never authorize a later merge.
     """
     state = _review_record_state(worktree)
     if state is None:

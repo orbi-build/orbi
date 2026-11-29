@@ -32,7 +32,7 @@ import orbi.review_wait as review_wait
 import orbi.run_state as run_state
 import orbi.gitops as gitops
 import orbi.pi_session as pi_session
-from orbi import progress, scene
+from orbi import gh_rate_limit, progress, scene
 from tests.fakes.gitops import remote_head_answer
 from tests.fakes import policy_wait
 from tests.test_progress_wiring import make_fake_gh
@@ -4048,6 +4048,45 @@ def test_review_record_is_dropped_when_the_gate_skips_ai_blocked(
         scene=_scene(),
     ) is False
     assert review_wait.read_reviewed(tmp_path) is None
+
+
+def test_rate_limited_read_after_a_pass_keeps_the_record_and_next_tick_merges(
+        monkeypatch, tmp_path):
+    """Issue #2482 acceptance 2: the pass is recorded BEFORE the re-freeze
+    read. A primary rate limit there ends the tick without a failure and
+    without discarding the verdict; the next tick merges the unchanged
+    head from the record and runs no review session."""
+    from tests.fakes.rate_limit import (
+        bind_merge_only_tick, bind_rate_limited_refreeze,
+    )
+    _seed_run_state(tmp_path)
+    pr = _pr()
+    state = bind_rate_limited_refreeze(
+        monkeypatch, pr=pr, pass_output=_pass_verdict_text(),
+        body_sha=_REVIEW_BODY_SHA,
+    )
+    make_fake_gh(monkeypatch)
+    with pytest.raises(gh_rate_limit.GitHubRateLimited) as caught:
+        review_merge.review_and_merge_if_clean(
+            tmp_path, "branch", "main", _review_merge_config(tmp_path),
+            "owner/repo", 4, title="Review task", priority="normal",
+            scene=_scene(),
+        )
+    assert caught.value.reset == 1900000000
+    assert state["sessions"] == [1]
+    # The pass survived the failed read (Issue #1626 record semantics).
+    assert review_wait.read_reviewed(tmp_path) == ("h1", _REVIEW_BODY_SHA)
+
+    # Next tick: the unchanged head and body merge without a session.
+    next_tick = bind_merge_only_tick(monkeypatch, pr=pr)
+    assert review_merge.review_and_merge_if_clean(
+        tmp_path, "branch", "main", _review_merge_config(tmp_path),
+        "owner/repo", 4, title="Review task", priority="normal",
+        scene=_scene(),
+        review_record=review_wait.read_reviewed(tmp_path),
+        issue_body_sha256=_REVIEW_BODY_SHA,
+    ) is True
+    assert next_tick["gates"] == [1]
 
 
 def test_merge_only_resume_merges_without_a_session_and_new_summary(

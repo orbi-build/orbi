@@ -16,6 +16,8 @@ import pytest
 
 import orbi.runner as runner
 import orbi.github as github
+import orbi.gh_rate_limit as gh_rate_limit
+from tests.fakes.rate_limit import fail_on_sleep
 from seam import seam
 
 
@@ -31,12 +33,11 @@ def failed_response(status, *, remaining=10, body='{"message": "failed"}'):
 
 
 @pytest.mark.parametrize("status, remaining", [
-    (429, 10),   # too many requests
+    (429, 10),   # a secondary rate limit (quota still reported)
     (500, 10),   # GitHub-side 5xx
     (502, 10),
     (503, 10),
     (504, 10),
-    (403, 0),    # the primary rate limit: a 403 with no quota left
 ])
 def test_gh_read_command_retries_transient_statuses_then_succeeds(
     monkeypatch, caplog, status, remaining,
@@ -64,6 +65,97 @@ def test_gh_read_command_retries_transient_statuses_then_succeeds(
     assert sleeps == [1, 2]
     assert "gh_read_retry" in caplog.text
     assert "attempt=2" in caplog.text
+
+
+def test_gh_read_command_does_not_retry_a_primary_rate_limit(
+    monkeypatch, caplog, tmp_path,
+):
+    """Issue #2482: a 403 with no quota left cannot succeed before the
+    hourly reset, so it is NOT retried on the 1 s/2 s schedule. The read
+    raises the dedicated failure carrying the reset time."""
+    calls = []
+    fail_on_sleep(monkeypatch)
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        raise subprocess.CalledProcessError(
+            1, command,
+            output=(
+                "HTTP/2.0 403 Forbidden\r\n"
+                "X-Ratelimit-Remaining: 0\r\n"
+                "X-Ratelimit-Reset: 1900000000\r\n\r\n"
+                '{"message": "API rate limit exceeded for installation"}'
+            ),
+            stderr="gh: API rate limit exceeded (HTTP 403)",
+        )
+
+    with caplog.at_level("WARNING"):
+        with pytest.raises(gh_rate_limit.GitHubRateLimited) as caught:
+            runner.run_gh_read_command(
+                ["gh", "pr", "list", "--state", "open"],
+                command_runner=fake_run, cwd=tmp_path,
+            )
+    assert len(calls) == 1
+    assert caught.value.reset == 1900000000
+    assert caught.value.status == 403
+    assert "github_rate_limited" in caplog.text
+    assert "reset=1900000000" in caplog.text
+
+
+def test_gh_read_command_reads_the_reset_for_a_graphql_rate_limit(
+    monkeypatch, caplog,
+):
+    """The incident shape: `gh pr list` prints no response headers, only
+    `GraphQL: API rate limit already exceeded`. The exempt `rate_limit`
+    endpoint supplies the reset (Issue #2482)."""
+    calls = []
+    fail_on_sleep(monkeypatch)
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        if command == ["gh", "api", "rate_limit"]:
+            return '{"resources": {"core": {"reset": 1900000123}}}'
+        raise subprocess.CalledProcessError(
+            1, command, stderr=(
+                "GraphQL: API rate limit already exceeded for user ID 1."
+            ),
+        )
+
+    with caplog.at_level("WARNING"):
+        with pytest.raises(gh_rate_limit.GitHubRateLimited) as caught:
+            runner.run_gh_read_command(
+                ["gh", "pr", "list", "--state", "open"],
+                command_runner=fake_run,
+            )
+    assert calls == [
+        ["gh", "pr", "list", "--state", "open"],
+        ["gh", "api", "rate_limit"],
+    ]
+    assert caught.value.reset == 1900000123
+    assert caught.value.status is None
+
+
+def test_gh_read_command_rate_limit_without_a_reset_probe(monkeypatch):
+    """An unavailable reset probe leaves the reset unknown; the dedicated
+    failure still ends the read after one attempt (Issue #2482)."""
+    calls = []
+    fail_on_sleep(monkeypatch)
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        if command == ["gh", "api", "rate_limit"]:
+            raise subprocess.CalledProcessError(1, command, stderr="down")
+        raise subprocess.CalledProcessError(
+            1, command, stderr="GraphQL: API rate limit already exceeded",
+        )
+
+    with pytest.raises(gh_rate_limit.GitHubRateLimited) as caught:
+        runner.run_gh_read_command(
+            ["gh", "issue", "list", "--repo", "o/r"],
+            command_runner=fake_run,
+        )
+    assert len(calls) == 2
+    assert caught.value.reset is None
 
 
 def test_gh_read_command_does_not_retry_a_rejected_credential(monkeypatch):
