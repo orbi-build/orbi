@@ -451,7 +451,9 @@ def make_release_process_env(monkeypatch, *, body=RELEASE_DECLARATION_BODY,
                              prepare_release_version_error=None,
                              range_prs=None, range_commit_sink=None,
                              fail_merged_add=False,
-                             real_publish_release=False):
+                             real_publish_release=False,
+                             real_progress_publisher=False,
+                             trusted_comments=None, now=None):
     """Full fake environment for `process_release`.
 
     Returns a dict of captured state: edit_issue / comment_issue calls,
@@ -468,6 +470,12 @@ def make_release_process_env(monkeypatch, *, body=RELEASE_DECLARATION_BODY,
     `leftover_milestones` (Issue #671) maps a leftover Issue number to its
     Milestone title (None = no Milestone) so the `gh issue list --milestone`
     filter is modelled server-side.
+    `real_progress_publisher` (Issue #2270) installs the REAL
+    `ProgressPublisher` and runs the publish actions over the same fake gh, so
+    a test can read the actual comment body the run publishes (an existing
+    progress comment is resumed in place). `trusted_comments` is the Issue
+    comment history the persisted-wait scan reads, and `now` pins the clock
+    the persisted wait is measured against (a deterministic elapsed value).
     """
     leftover_labels = leftover_labels or {}
     leftover_milestones = leftover_milestones or {}
@@ -539,7 +547,7 @@ def make_release_process_env(monkeypatch, *, body=RELEASE_DECLARATION_BODY,
                 return json.dumps({"labels": [
                     {"name": name} for name in sorted(state["labels"])]})
             if fields == "comments":
-                return json.dumps({"comments": []})
+                return json.dumps({"comments": trusted_comments or []})
             number = int(command[3])
             if fields == "number,state,stateReason" and number == 124:
                 return json.dumps({
@@ -588,6 +596,19 @@ def make_release_process_env(monkeypatch, *, body=RELEASE_DECLARATION_BODY,
                        "--method", "PATCH", "-f", "state=closed"]:
             return json.dumps({"number": 5, "title": "v0.3.0",
                                "state": "closed", "open_issues": 0})
+        if command[:2] == ["gh", "api"] and "/comments" in command[2]:
+            # The run's ONE progress comment (Issue #2270): the real
+            # publisher lists, creates and PATCHes it, so a test can read
+            # the body the run actually publishes. The run id is pinned to
+            # a1b2c3d4 above, so the comment it already owns is known.
+            if "--method" not in command:
+                return json.dumps([{
+                    "id": 4242,
+                    "body": "<!-- orbi:run=a1b2c3d4 -->\n\n**Orbi progress**",
+                }])
+            if "POST" in command:
+                return json.dumps({"id": 4242, "body": "created"})
+            return ""
         if command[:2] == ["gh", "api"]:
             if milestone_items is not None:
                 match = re.fullmatch(
@@ -650,6 +671,10 @@ def make_release_process_env(monkeypatch, *, body=RELEASE_DECLARATION_BODY,
     monkeypatch.setattr(
         seam, "authenticated_github_login", lambda: "orbi-bot[bot]",
     )
+    if now is not None:
+        # A pinned clock (Issue #2270): the persisted wait_started and the
+        # elapsed value the release publishes are then deterministic.
+        monkeypatch.setattr(runner.time, "time", lambda: now)
     monkeypatch.setattr(seam, "has_in_progress_label",
                         lambda n, r: in_progress)
     monkeypatch.setattr(seam, "latest_run_id",
@@ -669,16 +694,28 @@ def make_release_process_env(monkeypatch, *, body=RELEASE_DECLARATION_BODY,
                         lambda *a: Path("/wt"))
     monkeypatch.setattr(seam, "create_release_worktree",
                         lambda *a: Path("/wt"))
-    publisher_class = Mock()
     # Issue #811: the milestone-capturing tests read the publisher mock
     # (`ProgressPublisher.return_value`) through the returned state.
-    state["publisher"] = publisher_class.return_value
-    monkeypatch.setattr(release_run, "ProgressPublisher", publisher_class)
+    # Issue #2270: opt-in, the REAL publisher renders and PATCHes the
+    # progress comment over the same fake gh, so a test can read the body.
+    state["publisher"] = None
+    if not real_progress_publisher:
+        publisher_class = Mock()
+        state["publisher"] = publisher_class.return_value
+        monkeypatch.setattr(
+            release_run, "ProgressPublisher", publisher_class,
+        )
     # The one comment marker that is not part of the release contract:
     # the fingerprint is the executing checkout's HEAD, so it is pinned
     # here and the release comment bytes stay hermetic (Issue #1859).
     monkeypatch.setattr(seam, "runner_fingerprint", lambda: "deadbeef")
-    monkeypatch.setattr(seam, "safe_publish", lambda **k: None)
+    # Issue #2270: the real publisher path also RUNS the publish actions,
+    # so the PATCH body the run issues reaches the fake gh.
+    monkeypatch.setattr(
+        seam, "safe_publish",
+        (lambda **kwargs: kwargs["action"]())
+        if real_progress_publisher else (lambda **k: None),
+    )
     monkeypatch.setattr(seam, "set_active_run",
                         lambda *a: state["active_runs"].append(a))
     # The closeout module owns the terminal comment logging (Issue

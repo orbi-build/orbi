@@ -3017,6 +3017,71 @@ def test_process_release_wait_timeout_uses_persisted_wait_start(monkeypatch):
     assert state["edits"][-1] == ["ai-blocked", "ai-release"]
 
 
+@pytest.mark.parametrize("language_code, expected, forbidden", [
+    ("en", "waiting deliveries: Issue #12; waited 40s / 1800s", None),
+    ("zh", "等待其他交付完成：Issue #12；已等待 40s / 1800s",
+     "waiting deliveries"),
+])
+def test_the_release_delivery_wait_phase_follows_the_message_language(
+        monkeypatch, language_code, expected, forbidden):
+    """Issue #2270: the gate hands the blocker numbers, the elapsed time and
+    the limit to the delivery-wait callback as DATA, and the live phase is
+    ONE complete catalog sentence in the run's message language. A zh release
+    used to publish `阶段状态: waiting deliveries: Issue #12; waited 0s /
+    1800s`, an English sentence wrapped in a translated label.
+
+    What blocks the release, the budget, the persisted wait fields and the
+    requeue are unchanged: only the wording moves.
+    """
+    state = make_release_process_env(
+        monkeypatch, leftover_labels={"ai-in-progress": [12]},
+        real_progress_publisher=True,
+        # The persisted timer comes from a trusted comment; the pinned clock
+        # makes the elapsed value deterministic (100 - 60 = 40s of the
+        # 1800s budget).
+        trusted_comments=[{
+            "authorAssociation": "MEMBER", "author": {"login": "maintainer"},
+            "body": "<!-- orbi:run=aaaaaaaa -->\n"
+                    "Orbi release waiting for deliveries\nwait_started: 60",
+        }],
+        now=100,
+    )
+    issue = {"number": 99, "title": "Release v0.3.0",
+             "body": RELEASE_DECLARATION_BODY,
+             "labels": [{"name": "ai-ready"}, {"name": "ai-release"}]}
+    result = release_run.process_release(
+        issue, config_domain.RunnerConfig(
+            repo_dir=Path("/r"), base_branch="main",
+            message_language=language_code,
+        ), "o/r",
+    )
+    assert result == ""
+    # Unchanged: the same-milestone delivery holds the release and the
+    # release Issue returns to the ready queue.
+    assert state["edits"][-1] == ["ai-ready", "ai-release"]
+    waiting = [
+        body for number, kwargs in state["comments"] for body in [kwargs["body"]]
+        if number == 99 and "open_deliveries: #12" in body
+    ]
+    assert waiting
+    assert "waited: 40s / 1800s" in waiting[0]
+    assert "wait_started: " in waiting[0]
+    # The PATCH to the run's existing progress comment carries the phase in
+    # the bound language, naming the blocker and the same elapsed/limit.
+    patches = [
+        command[-1][len("body="):] for command, _ in state["commands"]
+        if command[2] == "repos/o/r/issues/comments/4242"
+        and "PATCH" in command
+    ]
+    assert patches
+    phase_row = (
+        f"- {language.text(language_code, 'progress.field.phase')}: {expected}"
+    )
+    assert any(phase_row in body for body in patches)
+    if forbidden is not None:
+        assert not any(forbidden in body for body in patches)
+
+
 def test_process_release_uses_declared_package_version_file(monkeypatch):
     state = make_release_process_env(monkeypatch)
     seen = []
