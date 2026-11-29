@@ -26,6 +26,7 @@ from orbi import (
 from tests.test_pilot_setup import (
     VALID_DEFS,
     fake_run_factory as setup_run_factory,
+    login_user,
     make_config,
     make_repo,
     make_run_state,
@@ -184,6 +185,10 @@ def test_setup_result_lines_are_byte_identical(tmp_path):
         + " sha256=cb20e033651429a2c7fc54e6cce789ac72578b8f5605fa1709b8d3298a7b536c",
         'timer=orbi@1.timer enabled active=true next="Thu 2026-08-27 '
         '10:00:00 +08"',
+        # Issue #2496: the user session lingers, so the timer keeps
+        # triggering after logout (an already-on Linger=yes runs no
+        # enable-linger).
+        f"linger=enabled user={login_user()}",
         "checkout=remote=origin branch=main clean=true base_fresh=true "
         "remote_url=git@github.com:owner.invalid/repo.git protocol=ssh migrated=false "
         "ssh_reachable=true transport_reachable=true "
