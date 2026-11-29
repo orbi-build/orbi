@@ -613,6 +613,9 @@ def run_command(command: list[str], *, cwd: Path | None = None,
 
 GIT_NETWORK_MAX_ATTEMPTS = 3
 GIT_NETWORK_TIMEOUT_SECONDS = 30
+# A push runs the repository's own pre-push hooks first (a test suite, a type
+# check): a slow but successful hook is not a stalled transport (#2354).
+GIT_PUSH_TIMEOUT_SECONDS = 300
 GIT_NETWORK_BACKOFF_SECONDS = 1
 # Git-only retry triggers, NOT transient network wordings: a failed SSH
 # handshake (a missing key reports the same text, keeps failing after the
@@ -631,9 +634,7 @@ def _is_retryable_git_network_failure(
     The wordings are the ONE definition `transient_failure` shares with the
     `gh` retry and the classification (Issue #2443).
     """
-    if len(command) < 2 or command[:1] != ["git"]:
-        return False
-    if command[1] not in {"fetch", "push"}:
+    if not _is_git_network_command(command):
         return False
     stderr = (exc.stderr or "").lower()
     return transient_failure.is_transient(
@@ -642,11 +643,7 @@ def _is_retryable_git_network_failure(
 
 
 def _is_git_network_command(command: list[str]) -> bool:
-    return (
-        len(command) >= 2
-        and command[:1] == ["git"]
-        and command[1] in {"fetch", "push"}
-    )
+    return command[:2] in (["git", "fetch"], ["git", "push"])
 
 
 def run_git_network_command(
@@ -655,21 +652,23 @@ def run_git_network_command(
 ) -> str:
     """Run an Orbi-controlled Git fetch/push with bounded network retries.
 
+    A push gets ``GIT_PUSH_TIMEOUT_SECONDS`` because the repository's own
+    pre-push hooks run inside it; every other command keeps the short budget.
     Only explicitly recognized transient network messages are retried. The
     last ``CalledProcessError`` is re-raised unchanged so its stderr remains
     available to the existing failure handling.
     """
     execute = command_runner or run_command
+    push = command[:2] == ["git", "push"]
+    timeout = GIT_PUSH_TIMEOUT_SECONDS if push else GIT_NETWORK_TIMEOUT_SECONDS
     attempt = 0
     while True:
         attempt += 1
         try:
-            return execute(
-                command, cwd=cwd, timeout=GIT_NETWORK_TIMEOUT_SECONDS,
-            )
-        except subprocess.TimeoutExpired as exc:
+            return execute(command, cwd=cwd, timeout=timeout)
+        except subprocess.TimeoutExpired:
             retryable = _is_git_network_command(command)
-            detail = f"command timed out after {GIT_NETWORK_TIMEOUT_SECONDS}s"
+            detail = f"command timed out after {timeout}s"
             if attempt >= GIT_NETWORK_MAX_ATTEMPTS or not retryable:
                 raise
         except subprocess.CalledProcessError as exc:
