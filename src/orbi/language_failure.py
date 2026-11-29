@@ -365,6 +365,16 @@ FAILURE_MESSAGES: dict[str, tuple[str, str]] = {
         "session_last_events (last {limit} records; full log: {label}):",
         "session_last_events（最近 {limit} 条记录；完整日志：{label}）：",
     ),
+    # Issue #2268: the merge gate's own conflict sentence. It is
+    # Runner-authored prose -- the retry instruction comes from Orbi, never
+    # from Git stderr -- wrapped by the translated gate comment, so it is
+    # rendered here instead of being a hard-coded English string in the
+    # gate. The PR number and the raw `mergeable` value stay literal.
+    "failure.merge_gate_not_mergeable": (
+        "PR #{pr_number} is not mergeable (mergeable={mergeable}); "
+        "resolve conflicts and retry",
+        "PR #{pr_number} 无法合并（mergeable={mergeable}）；请解决冲突并重试",
+    ),
     "failure.requeued": (
         "Orbi re-queued this Issue automatically: the delivery run hit a "
         "temporary GitHub error before any PR existed ({reason}), so it was "

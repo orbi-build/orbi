@@ -4805,7 +4805,8 @@ def _delivery_commit(clone: Path, name: str, message: str) -> str:
 
 def _install_merge_record_gh(monkeypatch, clone: Path, *, repo_settings=None,
                              merge_style: str = "merge",
-                             calls_out: list | None = None) -> dict:
+                             calls_out: list | None = None,
+                             mergeable: str = "MERGEABLE") -> dict:
     """Stateful `gh` fake: `gh pr list` answers the ONE open PR of the
     task branch with the CURRENT remote head (the real freeze_pr reads
     it); `gh pr view` answers per stage (merge gate vs confirm);
@@ -4851,7 +4852,7 @@ def _install_merge_record_gh(monkeypatch, clone: Path, *, repo_settings=None,
             if "mergeable" in command[-1]:
                 return json.dumps({
                     "number": 4, "state": "OPEN",
-                    "mergeable": "MERGEABLE",
+                    "mergeable": mergeable,
                     "headRefOid": git(clone, "rev-parse",
                                       f"origin/{TASK_BRANCH}"),
                     "statusCheckRollup": [],
@@ -4898,9 +4899,12 @@ def _remote_head(clone: Path) -> str:
 def _run_merge_round(monkeypatch, clone: Path, *, session=None,
                      scene_review_round: int = 0, external: bool = False,
                      comments_out: list | None = None,
+                     pr_comments_out: list | None = None,
                      repo_settings: dict | None = None,
                      merge_style: str = "merge",
-                     calls_out: list | None = None):
+                     calls_out: list | None = None,
+                     mergeable: str = "MERGEABLE",
+                     language_code: str = "en"):
     """One review/merge call against the real git clone; returns the
     `Orbi merged PR:` comment body (None when the round does not
     merge). The review session ends at the `stream_pi` seam: `session`
@@ -4910,18 +4914,26 @@ def _run_merge_round(monkeypatch, clone: Path, *, session=None,
     the current remote head as-is. `external` runs the round as an
     external-takeover resume (the scene's `external` field).
     `comments_out`, when given, receives every Issue comment body the
-    round posted (the D2 triage conclusion reads it)."""
+    round posted (the D2 triage conclusion reads it); `pr_comments_out`
+    receives the PR-side copies. `mergeable` is what the fake GitHub
+    answers for the gate's state read, and `language_code` is the
+    message language the round publishes in."""
     if session is None:
         session = lambda: _pass_verdict_text(head=_remote_head(clone))
     monkeypatch.setattr(seam, "issue_comments", lambda *a, **k: [])
     monkeypatch.setattr(seam, "stream_pi",
                         lambda command, **kwargs: session())
+
+    def fake_pr_comment(number, *, repo, body):
+        if pr_comments_out is not None:
+            pr_comments_out.append(body)
+
     monkeypatch.setattr(seam, "comment_issue", lambda *a, **k: None)
-    monkeypatch.setattr(failure_report, "comment_pr", lambda *a, **k: None)
+    monkeypatch.setattr(failure_report, "comment_pr", fake_pr_comment)
     monkeypatch.setattr(seam, "edit_issue", lambda *a, **k: None)
     _install_merge_record_gh(
         monkeypatch, clone, repo_settings=repo_settings,
-        merge_style=merge_style, calls_out=calls_out,
+        merge_style=merge_style, calls_out=calls_out, mergeable=mergeable,
     )
     comments: list = []
 
@@ -4940,6 +4952,7 @@ def _run_merge_round(monkeypatch, clone: Path, *, session=None,
     config = dataclasses.replace(
         _review_merge_config(clone),
         prompt_review=prompt_file,
+        message_language=language_code,
     )
     # Issue #1626: a recorded pass on the same head and rendered body
     # (this fixture's prompt has no ISSUE_BODY placeholder, so the rendered
@@ -5004,6 +5017,49 @@ def test_squash_merged_delivery_completes_with_unknown_metrics(
     assert merge_cmd[-1] == "--squash"
     assert merge_cmd[merge_cmd.index("--match-head-commit") + 1] == delivery
     assert "merged " in caplog.text and "method=--squash" in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# Issue #2268: the gate's conflict sentence follows the message language
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("language_code, conflict, retry", [
+    ("zh", "无法合并", "请解决冲突并重试"),
+    ("en", "is not mergeable", "resolve conflicts and retry"),
+])
+def test_conflict_gate_comment_follows_the_message_language(
+        merge_clone, monkeypatch, language_code, conflict, retry):
+    """Issue #2268: the conflict sentence is Runner-authored prose, so the
+    gate renders it in the run's message language. The SAME body goes to the
+    Issue and to the PR, and both carry the sentence with the PR number and
+    the raw `mergeable` value literal."""
+    delivery = _delivery_commit(merge_clone, "fix.txt", "delivery")
+    run_state.write_run_state(RunContext(
+        run_id="a1b2c3d4", issue=4, branch=TASK_BRANCH,
+        worktree=merge_clone, source_repo="owner/repo",
+    ))
+    run_state.record_pushed_head(merge_clone, delivery)
+    issue_bodies: list[str] = []
+    pr_bodies: list[str] = []
+    assert _run_merge_round(
+        monkeypatch, merge_clone, language_code=language_code,
+        mergeable="CONFLICTING", comments_out=issue_bodies,
+        pr_comments_out=pr_bodies,
+    ) is None
+    assert issue_bodies and pr_bodies
+    for body in (issue_bodies[0], pr_bodies[0]):
+        assert "PR #4" in body
+        assert "mergeable=CONFLICTING" in body
+        assert conflict in body
+        assert retry in body
+        # The run marker and the scene block survive the translation.
+        assert "<!-- orbi:run=a1b2c3d4 -->" in body
+        assert "<!-- orbi:scene:v1" in body
+    # Only one language's prose is present: the sentence is rendered once.
+    other = ("resolve conflicts and retry" if language_code == "zh"
+             else "请解决冲突并重试")
+    assert other not in issue_bodies[0]
+    assert other not in pr_bodies[0]
 
 
 def test_merge_record_counts_an_external_push_before_the_merge(

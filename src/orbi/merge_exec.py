@@ -198,10 +198,10 @@ def merge_gate(worktree: Path, pr: dict, base_branch: str,
             "merge_gate_not_mergeable", level=logging.ERROR,
             pr=pr["number"], mergeable=mergeable,
         )
-        raise RecoverableMergeGateError(
-            f"PR #{pr['number']} is not mergeable (mergeable={mergeable}); "
-            "resolve conflicts and retry"
-        )
+        raise RecoverableMergeGateError(language.text(
+            language_code, "failure.merge_gate_not_mergeable",
+            pr_number=pr["number"], mergeable=mergeable,
+        ))
     freshness = run_state.assess_base_freshness(
         worktree, base_branch, head=pr["head_oid"],
         reviewed_head=state.get("headRefOid"),
@@ -254,10 +254,10 @@ def merge_gate(worktree: Path, pr: dict, base_branch: str,
                 "merge_gate_not_mergeable", level=logging.ERROR,
                 pr=pr["number"], mergeable=mergeable,
             )
-            raise RecoverableMergeGateError(
-                f"PR #{pr['number']} is not mergeable (mergeable={mergeable}); "
-                "resolve conflicts and retry"
-            )
+            raise RecoverableMergeGateError(language.text(
+                language_code, "failure.merge_gate_not_mergeable",
+                pr_number=pr["number"], mergeable=mergeable,
+            ))
         review_wait.update_reviewed_head(worktree, absorbed_head)
         event(
             "base_absorbed_deferred", pr=pr["number"],
