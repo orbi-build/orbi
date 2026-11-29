@@ -1129,3 +1129,50 @@ def test_prompt_review_md_still_runs_the_tests_of_its_own_fix():
     assert "rerun the tests related to the fix" in first_bullet
     assert "ci on the new head is the test authority" in first_bullet
 
+
+# --- Issue #2505: the review session never edits the PR body or title --------
+
+# #1813 guarded the implementer prompt only. A review session runs with the
+# same GitHub identity and rewrote the Runner-written body to soften
+# `Fixes #N` into a scope note (2026-11-28): the closing keyword and the run
+# marker were lost, resume verification failed three times on unchanged
+# preconditions, and the ticket was reported as `unclassified`. The review
+# prompt must carry the same rule, and a scope concern about `Fixes #N` is a
+# review finding instead of a body rewrite.
+REVIEW_PR_BODY_ITEMS = (
+    # The rule forbids editing both the body and the title.
+    ("review-pr-body-no-edit", "never edit the delivery pr body or title"),
+    # Why: the Runner writes them once, and the body carries the marker and
+    # the `Fixes #N` close keyword.
+    ("review-pr-body-runner-written", "the runner writes them once"),
+    ("review-pr-body-marker", "carries the run marker"),
+    ("review-pr-body-fixes", "`fixes #n`"),
+    ("review-pr-body-dead-loop", "dead-loops into `ai-blocked`"),
+    # What to do instead: report the scope concern as a review finding.
+    ("review-pr-body-scope", "scope concern about `fixes #n`"),
+    ("review-pr-body-finding", "reported as a review finding"),
+    ("review-pr-body-verdict", "in the `review_verdict`"),
+    ("review-pr-body-no-soften",
+     "never by softening or removing the closing keyword"),
+)
+
+
+def test_prompt_review_md_forbids_editing_the_pr_body_or_title():
+    """Issue #2505: render the real review prompt (the template the Runner
+    hands to the review session) and assert that editing the delivery PR body
+    or title is forbidden and that a `Fixes #N` scope concern is reported as a
+    review finding — the rewrite that dropped `Fixes #N` and dead-looped the
+    resume is prevented in the prompt, not in the gate."""
+    from orbi import pi_session
+
+    rendered = pi_session.render_prompt(
+        PROMPT_REVIEW.read_text(encoding="utf-8"), dict(REVIEW_PROMPT_VALUES),
+    )
+    text = " ".join(rendered.lower().split())
+    missing = _missing(text, REVIEW_PR_BODY_ITEMS)
+    assert not missing, (
+        f"prompt_review.md does not forbid editing the PR body or title "
+        f"(Issue #2505): {missing}"
+    )
+    # The rendered rule names the hidden run marker verbatim.
+    assert "<!-- orbi:run=<run_id> -->" in text
