@@ -11,9 +11,11 @@ logic is exercised exactly as a user's shell would.
 import fcntl
 import os
 import pty
+import select
 import shutil
 import subprocess
 import termios
+import time
 from pathlib import Path
 
 import pytest
@@ -245,6 +247,27 @@ esac
 ORBI_SETUP_STUB = '#!/bin/sh\necho "$*" > "{marker}"\n'
 
 
+REPO_PROMPT = "GitHub task-pool repository (OWNER/REPO): "
+
+
+def read_until_prompt(process) -> str:
+    """Return the script's stderr up to and including the repository
+    prompt; fail with what was printed if the prompt never appears."""
+    seen = b""
+    fd = process.stderr.fileno()
+    deadline = time.monotonic() + 60
+    while REPO_PROMPT.encode() not in seen:
+        remaining = deadline - time.monotonic()
+        ready, _, _ = select.select([fd], [], [], max(remaining, 0))
+        chunk = os.read(fd, 4096) if ready else b""
+        if not chunk:
+            process.kill()
+            process.wait()
+            pytest.fail(f"no repository prompt; stderr: {seen.decode()!r}")
+        seen += chunk
+    return seen.decode()
+
+
 def run_install_at_a_terminal(tmp_path: Path, typed: str | None):
     """Run the real script with a controlling terminal that types
     `typed`: the repository prompt reads /dev/tty, never stdin. With
@@ -278,8 +301,14 @@ def run_install_at_a_terminal(tmp_path: Path, typed: str | None):
                 lambda: fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
             ),
         )
-        os.write(master, (typed or "").encode())
-        _stdout, stderr = process.communicate(timeout=60)
+        stderr = ""
+        if typed is not None:
+            # Type only once the prompt is shown: macOS drops terminal
+            # input written before the script opens /dev/tty.
+            stderr = read_until_prompt(process)
+            os.write(master, typed.encode())
+        _stdout, rest = process.communicate(timeout=60)
+        stderr += rest
     finally:
         os.close(master)
         os.close(slave)
@@ -558,3 +587,14 @@ def test_make_stub_dir_fails_loudly_when_the_host_lacks_a_core_tool(
     monkeypatch.setattr(shutil, "which", lambda name: None)
     with pytest.raises(pytest.fail.Exception, match="core tool 'mkdir'"):
         make_stub_dir(tmp_path, pass_stubs())
+
+
+def test_a_missing_prompt_fails_with_what_the_script_printed():
+    process = subprocess.Popen(
+        ["/bin/sh", "-c", "echo not-the-prompt >&2"],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    with pytest.raises(pytest.fail.Exception, match="not-the-prompt"):
+        read_until_prompt(process)
+    assert process.returncode is not None
