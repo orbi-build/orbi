@@ -60,9 +60,9 @@ def test_run_gh_read_command_retries_transient_read_then_succeeds(monkeypatch):
     # The response status decides the retry (Issue #1760); the adapter asks
     # gh for it with `--include`.
     rate_limited = (
-        "HTTP/2.0 429 Too Many Requests\r\n"
-        "X-Ratelimit-Remaining: 0\r\n\r\n"
-        '{"message": "Too Many Requests"}'
+        "HTTP/2.0 503 Service Unavailable\r\n"
+        "X-Ratelimit-Remaining: 10\r\n\r\n"
+        '{"message": "Service Unavailable"}'
     )
 
     def run(command, **kwargs):
@@ -70,7 +70,7 @@ def test_run_gh_read_command_retries_transient_read_then_succeeds(monkeypatch):
         if len(attempts) < 3:
             raise subprocess.CalledProcessError(
                 1, command, output=rate_limited,
-                stderr="gh: Too Many Requests (HTTP 429)",
+                stderr="gh: Service Unavailable (HTTP 503)",
             )
         return "[]"
 

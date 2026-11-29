@@ -234,6 +234,7 @@ from orbi.github import (
     parse_paginated_issue_array,
 )
 from orbi.github_feedback import check_summaries, pr_delivery_status
+from orbi import gh_rate_limit
 from orbi import check_permission
 from orbi.checks import classify_checks
 from orbi.gitops import (
@@ -2040,14 +2041,15 @@ def main(argv: list[str] | None = None) -> int:
     config = _load_valid_config(args.config)
     if config is None:
         return 1
-    _preflight(config)
+    try:
+        _preflight(config)
+    except gh_rate_limit.GitHubRateLimited:
+        return 0
     # Concurrency cap: take one slot BEFORE claiming anything. The slot is
     # held for the whole delivery lifecycle (implement -> review -> fix ->
     # merge) and released only after the delivery is merged or terminally
     # failed — or when this process exits (flock on an open descriptor).
-    slot = acquire_slot(
-        config.slot_dir, config.max_concurrency, os.getpid(),
-    )
+    slot = acquire_slot(config.slot_dir, config.max_concurrency, os.getpid())
     if slot is None:
         event(
             "capacity_full", max_concurrency=config.max_concurrency,
@@ -2318,6 +2320,8 @@ def main(argv: list[str] | None = None) -> int:
             pr_url, issue, config, source_repo,
             external_takeover=external_takeover,
         )
+    except gh_rate_limit.GitHubRateLimited:
+        return 0
     finally:
         slot.release()
         # The delivery is over (merged, terminally failed, or the tick

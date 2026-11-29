@@ -24,7 +24,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from urllib.parse import quote
 
-from orbi import checks, gh_response, merge_gate_reads, notify
+from orbi import checks, gh_rate_limit, gh_response, merge_gate_reads, notify
 from orbi.delivery_labels import label_name_set, label_patch
 from orbi import delivery_labels
 from orbi.journal import LOGGER, event, run_command, single_line
@@ -147,6 +147,11 @@ def run_gh_read_command(
         except subprocess.CalledProcessError as exc:
             detail = (exc.stderr or "").strip()
             failure = gh_response.failed_request(exc)
+            if gh_rate_limit.primary_rate_limited(failure):
+                # Issue #2482: the window cannot reset inside the backoff.
+                raise gh_rate_limit.rate_limit_failure(
+                    execute, failure, command,
+                )
             retryable = (
                 _is_readonly_gh_command(command)
                 and gh_response.transient_command(failure)

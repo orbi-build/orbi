@@ -62,6 +62,7 @@ from orbi.github import (
     issue_priority,
 )
 from orbi.github_feedback import check_summaries, pr_delivery_rollup
+from orbi import gh_rate_limit
 from orbi import base_ci_red, language, question, user_summary, waiting_checks
 from orbi import review_base_ci_red
 from orbi.delivery_comment import merged_pr_comment_body  # noqa: F401
@@ -115,35 +116,8 @@ from orbi.review_verdict import parse_review_verdict, review_has_findings
 MAX_BASE_ADVANCE_ROUNDS = 5
 
 
-def _read_pushed(worktree: Path, key: str) -> str | None:
-    """One recorded push-history field, or None when unusable.
-
-    The merge record reads these AFTER the merge landed: a missing or
-    corrupt record must degrade the metric to `unknown`, never fail a
-    landed delivery and never fabricate a count.
-    """
-    try:
-        state = run_state.read_run_state(worktree)
-    except ValueError:
-        return None
-    if not state:
-        return None
-    value = state.get(key)
-    return value if isinstance(value, str) and value else None
-
-
-def read_pushed_head(worktree: Path) -> str | None:
-    """The recorded last engine-pushed head, or None when unusable."""
-    return _read_pushed(worktree, "pushed_head")
-
-
-def read_pushed_base(worktree: Path) -> str | None:
-    """The recorded engine push-line base, or None when absent.
-
-    None means the engine's first push created the branch, so the
-    merge record's engine interval starts at the merge's base parent.
-    """
-    return _read_pushed(worktree, "pushed_base")
+read_pushed_head = run_state.read_pushed_head
+read_pushed_base = run_state.read_pushed_base
 
 
 def freeze_pr(
@@ -222,6 +196,10 @@ def review_and_merge_if_clean(worktree: Path, branch: str, base_branch: str,
             issue_body_sha256=issue_body_sha256,
             keep_review_record=keep_review_record,
         )
+    except gh_rate_limit.GitHubRateLimited:
+        # Issue #2482: keep the pass for the next tick's merge-only resume.
+        keep_review_record.append(True)
+        raise
     finally:
         if not keep_review_record:
             review_wait.clear_reviewed(worktree)
@@ -447,6 +425,9 @@ def _round_verdict_phase(work: _Round) -> bool:
             verdict, comments=question.question_history(number, source_repo))
         raise HumanDecisionRequired(message, action=actions, question=stop)
     if not review_has_findings(verdict):
+        # Issue #2482: keep the pass before the re-freeze read.
+        review_wait.record_reviewed(
+            worktree, work.verdict["head"], work.reviewed_body_sha256)
         return False
     event("review_findings_unfixed", pr=pr["number"], round=round)
     body = review_round_comment_body(
@@ -1180,6 +1161,9 @@ def _run_review_round(
             checks=checks,
             **review_kwargs,
         )
+    except gh_rate_limit.GitHubRateLimited:
+        # Issue #2482: end the tick silently; a recorded pass still merges.
+        return None
     except Exception as exc:
         detail = failure_detail(exc)
         if isinstance(exc, (ReviewRoundsExhausted, HumanDecisionRequired)):

@@ -142,6 +142,32 @@ def test_main_query_failure_keeps_idle_exit(monkeypatch, tmp_path, caplog):
     assert "no_ready_issue" in caplog.text
 
 
+def test_main_ends_the_tick_when_the_preflight_read_is_rate_limited(
+    monkeypatch, tmp_path,
+):
+    """Issue #2482: a primary rate limit in the preflight ends the tick
+    cleanly instead of crashing it over GitHub's hourly window."""
+    from tests.fakes.rate_limit import bind_tick_rate_limit
+    bind_tick_rate_limit(monkeypatch, phase="preflight")
+    _write_prompts(tmp_path)
+    config = tmp_path / "orbi.toml"
+    config.write_text("source_repos = [\"owner/repo\"]\n", encoding="utf-8")
+    assert runner.main(["--config", str(config)]) == 0
+
+
+def test_main_ends_the_tick_when_a_claim_read_is_rate_limited(
+    monkeypatch, tmp_path,
+):
+    """Issue #2482: a rate-limited read during the claim scan ends the
+    tick without a claim; the next tick retries after the reset."""
+    from tests.fakes.rate_limit import bind_tick_rate_limit
+    bind_tick_rate_limit(monkeypatch, phase="claim")
+    _write_prompts(tmp_path)
+    config = tmp_path / "orbi.toml"
+    config.write_text("source_repos = [\"owner/repo\"]\n", encoding="utf-8")
+    assert runner.main(["--config", str(config)]) == 0
+
+
 def test_main_returns_zero_when_queue_empty(monkeypatch, tmp_path):
     monkeypatch.setattr(
         claim, "pick_next_delivery",

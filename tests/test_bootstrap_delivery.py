@@ -49,7 +49,7 @@ import orbi.worktree_retention as worktree_retention
 import orbi.gitops as gitops
 import orbi.pi_session as pi_session
 import orbi.milestone as milestone
-from orbi import failure, progress, provider_balance, scene
+from orbi import failure, gh_rate_limit, progress, provider_balance, scene
 from tests.fakes.github import FakeGh, install_fake_gh_repositories
 from tests.fakes.gitops import remote_head_answer
 from tests.fakes.progress import patched_comment_bodies
@@ -5309,6 +5309,56 @@ def test_run_review_round_returns_true_when_review_merges(
     assert number == 39
     assert edits == []
     assert comments == []
+
+
+def test_start_implementation_ends_on_a_primary_rate_limit_without_cleanup(
+        monkeypatch, tmp_path,
+):
+    """Issue #2482: the implement tick's reads can hit the same primary
+    limit. It ends the attempt without the terminal failure handler (no
+    label change, no comment) and keeps the worktree for the next tick."""
+    facts = DeliveryFacts(
+        labels=frozenset({"ai-ready"}),
+        config=config_domain.RunnerConfig(repo_dir=tmp_path),
+        run_id="a1b2c3d4", base_branch="main",
+    )
+    from tests.fakes.rate_limit import bind_implementation_rate_limit
+    hooks = Mock()
+    bind_implementation_rate_limit(monkeypatch)
+    result = implementation_delivery._start_implementation(
+        {"number": 39, "title": "task"}, "owner/repo", facts,
+        ops=False, run_id="a1b2c3d4", hooks=hooks,
+    )
+    assert result == implementation_delivery.IssueResult(
+        "rate-limited", None,
+    )
+    hooks.cleanup_worktree.assert_not_called()
+
+
+def test_run_review_round_ends_on_a_primary_rate_limit_without_any_label_or_comment(
+        monkeypatch, tmp_path, caplog,
+):
+    """Issue #2482: the primary rate limit is GitHub's condition, not a
+    delivery failure. The tick ends with no label change, no failure
+    comment and no `delivery_review_failed`; the next tick resumes."""
+    edits, comments, reviews, _ = _review_round_env(
+        monkeypatch, tmp_path,
+        review_raises=gh_rate_limit.GitHubRateLimited(
+            1, ["gh", "pr", "list"], status=403,
+            ratelimit_remaining=0, reset=1900000000,
+        ),
+    )
+    with caplog.at_level("WARNING"):
+        outcome = review_merge._run_review_round(
+            PR_URL, {"number": 39, "title": "task", "body": ""},
+            config_domain.RunnerConfig(repo_dir=tmp_path, base_branch="main"),
+            "owner/repo",
+        )
+    assert outcome is None
+    assert edits == []
+    assert comments == []
+    assert len(reviews) == 1
+    assert "delivery_review_failed" not in caplog.text
 
 
 def test_run_review_round_reports_a_provider_balance_stop_as_its_own_reason(

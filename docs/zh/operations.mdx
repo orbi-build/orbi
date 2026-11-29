@@ -738,6 +738,7 @@ journalctl --user -u orbi@1.service -u orbi@2.service | grep e07383c2
 | `command_spawn_failed` | 外部命令无法启动 |
 | `git_network_retry` | git fetch/push 瞬时网络失败，退避重试 |
 | `gh_read_retry` | `gh` 只读命令瞬时失败，退避重试 |
+| `github_rate_limited` | GitHub 主速率限制使只读命令停止：不重试，本轮结束 |
 | `gh_write_retry` | `gh` 写命令瞬时失败，退避重试 |
 | `suggest_started` | `orbi suggest` 运行开始（该 run 的第一行） |
 | `suggest_created` | `orbi suggest` 创建或标记了一个 Issue |

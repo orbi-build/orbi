@@ -347,6 +347,37 @@ def _recordable_state(worktree: Path) -> dict | None:
     return state
 
 
+def _read_pushed(worktree: Path, key: str) -> str | None:
+    """One recorded push-history field, or None when unusable.
+
+    The merge record reads these AFTER the merge landed: a missing or
+    corrupt record must degrade the metric to `unknown`, never fail a
+    landed delivery and never fabricate a count.
+    """
+    try:
+        state = read_run_state(worktree)
+    except ValueError:
+        return None
+    if not state:
+        return None
+    value = state.get(key)
+    return value if isinstance(value, str) and value else None
+
+
+def read_pushed_head(worktree: Path) -> str | None:
+    """The recorded last engine-pushed head, or None when unusable."""
+    return _read_pushed(worktree, "pushed_head")
+
+
+def read_pushed_base(worktree: Path) -> str | None:
+    """The recorded engine push-line base, or None when absent.
+
+    None means the engine's first push created the branch, so the merge
+    record's engine interval starts at the merge's base parent.
+    """
+    return _read_pushed(worktree, "pushed_base")
+
+
 def read_run_state(worktree: Path) -> dict | None:
     """Read the run state file; None when absent, fail fast when corrupt.
 
