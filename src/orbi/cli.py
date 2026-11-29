@@ -132,6 +132,11 @@ def load_command_config(args, candidates: tuple[tuple[Path, str], ...],
     observer and covers every configured repository, so it does not
     enforce the execution fan-out contract (Issue #1656).
     """
+    # The starter note the missing-path handler below appends: bound here
+    # because `ensure_config` itself can fail (a replaceable example file
+    # gone between the check and the read), and a handler that raised
+    # NameError would replace the structured line with a traceback.
+    note = ""
     try:
         if args.command == "setup":
             note = setup_config.starter_config_note(
