@@ -141,7 +141,7 @@ def publish_release(*, repo: str, tag: str, version: str,
                     run_id: str, issue_number: int,
                     attribution_footer: bool = True,
                     attribution_link: str = "https://github.com/orbi-build/orbi",
-                    ) -> str:
+                    ) -> str | None:
     """Create the GitHub Release for the tag — idempotently.
 
     When a Release for the tag already exists (a restart after a
@@ -186,12 +186,17 @@ def publish_release(*, repo: str, tag: str, version: str,
         release = release_view(repo, tag, fields="tagName,url,body")
         if changelog not in release.get("body", ""):
             release_edit_notes(repo, tag, notes=notes)
-        return release["url"]
+        return release.get("url") or None
     except subprocess.CalledProcessError as exc:
         if "not found" not in (exc.stderr or ""):
             raise
-    release_create(repo, tag=tag, version=version, notes=notes)
-    return release_view(repo, tag, fields="tagName,url")["url"]
+    created_url = release_create(repo, tag=tag, version=version, notes=notes)
+    if created_url is not None:
+        return created_url
+    try:
+        return release_view(repo, tag, fields="tagName,url").get("url") or None
+    except (subprocess.CalledProcessError, ValueError):
+        return None
 
 
 # The GitHub issue index is eventually consistent —
@@ -338,7 +343,7 @@ def close_release_milestone(repo: str, version: str, *, run_id: str | None = Non
 def release_success_closeout(
         *, repo: str, number: int, run_id: str, run_info: RunFields,
         tag: str,
-        release_commit: str, release_url: str, scope_evidence: list[str],
+        release_commit: str, release_url: str | None, scope_evidence: list[str],
         gate_evidence: list[str], test_evidence: str, ready_label: str,
         language_code: str, status_url: str | None, title: str,
 ) -> None:

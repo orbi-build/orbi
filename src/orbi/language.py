@@ -553,6 +553,7 @@ MESSAGES: dict[str, tuple[str, str]] = {
     "release.tests_passed": ("**Orbi release tests passed**: {evidence}", "**Orbi release 测试已通过**：{evidence}"),
     "release.released": ("**Orbi released**: {release_url}", "**Orbi 已发布**：{release_url}"),
     "release.released_headline": ("Orbi released: {release_url}", "Orbi 已发布：{release_url}"),
+    "release.published_url_unavailable": ("Release published; URL unavailable (tag: {tag})", "版本已发布；链接不可用（tag：{tag}）"),
     "release.failed_headline": ("Orbi release failed (ai-blocked)", "Orbi release 失败（ai-blocked）"),
     "release.section_scope": ("## Scope (verified item by item)", "## 发布范围（逐项验证）"),
     "release.section_gates": ("## Pre-release gates", "## 发布前门禁"),

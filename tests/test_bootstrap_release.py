@@ -58,6 +58,7 @@ from tests.fakes.bootstrap_release import (
     make_registration_lag_gh,
     make_release_gh,
     make_release_process_env,
+    make_release_transport,
     make_release_race_clones,
     make_release_range_repo,
     make_scope_gh,
@@ -2559,6 +2560,11 @@ def test_publish_release_creates_when_missing_and_returns_url(monkeypatch):
     assert url == "https://github.com/o/r/releases/tag/v0.3.0"
     creates = [c for c in calls if c[:3] == ["gh", "release", "create"]]
     assert len(creates) == 1
+    # Issue #2254: the URL the create printed is the result — no post-create
+    # read whose failure could rewrite the acknowledged publication.
+    assert [c[:3] for c in calls] == [
+        ["gh", "release", "view"], ["gh", "release", "create"],
+    ]
     create = creates[0]
     assert create[:3] == ["gh", "release", "create"]
     assert create[3] == "v0.3.0"
@@ -2656,6 +2662,235 @@ def test_publish_release_reraises_real_gh_failure(monkeypatch):
             scope_evidence=[], gate_evidence=[], test_evidence="ok",
             run_id="a1b2c3d4", issue_number=99,
         )
+
+
+def _release_publish_kwargs():
+    return dict(
+        repo="o/r", tag="v0.3.0", version="v0.3.0",
+        release_commit="abc123", changelog="## Changelog",
+        scope_evidence=[], gate_evidence=[], test_evidence="ok",
+        run_id="a1b2c3d4", issue_number=99,
+    )
+
+
+def test_publish_release_uses_the_create_url_without_a_second_view(monkeypatch):
+    """Issue #2254: a create URL that names this release is the result."""
+    calls = []
+    url = "https://github.com/o/r/releases/tag/v0.3.0"
+
+    def handler(command):
+        calls.append(command)
+        if command[2] == "view":
+            raise subprocess.CalledProcessError(
+                1, command, stderr="release not found",
+            )
+        assert command[2] == "create"
+        return url + "\n"
+
+    make_release_transport(monkeypatch, handler)
+    returned = release_closeout.publish_release(**_release_publish_kwargs())
+    assert returned == url
+    # Exactly the pre-create existence probe and the create: the printed
+    # URL is used, so no post-create read is issued.
+    assert [c[2] for c in calls] == ["view", "create"]
+
+
+def test_publish_release_reuses_an_existing_release_without_a_url(
+        monkeypatch):
+    """Issue #2254: an existing matching release is reused, never re-created."""
+    calls = []
+
+    def handler(command):
+        calls.append(command)
+        assert command[2] == "view"
+        return json.dumps({"tagName": "v0.3.0", "body": "## Changelog"})
+
+    make_release_transport(monkeypatch, handler)
+    assert release_closeout.publish_release(
+        **_release_publish_kwargs()) is None
+    assert [c[2] for c in calls] == ["view"]
+
+
+def test_publish_release_looks_up_the_url_once_when_create_prints_none(
+        monkeypatch):
+    """Issue #2254: a create without a usable URL gets ONE bounded lookup."""
+    calls = []
+    views = []
+    url = "https://github.com/o/r/releases/tag/v0.3.0"
+
+    def handler(command):
+        calls.append(command)
+        if command[2] == "view":
+            views.append(command)
+            if len(views) == 1:
+                raise subprocess.CalledProcessError(
+                    1, command, stderr="release not found",
+                )
+            return json.dumps({"tagName": "v0.3.0", "url": url})
+        assert command[2] == "create"
+        return ""
+
+    make_release_transport(monkeypatch, handler)
+    returned = release_closeout.publish_release(**_release_publish_kwargs())
+    assert returned == url
+    assert [c[2] for c in calls] == ["view", "create", "view"]
+
+
+def test_publish_release_reports_no_url_when_create_prints_none_and_lookup_fails(
+        monkeypatch):
+    """Issue #2254: no link is NOT a failed publication and never a re-create."""
+    calls = []
+    views = []
+
+    def handler(command):
+        calls.append(command)
+        if command[2] == "view":
+            views.append(command)
+            if len(views) == 1:
+                raise subprocess.CalledProcessError(
+                    1, command, stderr="release not found",
+                )
+            raise subprocess.CalledProcessError(
+                1, command,
+                stderr="HTTP 403: detail read unavailable (fixture)",
+            )
+        assert command[2] == "create"
+        return ""
+
+    make_release_transport(monkeypatch, handler)
+    returned = release_closeout.publish_release(**_release_publish_kwargs())
+    assert returned is None
+    assert [c[2] for c in calls] == ["view", "create", "view"]
+
+
+def test_publish_release_rejects_create_stdout_for_another_release(monkeypatch):
+    """Issue #2254: only a URL identifying this exact release is usable."""
+    calls = []
+    views = []
+
+    def handler(command):
+        calls.append(command)
+        if command[2] == "view":
+            views.append(command)
+            if len(views) == 1:
+                raise subprocess.CalledProcessError(
+                    1, command, stderr="release not found",
+                )
+            raise subprocess.CalledProcessError(
+                1, command, stderr="HTTP 403: detail read unavailable",
+            )
+        assert command[2] == "create"
+        return "https://github.com/o/r/releases/tag/v9.9.9\n"
+
+    make_release_transport(monkeypatch, handler)
+    assert release_closeout.publish_release(
+        **_release_publish_kwargs()) is None
+    assert [c[2] for c in calls] == ["view", "create", "view"]
+
+
+def test_publish_release_keeps_a_rejected_create_a_failure(monkeypatch):
+    """Issue #2254: a definitely rejected create stays a failed release."""
+    calls = []
+
+    def handler(command):
+        calls.append(command)
+        if command[2] == "view":
+            raise subprocess.CalledProcessError(
+                1, command, stderr="release not found",
+            )
+        assert command[2] == "create"
+        raise subprocess.CalledProcessError(
+            1, command, stderr="HTTP 422: Validation Failed",
+        )
+
+    make_release_transport(monkeypatch, handler)
+    with pytest.raises(subprocess.CalledProcessError):
+        release_closeout.publish_release(**_release_publish_kwargs())
+    assert [c[2] for c in calls] == ["view", "create"]
+
+
+def test_release_known_create_then_failed_detail(monkeypatch, tmp_path):
+    """The paired regression from Issue #2254.
+
+    Create exits 0 and prints the URL; the detail read that used to follow
+    it is never issued, so a failing detail read (every view here fails)
+    cannot turn the acknowledged publication into `ai-blocked`.
+    """
+    state = make_release_process_env(monkeypatch, real_publish_release=True)
+    created = {}
+    calls = []
+
+    def handler(command):
+        op = command[2]
+        calls.append(op)
+        if op == "view":
+            raise subprocess.CalledProcessError(
+                1, command, stderr="release not found",
+            )
+        assert op == "create"
+        created.update(
+            url="https://github.com/o/r/releases/tag/v0.3.0",
+            tagName=command[3],
+            body=command[command.index("--notes") + 1],
+        )
+        return created["url"] + "\n"
+
+    make_release_transport(monkeypatch, handler)
+    issue = {"number": 99, "title": "Release v0.3.0",
+             "body": RELEASE_DECLARATION_BODY,
+             "labels": [{"name": "ai-ready"}, {"name": "ai-release"}]}
+    returned = release_run.process_release(
+        issue,
+        config_domain.RunnerConfig(repo_dir=tmp_path, base_branch="main"),
+        "o/r",
+    )
+    assert calls == ["view", "create"]
+    assert created
+    assert state["edits"][-1] == ["ai-merged", "ai-release"]
+    assert returned == created["url"]
+
+
+def test_process_release_ai_merged_when_created_url_is_unavailable(
+        monkeypatch, tmp_path):
+    """Issue #2254: published without a link still closes the ticket."""
+    state = make_release_process_env(monkeypatch, real_publish_release=True)
+    calls = []
+    views = []
+
+    def handler(command):
+        op = command[2]
+        calls.append(op)
+        if op == "view":
+            views.append(command)
+            if len(views) == 1:
+                raise subprocess.CalledProcessError(
+                    1, command, stderr="release not found",
+                )
+            raise subprocess.CalledProcessError(
+                1, command, stderr="HTTP 403: detail read unavailable",
+            )
+        assert op == "create"
+        return ""
+
+    make_release_transport(monkeypatch, handler)
+    issue = {"number": 99, "title": "Release v0.3.0",
+             "body": RELEASE_DECLARATION_BODY,
+             "labels": [{"name": "ai-ready"}, {"name": "ai-release"}]}
+    returned = release_run.process_release(
+        issue,
+        config_domain.RunnerConfig(repo_dir=tmp_path, base_branch="main"),
+        "o/r",
+    )
+    assert returned is None
+    assert calls == ["view", "create", "view"]
+    assert state["edits"][-1] == ["ai-merged", "ai-release"]
+    assert not any("ai-blocked" in edit for edit in state["edits"])
+    (comment_number, comment_kwargs), = state["comments"]
+    assert comment_number == 99
+    body = comment_kwargs["body"]
+    assert "Release published; URL unavailable" in body
+    assert "tag: v0.3.0" in body
+    assert "Orbi release failed" not in body
 
 
 def test_process_release_waiting_returns_ready_and_records_open_deliveries(monkeypatch):
