@@ -11,13 +11,17 @@ logic is exercised exactly as a user's shell would.
 import fcntl
 import os
 import pty
+import shlex
 import shutil
 import subprocess
 import sys
 import termios
+import tomllib
 from pathlib import Path
 
 import pytest
+
+from conftest import git
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 INSTALL_SH = REPO_ROOT / "install.sh"
@@ -42,16 +46,23 @@ TIMEOUT_STUB = "#!/bin/sh\nshift\nexec \"$@\"\n"
 
 
 def make_stub_dir(
-    tmp_path: Path, stubs: dict[str, str], without: tuple[str, ...] = ()
+    tmp_path: Path, stubs: dict[str, str], without: tuple[str, ...] = (),
+    link_extra: tuple[str, ...] = (),
 ) -> Path:
-    """One PATH entry: stub scripts win, core tools are host symlinks."""
+    """One PATH entry: stub scripts win, host tools are symlinks.
+
+    ``link_extra`` names host tools beyond ``CORE_TOOLS`` that a scene
+    needs for real (``git`` in the install -> setup flow, Issue #2494):
+    the stub PATH replaces the host PATH, so an unlinked tool would be
+    the opaque ``127: command not found`` inside install.sh.
+    """
     bin_dir = tmp_path / "stubbin"
     bin_dir.mkdir()
     for name, body in stubs.items():
         stub = bin_dir / name
         stub.write_text(body, encoding="utf-8")
         stub.chmod(0o755)
-    for tool in CORE_TOOLS:
+    for tool in dict.fromkeys(CORE_TOOLS + tuple(link_extra)):
         if tool in stubs or tool in without:
             continue  # a stub with this name wins (e.g. the uname shim)
         host = shutil.which(tool)
@@ -282,10 +293,40 @@ esac
 ORBI_SETUP_STUB = '#!/bin/sh\necho "$*" > "{marker}"\n'
 
 
-def run_install_at_a_terminal(tmp_path: Path, typed: str | None):
+def spawn_install(
+    env: dict[str, str], typed: str | None, *, timeout: int = 60,
+) -> subprocess.CompletedProcess:
     """Run the real script with a controlling terminal that types
     `typed`: the repository prompt reads /dev/tty, never stdin. With
-    `typed=None` the script gets a new session and no terminal at all."""
+    `typed=None` the script gets a new session and no terminal at all.
+
+    The ONE implementation of the pty dance for every typed scene: the
+    input is written to the master side before the prompt prints (a pty
+    buffers it) and the child becomes the terminal's foreground group.
+    """
+    master, slave = pty.openpty()
+    try:
+        process = subprocess.Popen(
+            ["/bin/bash", str(INSTALL_SH)],
+            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True, start_new_session=True,
+            preexec_fn=None if typed is None else (
+                lambda: fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+            ),
+        )
+        os.write(master, (typed or "").encode())
+        stdout, stderr = process.communicate(timeout=timeout)
+    finally:
+        os.close(master)
+        os.close(slave)
+    return subprocess.CompletedProcess(
+        process.args, process.returncode, stdout, stderr,
+    )
+
+
+def run_install_at_a_terminal(tmp_path: Path, typed: str | None):
+    """`spawn_install` with the stubbed clone/setup contract: the
+    recorded clone arguments, the installed home and the setup marker."""
     home = tmp_path / "home"
     home.mkdir()
     git_log = tmp_path / "git.log"
@@ -305,26 +346,12 @@ def run_install_at_a_terminal(tmp_path: Path, typed: str | None):
         "ORBI_HOME": str(orbi_home),
         "HOME": str(home),
     }
-    master, slave = pty.openpty()
-    try:
-        process = subprocess.Popen(
-            ["/bin/bash", str(INSTALL_SH)],
-            env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE, text=True, start_new_session=True,
-            preexec_fn=None if typed is None else (
-                lambda: fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
-            ),
-        )
-        os.write(master, (typed or "").encode())
-        _stdout, stderr = process.communicate(timeout=60)
-    finally:
-        os.close(master)
-        os.close(slave)
+    result = spawn_install(env, typed)
     clones = [
         line.split()[1:] for line in git_log.read_text().splitlines()
         if line.startswith("clone ")
     ]
-    return process.returncode, stderr, orbi_home, clones, setup_marker
+    return result.returncode, result.stderr, orbi_home, clones, setup_marker
 
 
 # Typing into the pty hangs on the hosted macos-15 runner: `read
@@ -662,3 +689,182 @@ def test_make_stub_dir_fails_loudly_when_the_host_lacks_a_core_tool(
     monkeypatch.setattr(shutil, "which", lambda name: None)
     with pytest.raises(pytest.fail.Exception, match="core tool 'mkdir'"):
         make_stub_dir(tmp_path, pass_stubs())
+
+
+# ---------------------------------------------------------------------------
+# The real install -> setup flow (Issue #2494). The installer's own tests
+# stopped at the branches they stubbed and `orbi setup` was tested apart, so
+# the two sides together were never run: from early September to 2026-11-29
+# install.sh wrote `repo_dir = "."` and the real setup ended
+# `origin remote repo mismatch` for every task-pool repository except
+# orbi-build/orbi (#322, fixed by #2483). This scene runs the REAL setup
+# install.sh calls, against a task-pool repository that is not Orbi's, with
+# no secrets: the network and GitHub stay local (a bare repo reached through
+# a `url.<base>.insteadOf` rewrite — git-config(1), the repository's e2e
+# mechanism — plus the `gh` stub below).
+# ---------------------------------------------------------------------------
+
+E2E_TASK_REPO = "acme/widgets"
+
+# The stub `uv` cannot perform the editable tool install offline, so `orbi`
+# is the REAL console entry the install produces, started through the
+# documented direct-execution form (`python -m orbi.cli`) with the installed
+# checkout's `src/` on PYTHONPATH: the setup code under test is the one in
+# the checkout install.sh cloned, exactly like the editable tool install.
+E2E_ORBI_STUB = (
+    "#!/bin/sh\n"
+    'exec {python} -m orbi.cli "$@"\n'
+)
+
+# The setup's GitHub reads and writes, answered locally: `gh repo view`
+# reports the task-pool repo with a write permission, `gh label list`
+# reports no labels (so the alignment creates the platform set) and
+# `gh label create` accepts every write. (Verified against the calls
+# setup_checks/setup_config make: auth status, repo view --json, label
+# list --json, label create --force.)
+E2E_GH_STUB = """#!/bin/sh
+case "$1 $2" in
+  "auth status") exit 0 ;;
+  "repo view") echo '{"nameWithOwner":"acme/widgets","viewerPermission":"ADMIN","defaultBranchRef":{"name":"main"}}' ;;
+  "label list") echo '[]' ;;
+  "label create") exit 0 ;;
+esac
+exit 0
+"""
+
+# The systemd user-bus answers the real setup reads: the session probe
+# (`show -p LoadState`), the deployment guard (`FragmentPath`), the
+# instance report (`list-timers`, `is-enabled`, `ActiveState`) and the
+# idempotent install (`daemon-reload`, `enable`/`disable`) — which writes
+# into $ORBI_UNIT_DIR, never the user's real unit directory.
+E2E_SYSTEMCTL_STUB = """#!/bin/sh
+case "$*" in
+  *"show -p LoadState"*) echo not-found ;;
+  *FragmentPath*) printf '' ;;
+  *list-timers*) printf '' ;;
+  *is-enabled*) echo enabled ;;
+  *ActiveState*) echo active ;;
+esac
+exit 0
+"""
+
+
+def make_task_pool_and_orbi_remotes(tmp_path: Path) -> Path:
+    """The local GitHub the flow talks to; returns the data-plane root.
+
+    - <root>/orbi-build/orbi.git: a bare repo whose commit is a copy of
+      THIS working tree (run artifacts and `.git` excluded), so the `orbi`
+      the installer installs is the code under test — not a stale clone of
+      some other checkout.
+    - <root>/acme/widgets.git: the task-pool repository (NOT Orbi's),
+      one commit on `main`.
+    """
+    work = tmp_path / "orbi-source"
+    shutil.copytree(
+        REPO_ROOT, work, symlinks=True,
+        ignore=shutil.ignore_patterns(
+            ".git", ".orbi", ".worktrees", ".pi-session", "node_modules",
+            "__pycache__", "dist", "build", ".pytest_cache",
+        ),
+    )
+    git(work, "init", "--quiet", "--initial-branch=main")
+    git(work, "add", "-A")
+    git(work, "-c", "user.email=install@test.local",
+        "-c", "user.name=Orbi install", "commit", "--quiet", "-m",
+        "the Orbi source under test")
+    remotes = tmp_path / "remotes"
+    orbi_bare = remotes / "orbi-build" / "orbi.git"
+    orbi_bare.parent.mkdir(parents=True)
+    git(tmp_path, "clone", "--bare", "--quiet", str(work), str(orbi_bare))
+
+    task_bare = remotes / "acme" / "widgets.git"
+    task_bare.parent.mkdir(parents=True)
+    git(tmp_path, "init", "--quiet", "--bare", "--initial-branch=main",
+        str(task_bare))
+    seed = tmp_path / "task-pool-seed"
+    git(tmp_path, "init", "--quiet", "--initial-branch=main", str(seed))
+    (seed / "README.md").write_text("# widgets\n", encoding="utf-8")
+    git(seed, "add", "-A")
+    git(seed, "-c", "user.email=install@test.local",
+        "-c", "user.name=Orbi install", "commit", "--quiet", "-m",
+        "the task-pool repository's first commit")
+    git(seed, "push", "--quiet", str(task_bare), "main")
+    return remotes
+
+
+def install_e2e_stubs() -> dict[str, str]:
+    """Every outside command of the install -> setup flow, stubbed or
+    local: the real `git` is linked from the host by `make_stub_dir`."""
+    return {
+        "uname": "#!/bin/sh\necho Linux\n",
+        "gh": E2E_GH_STUB,
+        "systemctl": E2E_SYSTEMCTL_STUB,
+        "loginctl": "#!/bin/sh\necho Linger=yes\n",
+        "curl": "#!/bin/sh\nexit 0\n",
+        "uv": "#!/bin/sh\nexit 0\n",
+        "pi": "#!/bin/sh\nexit 0\n",
+        "orbi": E2E_ORBI_STUB.format(python=shlex.quote(sys.executable)),
+    }
+
+
+@_typed_terminal_linux_only
+def test_the_real_setup_accepts_a_non_orbi_task_pool_repository(tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    orbi_home = tmp_path / "orbi-home"
+    remotes = make_task_pool_and_orbi_remotes(tmp_path)
+    # The data plane for the real `git@github.com:` URLs install.sh clones
+    # from and setup fetches: git-config(1) `url.<base>.insteadOf` rewrites
+    # them onto the local bare repos — no network, no SSH key.
+    gitconfig = tmp_path / "gitconfig"
+    gitconfig.write_text(
+        f'[url "{remotes.as_uri()}/"]\n\tinsteadOf = git@github.com:\n',
+        encoding="utf-8",
+    )
+    bin_dir = make_stub_dir(
+        tmp_path, install_e2e_stubs(), link_extra=("git",),
+    )
+    env = {
+        **os.environ,
+        "PATH": str(bin_dir),
+        "HOME": str(home),
+        "ORBI_HOME": str(orbi_home),
+        "GIT_CONFIG_GLOBAL": str(gitconfig),
+        # The unit install lands in a temp dir (the documented
+        # ORBI_UNIT_DIR seam): the host's real user units are untouched.
+        "ORBI_UNIT_DIR": str(tmp_path / "units"),
+        # `orbi` runs the checkout install.sh installed (see E2E_ORBI_STUB).
+        "PYTHONPATH": str(orbi_home / "src" / "src"),
+    }
+    # A Runner host exports its own deployment config; the flow under test
+    # must read the config install.sh WROTE, never the caller's.
+    env.pop("ORBI_CONFIG", None)
+    result = spawn_install(env, f"{E2E_TASK_REPO}\n", timeout=180)
+    # The failure message carries what the user saw: a regression reports
+    # `setup_failed reason=... origin remote repo mismatch` here.
+    assert result.returncode == 0, (
+        "install.sh + the real `orbi setup` failed for a non-Orbi "
+        f"task-pool repository: rc={result.returncode} "
+        f"stdout={result.stdout!r} stderr={result.stderr!r}"
+    )
+    assert "setup=ok" in result.stdout, result.stdout
+    assert "setup_failed" not in result.stderr, result.stderr
+    task_checkout = orbi_home / "repos" / "acme" / "widgets"
+    config = tomllib.loads(
+        (orbi_home / "src" / "orbi.toml").read_text(encoding="utf-8"),
+    )
+    assert config["source_repos"] == [E2E_TASK_REPO]
+    assert Path(config["repo_dir"]) == task_checkout
+    assert Path(config["deploy_home"]) == orbi_home / "src"
+    assert (task_checkout / "README.md").is_file(), (
+        "the task-pool checkout must be a real clone of the task repository"
+    )
+    # The check that used to fail (the #322 scene) ran against the TASK
+    # checkout: setup fetched acme/widgets' origin/main there.
+    checkout_lines = [
+        line for line in result.stdout.splitlines()
+        if line.startswith("checkout=")
+    ]
+    assert checkout_lines, f"setup printed no checkout line: {result.stdout!r}"
+    assert f"remote_url=git@github.com:{E2E_TASK_REPO}.git" in checkout_lines[0]
+    assert "base_fresh=true" in checkout_lines[0]
