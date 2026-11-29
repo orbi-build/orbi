@@ -23,6 +23,15 @@ orbi setup
 shipped inside the CLI package (Issue #163), and never overwrites an
 existing file.
 
+If that new starter then fails validation — the example references
+`prompts/prompt.md`, which a fresh directory does not have yet — the
+`setup_failed` line names the starter config this run wrote as well as the
+missing path, and gives the two ways to continue: configure this new
+deployment, or inspect a known existing deployment with `orbi status
+--config <deployment-config>` (Issue #2286). Running the command again in
+the same directory keeps the plain missing-path line: the starter already
+existed, so nothing was created and nothing was overwritten.
+
 Run it once per machine (and once per new task-pool repository). It is
 **idempotent**: re-running it never creates duplicate labels, units or
 timers, and never touches business Issues or business labels.
@@ -245,6 +254,7 @@ setup_failed reason=label alignment failed for owner/repo: ai-ready (gh label cr
 setup_failed reason=checkout is not clean: /path/to/checkout (uncommitted changes: ' M src/orbi/runner.py') — commit or stash them first: ...
 setup_failed reason=checkout check failed for /path/to/checkout: ssh_unreachable: git ls-remote git@github.com:owner/repo.git failed: ... stderr=git@github.com: Permission denied (publickey). — SSH is unavailable (check the SSH key / agent / network). No HTTPS fallback and no silent skip: fix SSH and retry.
 setup_failed reason=checkout check failed for /path/to/checkout: transport_unreachable: git ls-remote https://github.com/owner/repo.git failed: ... stderr=fatal: Authentication failed — the HTTPS transport is unavailable (check the gh credentials: `gh auth status` — the credential helper supplies them). No fallback and no silent skip: fix the credentials and retry.
+setup_failed reason=required path missing: /path/to/checkout/prompts/prompt.md; starter_config_created=/path/to/checkout/orbi.toml (the example config for a new deployment, written once — an existing config is never overwritten); fix=either configure this new deployment (edit that file and add the missing path), or inspect a known existing deployment: `orbi status --config <deployment-config>`
 ```
 
 A missing prerequisite command (e.g. `uv`), a wrong repo, missing

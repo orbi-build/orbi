@@ -690,6 +690,41 @@ def test_cli_setup_missing_deployment_path_fails_structured(
     assert "Traceback" not in err
 
 
+def test_cli_setup_first_run_reports_the_starter_config_it_wrote(
+    tmp_path, monkeypatch, capsys,
+):
+    """Issue #2286: the first `orbi setup` in a fresh directory writes the
+    starter `orbi.toml` and then fails validation on the missing prompt.
+    stderr names BOTH the starter THIS run wrote and the missing prompt,
+    plus the two recovery routes (configure the new deployment, or inspect
+    a known existing one). The repeat run never claims a creation again and
+    leaves the starter untouched."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("ORBI_CONFIG", raising=False)
+    config_path = tmp_path / "orbi.toml"
+    prompt_path = tmp_path / "prompts" / "prompt.md"
+    assert not config_path.exists()
+
+    assert cli.main(["setup"]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith(
+        f"setup_failed reason=required path missing: {prompt_path}"
+    ), err
+    assert f"starter_config_created={config_path.resolve()}" in err, err
+    assert "configure this new deployment" in err, err
+    assert "orbi status --config <deployment-config>" in err, err
+    written = config_path.read_bytes()
+    written_at = config_path.stat().st_mtime_ns
+
+    assert cli.main(["setup"]) == 1
+    repeat = capsys.readouterr().err
+    assert repeat == (
+        f"setup_failed reason=required path missing: {prompt_path}\n"
+    ), repeat
+    assert config_path.read_bytes() == written
+    assert config_path.stat().st_mtime_ns == written_at
+
+
 def test_cli_setup_missing_repo_dir_names_the_clone_command(
     tmp_path, capsys,
 ):

@@ -2330,6 +2330,22 @@ def test_run_setup_routes_home_files_to_deploy_home(tmp_path, monkeypatch):
     assert seen["checkout"] == repo
 
 
+def test_ensure_config_reports_whether_this_call_created_the_starter(
+    tmp_path,
+):
+    """Issue #2286: `ensure_config` reports whether THIS invocation wrote
+    the starter, so a first-run failure can name the file it created (and
+    a repeat run can stay silent about creation)."""
+    example = tmp_path / ".orbi.example.toml"
+    example.write_text(
+        'source_repos = ["OWNER/REPO"]\n', encoding="utf-8",
+    )
+    config = tmp_path / "orbi.toml"
+
+    assert setup_config.ensure_config(config) == (config, True)
+    assert setup_config.ensure_config(config) == (config, False)
+
+
 def test_ensure_config_creates_example_without_overwriting(tmp_path):
     """An adjacent example that CHOOSES its message language wins
     (Issue #1660): the created config preserves the explicit value."""
@@ -2340,11 +2356,11 @@ def test_ensure_config_creates_example_without_overwriting(tmp_path):
     )
     config = tmp_path / "orbi.toml"
 
-    assert setup_config.ensure_config(config) == config
+    assert setup_config.ensure_config(config) == (config, True)
     assert config.read_text(encoding="utf-8") == example.read_text(encoding="utf-8")
 
     config.write_text('source_repos = ["existing/repo"]\n', encoding="utf-8")
-    assert setup_config.ensure_config(config) == config
+    assert setup_config.ensure_config(config) == (config, False)
     assert "existing/repo" in config.read_text(encoding="utf-8")
     # An EXISTING file is never touched, not even to add the new key.
     assert "message_language" not in config.read_text(encoding="utf-8")
@@ -2368,7 +2384,7 @@ def test_ensure_config_seeds_a_top_level_key_before_a_trailing_table(
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("LANG", "zh_CN.UTF-8")
     config = tmp_path / "orbi.toml"
-    assert setup_config.ensure_config(config) == config
+    assert setup_config.ensure_config(config) == (config, True)
     parsed = tomllib.loads(config.read_text(encoding="utf-8"))
     assert parsed["message_language"] == "zh"
     assert parsed["repositories"] == [
@@ -2396,7 +2412,7 @@ def test_ensure_config_seeds_the_new_configs_language_from_the_locale(
     for name, value in locale.items():
         monkeypatch.setenv(name, value)
     config = tmp_path / "orbi.toml"
-    assert setup_config.ensure_config(config) == config
+    assert setup_config.ensure_config(config) == (config, True)
     body = config.read_text(encoding="utf-8")
     assert f'message_language = "{expected}"' in body
     assert "# message_language" not in body
@@ -2409,7 +2425,7 @@ def test_ensure_config_falls_back_to_the_shipped_example(tmp_path):
     import importlib.resources
 
     config = tmp_path / "orbi.toml"
-    assert setup_config.ensure_config(config) == config
+    assert setup_config.ensure_config(config) == (config, True)
     packaged = (
         importlib.resources.files("orbi")
         .joinpath("example_config.toml")
