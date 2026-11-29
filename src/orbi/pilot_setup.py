@@ -39,8 +39,8 @@ the operator sees: the config, label and provider scaffolding lives in
 :mod:`orbi.setup_config`, the prerequisite checks and their sequence in
 :mod:`orbi.setup_checks`. What stays here is the orchestration — the
 mutating steps that need ``runner`` (Constitution Article 3.3), the
-config-dependent ``orbi check`` steps and the result rendering
-(``format_setup``, ``format_check_failure``, ``to_json``).
+config-dependent ``orbi check`` steps and the output rendering
+(``format_setup``, ``to_json``; ``format_check_failure`` moved, #2496).
 """
 from __future__ import annotations
 
@@ -59,12 +59,14 @@ from orbi import cli_source, pi_exec
 from orbi import git_transport
 from orbi import scheduler
 from orbi.journal import event, quote_value
+from orbi.linger import ensure_linger, linger_lines
 from orbi.setup_checks import (
     DOCS_LINKS,
     CheckError,
     check_auth,
     check_commands,
     check_repo,
+    format_check_failure,
     run_machine_checks,
 )
 from orbi import labels as label_data
@@ -93,15 +95,6 @@ SETUP_VERSION = 4
 # optional-kv-cache.mdx: the committed user unit listens on 18082).
 OPTIONAL_PROXY_URL = "http://127.0.0.1:18082/health"
 OPTIONAL_PROXY_TIMEOUT = 3
-
-
-def format_check_failure(exc: CheckError) -> str:
-    """The one parseable stderr line for a failed gate."""
-    return (
-        f"check_failed check={exc.check} "
-        f"reason={quote_value(exc.reason)} "
-        f"fix={quote_value(exc.fix)} docs={exc.docs}"
-    )
 
 
 def install_cli_step(repo_dir: Path, module_file: Path, *,
@@ -446,7 +439,9 @@ def run_setup(config: RunnerConfig, installed_dir: Path | None, *,
     Order (fail fast, no mutation before the prerequisites pass):
     commands -> CLI editable install (verify or reinstall, Issue
     #152) -> auth -> per target repo (permission check, then label
-    alignment) -> unit install -> read-only checkout check -> model
+    alignment) -> unit install -> lingering (Linux: keeps the timer
+    running after logout, Issue #2496; a refusal is a warning) ->
+    read-only checkout check -> model
     provider starter scaffold -> optional proxy health (warning
     only). ``repos`` overrides the target set
     (the ``--repo`` flag); it must be a non-empty subset of the
@@ -494,6 +489,8 @@ def run_setup(config: RunnerConfig, installed_dir: Path | None, *,
     if config.unit_name is not None:
         unit_kwargs["unit_name"] = config.unit_name
     units = install_units_step(deploy_home, installed_dir, **unit_kwargs)
+    # Issue #2496: without lingering the user timer stops at logout.
+    linger = ensure_linger(run_command)
     checkout = check_checkout(
         repo_dir, config.base_branch, config.source_repos,
         run_command=run_command, mode=config.git_transport,
@@ -509,6 +506,7 @@ def run_setup(config: RunnerConfig, installed_dir: Path | None, *,
         "cli": cli,
         "service": units["service"],
         "timer": units["timer"],
+        **({"linger": linger} if linger is not None else {}),
         "checkout": checkout,
         "optional_proxy": optional_proxy,
         "model_provider": {
@@ -557,6 +555,8 @@ def format_setup(result: dict) -> list[str]:
             f"active={'true' if entry['active'] else 'false'} "
             f"next={quote_value(entry['next'])}"
         )
+    # Issue #2496: the session keeps its timers after logout (Linux).
+    lines.extend(linger_lines(result.get("linger")))
     checkout = result["checkout"]
     reachable = checkout["ssh_reachable"]
     reachable_text = "-" if reachable is None else (

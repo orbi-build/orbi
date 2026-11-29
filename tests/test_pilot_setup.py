@@ -20,10 +20,14 @@ from pathlib import Path
 import pytest
 import dataclasses
 
+import orbi.cli as cli
+import orbi.cli_commands as cli_commands
 import orbi.runner as runner
+from orbi import journal
 from orbi import labels as label_data
 from orbi import pilot_setup, setup_checks, setup_config
 from orbi import systemd_deploy
+from tests.test_linger import invocations, login_user, stub_loginctl
 
 # The systemd-shape deployment/setup contract, pinned to the systemd
 # impl on every host (the conftest fixture documents the seam).
@@ -228,6 +232,10 @@ def fake_run_factory(state: dict):
                 "Thu 2026-08-27 10:00:00 +08     5min ago "
                 "orbi@2.timer                orbi@2.service\n",
             )
+        # An already-lingering user; the off state and the refusal run
+        # a REAL stubbed loginctl on PATH (tests/test_linger.py).
+        if head[:2] == ["loginctl", "show-user"]:
+            return state.get("linger", "Linger=yes")
         if head[:1] == ["curl"]:
             if state.get("proxy_down"):
                 raise subprocess.CalledProcessError(
@@ -1641,6 +1649,113 @@ def test_run_setup_success_reports_all_steps(tmp_path):
     )
     # No uv call: an existing editable install is never reinstalled.
     assert [c for c in calls if c[:2] == ["uv", "tool"]] == []
+
+
+# --- lingering keeps the timer running after logout (Issue #2496) ----------
+
+
+def setup_run_command(tmp_path, monkeypatch, fake_run, **stub_kwargs):
+    """The setup's run_command with a REAL stubbed `loginctl` on PATH.
+
+    Only `loginctl` leaves the process (through
+    :func:`orbi.journal.run_command` and the stub script); every other
+    command stays the in-process fake. ``monkeypatch`` is handed in so
+    the PATH override is undone with the test.
+    """
+    record = stub_loginctl(tmp_path, monkeypatch, **stub_kwargs)
+
+    def run_command(command, **kwargs):
+        if command[0] == "loginctl":
+            return journal.run_command(command, **kwargs)
+        return fake_run(command, **kwargs)
+
+    return run_command, record
+
+
+def test_run_setup_enables_linger_when_logind_reports_it_off(tmp_path, monkeypatch):
+    """Acceptance 1: Linger=no is the Ubuntu default — without it the
+    user timer stops at logout and a self-hosted Runner silently stops
+    ticking. Setup enables it for the current user."""
+    repo, installed, _state = make_run_state(tmp_path)
+    fake_run, _ = fake_run_factory(_state)
+    run_command, record = setup_run_command(
+        tmp_path, monkeypatch, fake_run, report="no",
+    )
+    config = config_domain.load_config(make_config(tmp_path, repo))
+    result = pilot_setup.run_setup(config, installed, run_command=run_command)
+    user = login_user()
+    assert invocations(record) == [
+        ["show-user", user, "-p", "Linger"],
+        ["enable-linger", user],
+    ]
+    assert result["linger"] == {
+        "user": user,
+        "state": "enabled",
+        "action": "enable-linger",
+        "reason": None,
+        "fix": None,
+    }
+    assert (
+        f"linger=enabled user={user} action=enable-linger"
+        in pilot_setup.format_setup(result)
+    )
+
+
+def test_run_setup_reports_a_refused_linger_and_still_finishes(
+    tmp_path, monkeypatch, capsys,
+):
+    """Acceptance 2: a refused enable-linger (polkit wants an
+    administrator) is a warning — setup names the command to run and
+    still exits 0."""
+    repo, installed, _state = make_run_state(tmp_path)
+    fake_run, _ = fake_run_factory(_state)
+    run_command, record = setup_run_command(
+        tmp_path, monkeypatch, fake_run, report="no", refuse=True,
+    )
+    config_path = make_config(tmp_path, repo)
+    prompts = tmp_path / "prompts"
+    prompts.mkdir()
+    for name in ("prompt.md", "prompt_review.md"):
+        (prompts / name).write_text("prompt", encoding="utf-8")
+    monkeypatch.setattr(cli_commands, "run_command", run_command)
+    assert cli.main([
+        "setup", "--config", str(config_path),
+        "--installed-dir", str(installed),
+    ]) == 0
+    user = login_user()
+    assert invocations(record) == [
+        ["show-user", user, "-p", "Linger"],
+        ["enable-linger", user],
+    ]
+    linger_lines = [
+        line for line in capsys.readouterr().out.splitlines()
+        if line.startswith("linger=")
+    ]
+    assert linger_lines == [
+        f'linger=off user={user} action=enable-linger '
+        f'reason="Could not enable linger: Access denied" '
+        f'fix="sudo loginctl enable-linger {user}"'
+    ]
+
+
+def test_run_setup_does_not_enable_linger_that_is_already_on(
+    tmp_path, monkeypatch,
+):
+    """Acceptance 3: an already-lingering user is never re-enabled."""
+    repo, installed, _state = make_run_state(tmp_path)
+    fake_run, _ = fake_run_factory(_state)
+    run_command, record = setup_run_command(
+        tmp_path, monkeypatch, fake_run, report="yes",
+    )
+    config = config_domain.load_config(make_config(tmp_path, repo))
+    result = pilot_setup.run_setup(config, installed, run_command=run_command)
+    user = login_user()
+    assert invocations(record) == [["show-user", user, "-p", "Linger"]]
+    assert result["linger"] == {
+        "user": user, "state": "enabled", "action": None,
+        "reason": None, "fix": None,
+    }
+    assert f"linger=enabled user={user}" in pilot_setup.format_setup(result)
 
 
 def test_run_setup_capacity_two_enables_both_timers(tmp_path):

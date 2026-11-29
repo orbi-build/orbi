@@ -25,6 +25,7 @@ from uuid import uuid4
 
 from orbi import cli_source, pi_exec, scheduler
 from orbi.config import PI_EXECUTABLE_DEFAULT
+from orbi.journal import quote_value
 from orbi.setup_config import SetupError
 
 
@@ -42,6 +43,15 @@ class CheckError(RuntimeError):
         self.reason = reason
         self.fix = fix
         self.docs = docs
+
+
+def format_check_failure(exc: CheckError) -> str:
+    """The one parseable stderr line for a failed gate."""
+    return (
+        f"check_failed check={exc.check} "
+        f"reason={quote_value(exc.reason)} "
+        f"fix={quote_value(exc.fix)} docs={exc.docs}"
+    )
 
 
 # Permissions that may create/edit labels (GitHub viewerPermission).
