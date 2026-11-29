@@ -17,6 +17,12 @@ orbi setup
 `--config` 仍可用于指定其他配置路径。默认的 `orbi.toml` 不存在时，setup
 会从相邻的 `.orbi.example.toml`（存在时）生成，否则用 CLI 包内自带的示例（Issue #163），且不会覆盖已有文件。
 
+若这个新生成的起步配置随后校验失败——示例引用了
+`prompts/prompt.md`，而空目录里还没有它——`setup_failed` 行会同时写出本次写入的起步
+配置和缺失的路径，并给出两条继续路径：把它配置成一个新部署，或用
+`orbi status --config <deployment-config>` 查看一个已知的现有部署（Issue #2286）。在同一目录
+重复执行时仍只有原来那条缺失路径的行：起步配置已存在，没有创建，也没有覆盖任何内容。
+
 每台机器运行一次（每个新任务池仓库再各运行一次）。它**幂等**：重复运行
 从不创建重复的标签、units 或 timer，也从不碰业务 Issue 或业务标签。
 
@@ -208,6 +214,7 @@ setup_failed reason=label alignment failed for owner/repo: ai-ready (gh label cr
 setup_failed reason=checkout is not clean: /path/to/checkout (uncommitted changes: ' M src/orbi/runner.py') — commit or stash them first: ...
 setup_failed reason=checkout check failed for /path/to/checkout: ssh_unreachable: git ls-remote git@github.com:owner/repo.git failed: ... stderr=git@github.com: Permission denied (publickey). — SSH is unavailable (check the SSH key / agent / network). No HTTPS fallback and no silent skip: fix SSH and retry.
 setup_failed reason=checkout check failed for /path/to/checkout: transport_unreachable: git ls-remote https://github.com/owner/repo.git failed: ... stderr=fatal: Authentication failed — the HTTPS transport is unavailable (check the gh credentials: `gh auth status` — the credential helper supplies them). No fallback and no silent skip: fix the credentials and retry.
+setup_failed reason=required path missing: /path/to/checkout/prompts/prompt.md; starter_config_created=/path/to/checkout/orbi.toml (the example config for a new deployment, written once — an existing config is never overwritten); fix=either configure this new deployment (edit that file and add the missing path), or inspect a known existing deployment: `orbi status --config <deployment-config>`
 ```
 
 缺失的前提命令（例如 `uv`）、仓库错误、无法创建的缺失标签（权限）、

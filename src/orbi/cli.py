@@ -134,7 +134,8 @@ def load_command_config(args, candidates: tuple[tuple[Path, str], ...],
     """
     try:
         if args.command == "setup":
-            setup_config.ensure_config(args.config)
+            note = setup_config.starter_config_note(
+                *setup_config.ensure_config(args.config))
         config = config_domain.load_config(
             args.config,
             # The engine-source sync and the milestone advance are
@@ -171,13 +172,12 @@ def load_command_config(args, candidates: tuple[tuple[Path, str], ...],
             LOGGER.error(message)
         return None
     except FileNotFoundError as exc:
-        # A PyPI first run (`orbi setup` in a fresh dir with
-        # the just-created example config) fails validation on a missing
-        # deployment path (prompts/, deploy_home, ...); the user gets the
-        # structured failure line, never a traceback.
+        # A first run (`orbi setup` in a fresh dir) fails validation on a
+        # missing deployment path (prompts/, deploy_home, ...): the
+        # structured line names the starter it wrote, never a traceback.
         if args.command == "setup":
             print(
-                f"setup_failed reason=required path missing: {exc}",
+                f"setup_failed reason=required path missing: {exc}{note}",
                 file=sys.stderr,
             )
         else:

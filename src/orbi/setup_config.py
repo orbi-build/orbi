@@ -85,17 +85,21 @@ def packaged_example_bytes() -> bytes:
     )
 
 
-def ensure_config(path: Path) -> Path:
+def ensure_config(path: Path) -> tuple[Path, bool]:
     """Create a local config when absent; never overwrite.
 
     The ADJACENT `.orbi.example.toml` wins (a deployment home may keep
     its own example); without one the example shipped in the package is
     used (a NEW config seeds `message_language` from the locale, #1660).
     Both unavailable is a broken install: fail fast, no partial config.
+
+    Returns `(path, created)`: `created` is True only when THIS call
+    wrote the starter, so a caller that later fails can report the file it
+    created and a repeat run never claims a creation (Issue #2286).
     """
     path = Path(path)
     if path.exists():
-        return path
+        return path, False
     example = path.parent / ".orbi.example.toml"
     if example.is_file():
         payload = example.read_bytes()
@@ -111,7 +115,29 @@ def ensure_config(path: Path) -> Path:
         path.write_bytes(language.seed_config(payload))
     except OSError as exc:
         raise SetupError(f"config creation failed for {path}: {exc}") from exc
-    return path
+    return path, True
+
+
+def starter_config_note(path: Path, created: bool) -> str:
+    """The tail a setup validation failure carries when THIS run wrote it.
+
+    `created` is what :func:`ensure_config` reported for this invocation:
+    only a real creation names the starter, so a repeat run keeps the plain
+    missing-path line and never claims a creation (Issue #2286). Naming the
+    file tells the operator it is a fresh example for a new deployment —
+    never a lost configuration — and the two routes stay their decision:
+    configure this new deployment, or inspect a known existing one.
+    """
+    if not created:
+        return ""
+    return (
+        f"; starter_config_created={path.resolve()} "
+        "(the example config for a new deployment, written once — an "
+        "existing config is never overwritten); "
+        "fix=either configure this new deployment (edit that file and add "
+        "the missing path), or inspect a known existing deployment: "
+        "`orbi status --config <deployment-config>`"
+    )
 
 
 def load_label_defs(path: Path) -> list[dict]:
