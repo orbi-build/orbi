@@ -2789,7 +2789,11 @@ def test_publish_release_rejects_create_stdout_for_another_release(monkeypatch):
 
 
 def test_publish_release_keeps_a_rejected_create_a_failure(monkeypatch):
-    """Issue #2254: a definitely rejected create stays a failed release."""
+    """Issue #2254: a definitely rejected create stays a failed release.
+
+    Issue #2334 adds the ONE reconciliation read that confirms the
+    absence; the original create error is what the release reports.
+    """
     calls = []
 
     def handler(command):
@@ -2806,7 +2810,131 @@ def test_publish_release_keeps_a_rejected_create_a_failure(monkeypatch):
     make_release_transport(monkeypatch, handler)
     with pytest.raises(subprocess.CalledProcessError):
         release_closeout.publish_release(**_release_publish_kwargs())
-    assert [c[2] for c in calls] == ["view", "create"]
+    assert [c[2] for c in calls] == ["view", "create", "view"]
+
+
+def test_publish_release_adopts_a_release_stored_by_a_lost_create_reply(
+        monkeypatch):
+    """Issue #2334: a 504 after the write is reconciled by the tag.
+
+    The create stored this run's release and then returned an ambiguous
+    error; the read-back finds the identical release (tag target, release
+    commit and run marker) and it is adopted — the publication is complete,
+    never re-created and its notes never edited to manufacture agreement.
+    """
+    calls = []
+    stored = {}
+
+    def handler(command):
+        calls.append(command)
+        if command[2] == "view":
+            if not stored:
+                raise subprocess.CalledProcessError(
+                    1, command, stderr="release not found",
+                )
+            return json.dumps(stored)
+        assert command[2] == "create"
+        stored.update(
+            tagName=command[3],
+            url="https://github.com/o/r/releases/tag/" + command[3],
+            body=command[command.index("--notes") + 1],
+        )
+        raise subprocess.CalledProcessError(
+            1, command, stderr="HTTP 504 Gateway Timeout",
+        )
+
+    make_release_transport(monkeypatch, handler)
+    returned = release_closeout.publish_release(**_release_publish_kwargs())
+    assert returned == "https://github.com/o/r/releases/tag/v0.3.0"
+    # The pre-create probe, the create, and exactly one reconciliation read.
+    assert [c[2] for c in calls] == ["view", "create", "view"]
+
+
+def test_publish_release_reports_an_absent_release_after_a_lost_create_reply(
+        monkeypatch):
+    """Issue #2334: a confirmed absence still fails the create itself."""
+    calls = []
+
+    def handler(command):
+        calls.append(command)
+        if command[2] == "view":
+            raise subprocess.CalledProcessError(
+                1, command, stderr="release not found",
+            )
+        assert command[2] == "create"
+        raise subprocess.CalledProcessError(
+            1, command, stderr="HTTP 504 Gateway Timeout",
+        )
+
+    make_release_transport(monkeypatch, handler)
+    with pytest.raises(subprocess.CalledProcessError) as failure:
+        release_closeout.publish_release(**_release_publish_kwargs())
+    assert "504" in (failure.value.stderr or "")
+    assert [c[2] for c in calls] == ["view", "create", "view"]
+
+
+def test_publish_release_reports_an_unconfirmed_publication(
+        monkeypatch):
+    """Issue #2334: an unreadable read-back is unconfirmed, not success."""
+    calls = []
+
+    def handler(command):
+        calls.append(command)
+        if command[2] == "view":
+            if [c[2] for c in calls].count("create") == 0:
+                raise subprocess.CalledProcessError(
+                    1, command, stderr="release not found",
+                )
+            raise subprocess.CalledProcessError(
+                1, command,
+                stderr="HTTP 403: Resource not accessible by integration",
+            )
+        assert command[2] == "create"
+        raise subprocess.CalledProcessError(
+            1, command, stderr="HTTP 504 Gateway Timeout",
+        )
+
+    make_release_transport(monkeypatch, handler)
+    with pytest.raises(RuntimeError) as failure:
+        release_closeout.publish_release(**_release_publish_kwargs())
+    message = str(failure.value)
+    assert "unconfirmed" in message
+    # The operator is told which tag to inspect before retrying.
+    assert "v0.3.0" in message
+    assert "inspect" in message
+    assert [c[2] for c in calls] == ["view", "create", "view"]
+
+
+def test_publish_release_never_adopts_another_release_for_the_tag(
+        monkeypatch):
+    """Issue #2334: a release without THIS run's evidence is not adopted."""
+    calls = []
+    created = []
+
+    def handler(command):
+        calls.append(command)
+        if command[2] == "view":
+            if not created:
+                raise subprocess.CalledProcessError(
+                    1, command, stderr="release not found",
+                )
+            return json.dumps({
+                "tagName": "v0.3.0",
+                "url": "https://github.com/o/r/releases/tag/v0.3.0",
+                "body": "# v0.3.0\n\n- tag: `v0.3.0`\n\nhand-written",
+            })
+        assert command[2] == "create"
+        created.append(command)
+        raise subprocess.CalledProcessError(
+            1, command, stderr="HTTP 504 Gateway Timeout",
+        )
+
+    make_release_transport(monkeypatch, handler)
+    with pytest.raises(RuntimeError) as failure:
+        release_closeout.publish_release(**_release_publish_kwargs())
+    assert "unconfirmed" in str(failure.value)
+    # No edit of somebody else's notes to manufacture agreement.
+    assert [c[2] for c in calls] == ["view", "create", "view"]
 
 
 def test_release_known_create_then_failed_detail(monkeypatch, tmp_path):
@@ -2891,6 +3019,144 @@ def test_process_release_ai_merged_when_created_url_is_unavailable(
     assert "Release published; URL unavailable" in body
     assert "tag: v0.3.0" in body
     assert "Orbi release failed" not in body
+
+
+def test_process_release_ai_merged_when_the_create_reply_was_lost(
+        monkeypatch, tmp_path):
+    """Issue #2334 acceptance: a published release is never reported failed.
+
+    `gh release create` stores this run's release and answers HTTP 504.
+    The reconciliation reads the release back by tag, proves it is this
+    run's publication and the ordinary closeout runs — `ai-merged`, no
+    `ai-blocked`, one create only.
+    """
+    state = make_release_process_env(monkeypatch, real_publish_release=True)
+    stored = {}
+    calls = []
+
+    def handler(command):
+        op = command[2]
+        calls.append(op)
+        if op == "view":
+            if not stored:
+                raise subprocess.CalledProcessError(
+                    1, command, stderr="release not found",
+                )
+            return json.dumps(stored)
+        assert op == "create"
+        stored.update(
+            tagName=command[3],
+            url="https://github.com/o/r/releases/tag/" + command[3],
+            body=command[command.index("--notes") + 1],
+        )
+        raise subprocess.CalledProcessError(
+            1, command, stderr="HTTP 504 Gateway Timeout",
+        )
+
+    make_release_transport(monkeypatch, handler)
+    issue = {"number": 99, "title": "Release v0.3.0",
+             "body": RELEASE_DECLARATION_BODY,
+             "labels": [{"name": "ai-ready"}, {"name": "ai-release"}]}
+    returned = release_run.process_release(
+        issue,
+        config_domain.RunnerConfig(repo_dir=tmp_path, base_branch="main"),
+        "o/r",
+    )
+    assert calls == ["view", "create", "view"]
+    assert returned == stored["url"]
+    assert state["edits"][-1] == ["ai-merged", "ai-release"]
+    assert not any("ai-blocked" in edit for edit in state["edits"])
+    (comment_number, comment_kwargs), = state["comments"]
+    assert comment_number == 99
+    body = comment_kwargs["body"]
+    assert "Orbi release failed" not in body
+    assert stored["url"] in body
+
+
+def test_process_release_blocks_when_the_create_reply_was_lost_and_no_release_exists(
+        monkeypatch, tmp_path):
+    """Issue #2334 control: a genuinely absent release still blocks."""
+    state = make_release_process_env(monkeypatch, real_publish_release=True)
+    calls = []
+
+    def handler(command):
+        op = command[2]
+        calls.append(op)
+        if op == "view":
+            raise subprocess.CalledProcessError(
+                1, command, stderr="release not found",
+            )
+        assert op == "create"
+        raise subprocess.CalledProcessError(
+            1, command, stderr="HTTP 504 Gateway Timeout",
+        )
+
+    make_release_transport(monkeypatch, handler)
+    issue = {"number": 99, "title": "Release v0.3.0",
+             "body": RELEASE_DECLARATION_BODY,
+             "labels": [{"name": "ai-ready"}, {"name": "ai-release"}]}
+    returned = release_run.process_release(
+        issue,
+        config_domain.RunnerConfig(repo_dir=tmp_path, base_branch="main"),
+        "o/r",
+    )
+    assert returned == ""
+    assert calls == ["view", "create", "view"]
+    assert state["edits"][-1] == ["ai-blocked", "ai-release"]
+    assert not any("ai-merged" in edit for edit in state["edits"])
+    (comment_number, comment_kwargs), = state["comments"]
+    assert comment_number == 99
+    body = comment_kwargs["body"]
+    assert "Orbi release failed (ai-blocked)" in body
+    assert "504" in body
+
+
+def test_process_release_reports_an_unconfirmed_publication_by_tag(
+        monkeypatch, tmp_path):
+    """Issue #2334: an unreadable read-back is reported, never guessed.
+
+    The create may have landed and the tag cannot be read back, so the
+    ticket states the actual condition — publication unconfirmed, the tag
+    to inspect — and never claims a success it cannot prove.
+    """
+    state = make_release_process_env(monkeypatch, real_publish_release=True)
+    calls = []
+
+    def handler(command):
+        op = command[2]
+        calls.append(op)
+        if op == "view":
+            if "create" not in calls:
+                raise subprocess.CalledProcessError(
+                    1, command, stderr="release not found",
+                )
+            raise subprocess.CalledProcessError(
+                1, command,
+                stderr="HTTP 403: Resource not accessible by integration",
+            )
+        raise subprocess.CalledProcessError(
+            1, command, stderr="HTTP 504 Gateway Timeout",
+        )
+
+    make_release_transport(monkeypatch, handler)
+    issue = {"number": 99, "title": "Release v0.3.0",
+             "body": RELEASE_DECLARATION_BODY,
+             "labels": [{"name": "ai-ready"}, {"name": "ai-release"}]}
+    returned = release_run.process_release(
+        issue,
+        config_domain.RunnerConfig(repo_dir=tmp_path, base_branch="main"),
+        "o/r",
+    )
+    assert returned == ""
+    assert calls == ["view", "create", "view"]
+    assert state["edits"][-1] == ["ai-blocked", "ai-release"]
+    (comment_number, comment_kwargs), = state["comments"]
+    assert comment_number == 99
+    body = comment_kwargs["body"]
+    assert "Orbi release failed (ai-blocked)" in body
+    assert "publication unconfirmed" in body
+    assert "inspect" in body
+    assert "v0.3.0" in body
 
 
 def test_process_release_waiting_returns_ready_and_records_open_deliveries(monkeypatch):
