@@ -178,12 +178,15 @@ def review_and_merge_if_clean(worktree: Path, branch: str, base_branch: str,
 
     Issue #1626: the review record (reviewed_head plus the hash of the
     Issue body the session rendered) authorizes later merge-only ticks.
-    Every exit drops it except a deferral (pending CI, UNKNOWN
-    mergeability, a head pushed in this tick) or a policy handoff that
-    retries the merge (Issue #2333): findings, a malformed verdict, an
-    exception, a gate failure, the ai-blocked skip and the completed
-    merge all clear it, so a stale pass can never authorize a later
-    merge.
+    The clean verdict records it BEFORE the re-freeze read, so a read
+    that fails afterwards still leaves the pass for the next tick
+    (Issue #2482). Every exit drops it except a deferral (pending CI,
+    UNKNOWN mergeability, a head pushed in this tick), a policy handoff
+    that retries the merge (Issue #2333) or a primary GitHub rate limit
+    that ended the tick after the pass (Issue #2482): findings, a
+    malformed verdict, any other exception, a gate failure, the
+    ai-blocked skip and the completed merge all clear it, so a stale
+    pass can never authorize a later merge.
     """
     keep_review_record: list[bool] = []
     try:

@@ -23,7 +23,8 @@ from orbi import gh_response
 from orbi.journal import event, single_line
 
 #: GitHub's primary limit when gh printed no response status (a GraphQL
-#: read): the sentence is GitHub's own, never body text.
+#: read): GitHub's own sentence decides, the same fallback gh_response
+#: uses for its status-less rules.
 PRIMARY_RATE_LIMIT_RE = re.compile(
     r"api rate limit (?:already )?exceeded", re.IGNORECASE)
 RESET_HEADER_RE = re.compile(
