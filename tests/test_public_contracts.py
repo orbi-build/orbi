@@ -353,6 +353,8 @@ def test_the_screenshot_reference_rule_is_documented():
         "reads those referents from the image first",
         "never override what the image shows",
         "more than one set of elements on the image matches",
+        "exactly one question with 2 to 4 options",
+        "each option naming one candidate set",
         "never marks one as the recommended default",
     ):
         assert marker in text, f"screenshot rule contract misses: {marker!r}"
@@ -361,6 +363,9 @@ def test_the_screenshot_reference_rule_is_documented():
         "先从图片读出所指的对象",
         "绝不覆盖图片所示",
         "有多组元素与同一所指匹配",
+        "只问一个问题",
+        "给出 2 到 4 个选项",
+        "让问题回到对方手上",
         "不把任何一个标为推荐默认值",
     ):
         assert marker in chinese, f"screenshot rule contract misses: {marker!r}"
