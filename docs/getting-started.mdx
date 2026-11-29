@@ -39,7 +39,13 @@ Python 3.14 when needed. It also installs the
 Node ≥ 22.19, which provides npm, is the one prerequisite it does not
 install: install Node yourself from the
 [official download page](https://nodejs.org/en/download) and the
-installer verifies the version. The installer asks for your task-pool
+installer verifies the version. When your Node comes from the system
+package manager (Ubuntu's `nodejs`, whose npm global prefix
+`/usr`/`/usr/local` belongs to root, so the plain command dies with
+`EACCES`), the installer installs Pi into `~/.npm-global` instead —
+never with `sudo` — and prints the
+`export PATH="$HOME/.npm-global/bin:$PATH"` line to add to your shell
+profile. The installer asks for your task-pool
 repository, clones it over SSH into `~/.orbi/repos/<owner>/<name>`, and writes
 `repo_dir` and `deploy_home` into `~/.orbi/src/orbi.toml`, so the Orbi
 source checkout stays the deployment home (see
@@ -101,7 +107,7 @@ reason, the repair action and the official docs link.
 |---|---|---|
 | Python 3.14 | The Runner and the test contract (CI pins the same minor version) | provisioned by `uv` |
 | [uv](https://docs.astral.sh/uv/) | Installs the `orbi` CLI into an isolated tool environment (setup's CLI editable step calls `uv tool install`) | `uv --version` |
-| [Pi](https://github.com/earendil-works/pi) CLI on Node ≥ 22.19.0 | The development agent; one full session per task — installed by the one-line installer (via npm); to install it manually: `npm install -g --ignore-scripts @earendil-works/pi-coding-agent` | `pi --version` |
+| [Pi](https://github.com/earendil-works/pi) CLI on Node ≥ 22.19.0 | The development agent; one full session per task — installed by the one-line installer (via npm), into `~/.npm-global` when the system npm global prefix is not writable and never with `sudo`; to install it manually: `npm install -g --ignore-scripts @earendil-works/pi-coding-agent` | `pi --version` |
 | Git | Worktrees, branches, base freshness | `git --version` |
 | [GitHub CLI (`gh`) ≥ 2.99](https://github.com/cli/cli/blob/trunk/docs/install_linux.md) | Issues, labels, PRs, merge, the images `orbi draft` attaches | `gh --version`, then `gh auth status` |
 | systemd user session (Linux) | The user timer that triggers one tick every 5 minutes. It stops when you log out unless lingering is on for your user: run `loginctl enable-linger "$USER"` once (#322) | `systemctl --user status`; `loginctl show-user "$USER" -p Linger` prints `Linger=yes` |
