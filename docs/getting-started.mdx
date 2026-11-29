@@ -39,7 +39,12 @@ Python 3.14 when needed. It also installs the
 Node ≥ 22.19, which provides npm, is the one prerequisite it does not
 install: install Node yourself from the
 [official download page](https://nodejs.org/en/download) and the
-installer verifies the version. For manual installations, `orbi setup`
+installer verifies the version. The installer asks for your task-pool
+repository, clones it over SSH into `~/.orbi/repos/<owner>/<name>`, and writes
+`repo_dir` and `deploy_home` into `~/.orbi/src/orbi.toml`, so the Orbi
+source checkout stays the deployment home (see
+[External single-repo mode](#external-single-repo-mode-deploy_home)).
+For manual installations, `orbi setup`
 creates `orbi.toml` when absent — from the adjacent `.orbi.example.toml`
 when one exists, otherwise from the example shipped inside the CLI
 package — without overwriting it.
