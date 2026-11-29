@@ -7,14 +7,12 @@ instances preparing the same version race on that push, so
 `push_prepared_release_version` makes the loser idempotent (Issue #1289)
 instead of failing the release ticket on work already landed.
 
-It also owns the GitHub Release reads/writes the release state machine
-uses (`release_view`, `release_edit_notes`, `release_create`, moved here
-from `orbi.github` under the Article 3.5 module cap, Issue #1673).
+It also owns the GitHub Release reads/writes the release state machine uses
+(`release_view`, `release_edit_notes`, `release_create`, Issue #1673).
 
 The seams are `orbi.journal.run_command` /
 `orbi.journal.run_git_network_command`, the read-only retry of
-`orbi.github.run_gh_read_command` and the base-sync-locked base fetch
-of `orbi.gitops`.
+`orbi.github.run_gh_read_command` and the base fetch of `orbi.gitops`.
 """
 from __future__ import annotations
 
@@ -30,6 +28,7 @@ from orbi.git_identity import BOT_GIT_IDENTITY
 from orbi.gitops import fetch_base_ref
 from orbi.github import run_gh_read_command
 from orbi.journal import run_command, run_git_network_command
+from orbi.release_url import created_release_url
 
 # Identity used for every local Git object written by the release state
 # machine. Cloud sandboxes intentionally do not provide a user Git config,
@@ -345,9 +344,10 @@ def release_edit_notes(repo: str, tag: str, *, notes: str) -> None:
 
 
 def release_create(repo: str, *, tag: str, version: str,
-                   notes: str) -> None:
-    """Publish one GitHub Release from an existing tag."""
-    run_command([
+                   notes: str) -> str | None:
+    """Publish one GitHub Release; return the CLI's release URL or None."""
+    stdout = run_command([
         "gh", "release", "create", tag, "--repo", repo,
         "--verify-tag", "--title", version, "--notes", notes,
     ])
+    return created_release_url(stdout, repo=repo, tag=tag)

@@ -411,6 +411,27 @@ def test_release_view_create_and_edit_notes(monkeypatch):
     ]
 
 
+def test_release_create_returns_only_the_url_of_the_expected_release(
+        monkeypatch):
+    """Issue #2254: `gh release create` prints the release URL on success."""
+    url = "https://github.com/o/r/releases/tag/v1"
+    monkeypatch.setattr(seam, "run_command", lambda c, **k: url + "\n")
+    assert release_git.release_create(
+        "o/r", tag="v1", version="v1", notes="notes text",
+    ) == url
+    for output in (
+        "",
+        "not-a-url",
+        "Created release v1",
+        "https://github.com/o/r/releases/tag/v2",
+        "https://github.com/other/repo/releases/tag/v1",
+    ):
+        monkeypatch.setattr(seam, "run_command", lambda c, **k: output)
+        assert release_git.release_create(
+            "o/r", tag="v1", version="v1", notes="notes text",
+        ) is None
+
+
 def test_edit_issue_builds_add_and_remove_flags(monkeypatch):
     captured = []
     monkeypatch.setattr(seam, "run_command", lambda c, **k: (
