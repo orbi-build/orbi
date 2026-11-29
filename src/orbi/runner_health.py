@@ -443,13 +443,19 @@ def create_health_issue(
         existing = []
     if isinstance(existing, list) and existing:
         return existing[0].get("url")
+    # The alert is a NEW Issue in the public English ledger (Issue #2267,
+    # AGENTS.md "Language contract"): English title, heading and verdict, and
+    # the verdict says who acts — Orbi or an operator.
     normal, broken = (
-        f"该 Issue 由正常 `{dispatch_label}` → PR → review → merge 流程处理。",
-        f"该告警为部署配置问题，需人工修改配置后重启服务，不进入 `{dispatch_label}` 流程。",
+        f"Orbi will handle this: the normal `{dispatch_label}` → PR → "
+        "review → merge flow picks it up.",
+        "Operator action required: this is a deployment configuration "
+        "problem — a person must repair the configuration and restart the "
+        f"service. It does not enter the `{dispatch_label}` flow.",
     )
     closing = normal if dispatchable else broken
     body = "\n".join([
-        "## Runner 健康巡检告警",
+        "## Runner health alert",
         "",
         f"- check: `{check}`",
         f"- {marker}",
@@ -463,7 +469,7 @@ def create_health_issue(
         closing,
     ])
     create_issue(
-        repo, title=f"Runner 健康巡检告警: {check}", body=body,
+        repo, title=f"Runner health alert: {check}", body=body,
         labels=[delivery_labels.BUG_LABEL]
         + ([dispatch_label] if dispatchable else []),
         command_runner=run_command, timeout=GH_TIMEOUT_SECONDS,

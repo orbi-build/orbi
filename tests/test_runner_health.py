@@ -955,6 +955,72 @@ def test_run_health_check_saves_state_even_when_a_check_fails(tmp_path):
     assert state["runs"] == []
 
 
+def _health_alert_title_and_body(create: list[str]) -> tuple[str, str]:
+    return (
+        create[create.index("--title") + 1],
+        create[create.index("--body") + 1],
+    )
+
+
+def _has_cjk(text: str) -> bool:
+    return any("\u4e00" <= char <= "\u9fff" for char in text)
+
+
+# Issue #2267: a health alert is a NEW Issue in the English ledger. Its title
+# and heading identify the check in English, and the closing verdict says
+# whether Orbi will handle it or a person must repair the configuration and
+# restart — never the Chinese strings that filed #1842/#1846.
+def test_dispatchable_health_alert_issue_is_english():
+    fake = FakeRunCommand({'in:body "orbi-health-fingerprint:': "[]"})
+    runner_health.create_health_issue(
+        ORBI_REPO, "stale_pickup",
+        "no ticket pickup for 90000 seconds while the queue is non-empty",
+        run_command=fake, dispatch_label="ai-ready",
+    )
+    create = fake.commands("gh issue create")[0]
+    title, body = _health_alert_title_and_body(create)
+    assert "stale_pickup" in title
+    assert not _has_cjk(title + body)
+    assert "Orbi will handle this" in body
+    assert "Operator action required" not in body
+    # Preserved: the dedup marker, the evidence and the dispatch labels.
+    assert runner_health.health_marker("stale_pickup") in body
+    assert "no ticket pickup for 90000 seconds" in body
+    assert "bug" in create and "ai-ready" in create
+    # Dedup preserved: a matching alert returns the existing Issue, no create.
+    fake.routes['in:body "orbi-health-fingerprint:'] = json.dumps(
+        [{"number": 12,
+          "url": "https://github.com/orbi-build/orbi/issues/12"}],
+    )
+    url = runner_health.create_health_issue(
+        ORBI_REPO, "stale_pickup",
+        "no ticket pickup for 90000 seconds while the queue is non-empty",
+        run_command=fake, dispatch_label="ai-ready",
+    )
+    assert url == "https://github.com/orbi-build/orbi/issues/12"
+    assert len(fake.commands("gh issue create")) == 1
+
+
+def test_configuration_health_alert_issue_is_english_operator_action():
+    fake = FakeRunCommand({'in:body "orbi-health-fingerprint:': "[]"})
+    runner_health.create_health_issue(
+        ORBI_REPO, "crash_loop",
+        "service crashed 3 times in the last 30 minutes",
+        run_command=fake, dispatchable=False, dispatch_label="ai-ready",
+    )
+    create = fake.commands("gh issue create")[0]
+    title, body = _health_alert_title_and_body(create)
+    assert "crash_loop" in title
+    assert not _has_cjk(title + body)
+    assert "Operator action required" in body
+    assert "repair" in body and "restart" in body
+    assert "Orbi will handle this" not in body
+    # Preserved: the dedup marker, the evidence and the label difference.
+    assert runner_health.health_marker("crash_loop") in body
+    assert "service crashed 3 times" in body
+    assert "bug" in create and "ai-ready" not in create
+
+
 def test_create_health_issue_bad_search_json_still_creates(tmp_path):
     fake = FakeRunCommand({
         'in:body "orbi-health-fingerprint:': "{bad json",
@@ -1128,7 +1194,8 @@ def test_config_caused_crash_loop_is_non_dispatchable(tmp_path):
     assert "ai-ready" not in create
     body = create[create.index("--body") + 1]
     assert "OPENCODE_API_KEY" in body  # the config cause is named
-    assert "ai-ready 流程" not in body
+    assert "Operator action required" in body  # Issue #2267: English verdict
+    assert "ai-ready" not in create  # no dispatch label on a config alarm
 
 
 def test_bug_caused_crash_loop_is_dispatchable_with_reason(tmp_path):
@@ -1155,6 +1222,7 @@ def test_bug_caused_crash_loop_is_dispatchable_with_reason(tmp_path):
     body = create[create.index("--body") + 1]
     assert BUG_REASON_LINE in body  # the journal root cause is in the body
     assert "crash reason fingerprint:" in body
+    assert "Orbi will handle this" in body  # Issue #2267: English verdict
 
 
 def test_health_alert_repo_override_wins(tmp_path):
