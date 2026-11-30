@@ -50,7 +50,7 @@ from pathlib import Path
 # module is importable WITHOUT any reinstall — the #158 incident class
 # is fixed at the root. `refresh_cli_install` lives in `orbi.cli_source`; `runner` imports it like any caller and the
 # preflight stubs keep patching the module global below.
-from orbi import config_hint, language, timestamps
+from orbi import config_hint, language, timestamps, version_string
 from orbi import milestone as milestone_bookkeeping
 from orbi import claim, notify, tick_reads, user_summary, waiting_checks
 from orbi import config as config_domain
@@ -717,13 +717,19 @@ def _has_recoverable_pr_scene(
 
 
 def _parse_version_title(title: object) -> tuple[int, int, int] | None:
-    """Parse a strict ``v<major>.<minor>.<patch>`` milestone title."""
-    if not isinstance(title, str):
+    """Parse a strict ``v<major>.<minor>.<patch>`` milestone title.
+
+    ``orbi.version_string`` parses the string; this caller accepts only the
+    lowercase ``v`` form with three zero-free numeric parts and no
+    pre-release or build, so a Milestone named ``v1.2.3-rc1`` still names
+    no release.
+    """
+    parsed = version_string.parse(title)
+    if parsed is None or parsed.prefix != "v" or parsed.pre_release is not None:
         return None
-    match = re.fullmatch(
-        r"v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)", title,
-    )
-    return tuple(map(int, match.groups())) if match else None
+    if parsed.build is not None or len(parsed.numbers) != 3:
+        return None
+    return None if parsed.has_leading_zero else parsed.parts
 
 
 

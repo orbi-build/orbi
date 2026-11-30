@@ -24,6 +24,7 @@ import tomllib
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from orbi import version_string
 from orbi.git_identity import BOT_GIT_IDENTITY
 from orbi.gitops import fetch_base_ref
 from orbi.github import run_gh_read_command
@@ -58,11 +59,6 @@ def run_git_write(
 # Supported `version_file` declaration values: the ecosystem metadata
 # files (written by `prepare_release_version`) plus `none` — skip version
 # metadata changes and tag the frozen base HEAD directly.
-# The only release tag shape (prepare_release_version has enforced it at
-# execution time since v0.3; resolve enforces it at claim time so a bad
-# Milestone title fails before the gates burn their wait budgets).
-RELEASE_VERSION_TAG_RE = re.compile(r"v([0-9]+(?:\.[0-9]+)+)")
-
 RELEASE_VERSION_FILE_OPTIONS = (
     "pyproject.toml", "package.json", "pom.xml", "build.gradle",
     "build.gradle.kts", "gradle.properties", "Cargo.toml",
@@ -161,12 +157,11 @@ def prepare_release_version(worktree: Path, tag: str,
     names the deployment checkout that owns the shared base-sync lock (it
     defaults to the worktree for direct callers).
     """
-    match = RELEASE_VERSION_TAG_RE.fullmatch(tag)
-    if match is None:
+    version = version_string.release_tag_version(tag)
+    if version is None:
         raise ValueError(
             f"release version {tag!r} must be a v-prefixed numeric tag"
         )
-    version = match.group(1)
     if version_file not in RELEASE_VERSION_FILE_OPTIONS:
         raise ValueError("release version_file is not supported")
     if version_file == "none":
