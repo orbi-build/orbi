@@ -65,11 +65,15 @@ from typing import TypeVar
 
 from orbi import language, timestamps
 from orbi.comment_format import format_status_comment
-from orbi.progress import RUN_MARKER_PATTERN
+# One decision for engine output and its kind (Issue #2409): the command
+# layer, the steering poll and the answer gate all read it here.
+from orbi.comment_own import (
+    carries_command_receipt, carries_run_marker, is_own_comment,
+)
 # The `/orbi` line grammar lives in its own module (Issue #2221) and is
 # re-exported here: every caller and the tests keep reading it from the
 # layer that owns the command's decision.
-from orbi.command_line import carries_command_receipt, parse_commands
+from orbi.command_line import parse_commands
 from orbi.command_line import strip_fenced_code_blocks  # noqa: F401
 from orbi.comment_trust import comment_is_trusted
 from orbi.comment_write import comment_issue
@@ -84,16 +88,6 @@ from orbi.github import (
 from orbi.journal import JOURNAL_EVENTS, event
 
 
-# Every Runner-authored comment carries one of these hidden markers: the run
-# markers `<!-- orbi:run=… -->`, the failure blocks `<!-- orbi:failure:v1 … -->`
-# and the command receipts `<!-- orbi-<command>-command-rejected|failed … -->`
-# (which carry no `orbi:run=`). The marker — never the author login —
-# identifies Runner output, so a self-hosted install where the Runner and the
-# maintainer share one `gh` account can still send a `/milestone` command
-# (Issue #1460).
-RUNNER_COMMENT_MARKER = "<!-- orbi"
-
-
 def comment_author_login(comment: object) -> str | None:
     """The login of a comment's author, or None when it is unreadable."""
     if not isinstance(comment, dict):
@@ -104,11 +98,13 @@ def comment_author_login(comment: object) -> str | None:
 
 
 def is_runner_comment(comment: object) -> bool:
-    """True when a comment carries a hidden ``<!-- orbi`` Runner marker."""
-    if not isinstance(comment, dict):
-        return False
-    body = comment.get("body")
-    return isinstance(body, str) and RUNNER_COMMENT_MARKER in body
+    """True when a comment is Orbi's own output (Issue #2409).
+
+    The historical name the command layer and its tests use; the decision
+    is `orbi.comment_own.is_own_comment`, so a marker quoted in a person's
+    `/orbi` command never hides that command.
+    """
+    return is_own_comment(comment)
 
 
 # The App prefix gh puts on an author login. A real call against a ticket
@@ -408,47 +404,25 @@ def _missing_context(spec: CommandSpec, context: dict[str, object]) -> str:
     )
 
 
-def carries_run_marker(comment: object) -> bool:
-    """True when a comment body OPENS with the engine's run marker.
-
-    The official metadata prefix (`orbi.comment_kind`): a run-scoped
-    comment is the run marker on its first line. That — not any
-    ``<!-- orbi`` marker — is what identifies engine output for a record
-    command, whose own comment marker would otherwise hide a person's
-    answer (Issue #2221).
-    """
-    if not isinstance(comment, dict):
-        return False
-    body = comment.get("body")
-    return (
-        isinstance(body, str) and RUN_MARKER_PATTERN.match(body) is not None
-    )
-
-
 def _occurrences(
     comments: list[dict], spec: CommandSpec,
 ) -> list[tuple[dict, str | None]]:
     """Every command occurrence `spec` has in the ticket's comments.
 
-    A comment carrying a hidden ``<!-- orbi`` Runner marker is skipped
-    silently: the bot must never trigger itself off its own output, and a
-    self-hosted maintainer whose own account is the Runner is evaluated
-    like anyone else (Issue #1460). A record command reads its own block
-    markers instead, so its engine output is the run marker
-    (`carries_run_marker`, Issue #2221) or its own receipt
-    (`carries_command_receipt`, Issue #2295).
+    An Orbi comment is skipped silently: the bot must never trigger itself
+    off its own output, and a self-hosted maintainer whose own account is
+    the Runner is evaluated like anyone else (Issue #1460). The decision is
+    the one `orbi.comment_own` makes from the body's official markers, so
+    a person's command that QUOTES a run marker or a receipt is still the
+    person's command (Issue #2409), and a record command's own block marker
+    never hides a person's answer (Issue #2221).
     """
     occurrences: list[tuple[dict, str | None]] = []
     for comment in comments:
-        if not isinstance(comment, dict):
+        if not isinstance(comment, dict) or is_own_comment(comment):
             continue
         if spec.occurrence is None:
-            if is_runner_comment(comment):
-                continue
             arguments = parse_commands(comment.get("body"), spec)
-        elif carries_run_marker(comment) or carries_command_receipt(
-                comment, command_receipt_marker(spec)):
-            continue
         else:
             arguments = spec.occurrence(comment.get("body"))
         occurrences.extend((comment, argument) for argument in arguments)

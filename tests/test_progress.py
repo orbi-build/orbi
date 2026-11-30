@@ -158,20 +158,20 @@ def test_run_marker_pattern_extracts_the_run_id():
     assert match.group(1) == "abc12345"
 
 
-def test_only_progress_renders_the_run_marker():
-    """Issue #2003: `run_marker` is the one producer of the marker.
+def test_only_the_identification_leaf_renders_the_run_marker():
+    """Issue #2003/#2409: the marker format has one owner.
 
     A hand-written `f"<!-- orbi:run={run_id} -->"` in another module is a
     second definition of the public marker: it skips the run-id
     validation `run_marker` applies and drifts the moment the marker
-    format changes. The only literal marker left in the package is
-    `progress.RUN_MARKER_TEMPLATE`.
+    format changes. The literal lives once, in the identification leaf
+    `comment_own.RUN_MARKER_TEMPLATE`; `progress` re-exports it.
     """
     package = Path(progress.__file__).parent
     offenders = sorted(
         f"{path.relative_to(package)}:{number}: {line.strip()}"
         for path in package.rglob("*.py")
-        if path.name != "progress.py"
+        if path.name not in {"progress.py", "comment_own.py"}
         for number, line in enumerate(
             path.read_text(encoding="utf-8").splitlines(), start=1,
         )

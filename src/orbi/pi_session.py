@@ -52,7 +52,7 @@ from orbi.pi_process import (
 from orbi.pi_stream_log import log_provider_config_loaded
 from orbi import attachments, issue_material, model_catalog
 from orbi.repo_config import validate_context_file
-from orbi.ticket_command import carries_run_marker
+from orbi.comment_own import is_own_comment
 
 # Runner-owned runtime paths inside a task worktree: created
 # by the parent Runner and the Pi session machinery, never by the agent's
@@ -669,8 +669,9 @@ def run_pi(issue: dict, ctx: RunContext, config: config_domain.RunnerConfig, *,
             if created is None or created <= started_second:
                 decided.add(identifier)
                 continue
-            if carries_run_marker(comment):
-                # Engine output never steers its own session (#2221).
+            if is_own_comment(comment):
+                # Engine output never steers its own session (#2221,
+                # #2409: one decision, so a receipt or footer counts too).
                 decided.add(identifier)
                 continue
             # The trust decision comes BEFORE the seen mark (#1996).

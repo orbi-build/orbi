@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from orbi import failure
 from orbi.comment_kind import COMMENT_KIND_FAILURE, comment_kind_marker
+from orbi.comment_own import opens_with_run_marker
 
 # The record a terminal stop writes when its scene rendered none: the
 # Issue is ai-blocked and a human decides.
@@ -34,7 +35,7 @@ def with_stop_record(body: str) -> str:
     right after the run marker.
     """
     lines = body.split("\n")
-    if lines[0].startswith("<!-- orbi:run="):
+    if opens_with_run_marker(body):
         kind = comment_kind_marker(COMMENT_KIND_FAILURE)
         if lines[1:2] != [kind]:
             lines.insert(1, kind)
