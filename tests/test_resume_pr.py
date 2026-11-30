@@ -47,6 +47,7 @@ from tests.fakes.progress import (
 )
 from tests.fakes.github import FakeGh
 from tests.fakes.gitops import FakeGit
+import tests.fakes.review_round as review_round_fakes
 from seam import resume_deps, seam
 import orbi.journal as journal
 import orbi.github as github
@@ -1372,7 +1373,7 @@ def test_pick_resumable_delivery_reaches_a_free_candidate_behind_skips(
 # ------------------------- awaiting-merge never steals the tick (Issue #1745)
 
 
-def _tick_queue(monkeypatch):
+def _tick_queue(monkeypatch, *, diff=None):
     """A FakeGh-backed claim tick: the real scans, the real queries.
 
     Only the per-tick milestone reconciliation is stubbed: it is a
@@ -1380,12 +1381,22 @@ def _tick_queue(monkeypatch):
     this queue has nothing to say about. The one `git diff` a gated tick's
     acceptance checklist reads (Issue #2335) answers `changed_files` — empty
     by default, so no delivery is a manual wait unless a test says so.
+
+    `diff`, when given, answers one `git diff <base>...HEAD` from the base
+    it names: the per-repository base-branch scenarios (Issue #2522) need a
+    diff whose answer depends on which base the gate compares against.
     """
     fake = FakeGh("owner/repo")
     fake.changed_files: list[str] = []
 
     def run(command, **kwargs):
-        if [str(part) for part in command][:2] == ["git", "diff"]:
+        parts = [str(part) for part in command]
+        if parts[:2] == ["git", "diff"]:
+            if diff is not None:
+                # The range (`<base>...HEAD`) names the base to compare.
+                return diff(next(
+                    part for part in parts[2:] if "..." in part
+                ).split("...", 1)[0])
             return "\n".join(fake.changed_files)
         return fake(command, **kwargs)
 
@@ -1397,13 +1408,13 @@ def _tick_queue(monkeypatch):
     return fake
 
 
-def _add_delivery(fake, number, label):
+def _add_delivery(fake, number, label, *, base_branch="main"):
     """One opened-PR delivery: its label, trusted scene and open PR."""
     fake.add_issue(number, title=f"delivery {number}", labels=(label,))
     fake.comment(
         number,
         opened_pr_comment(
-            run_id=f"{number:08x}",
+            run_id=f"{number:08x}", base_branch=base_branch,
             pr_url=f"https://github.com/owner/repo/pull/{number}",
         ),
         association="OWNER",
@@ -1479,16 +1490,17 @@ def _gate_config(repo_dir):
 
 
 def _human_review_wait(fake, tmp_path, number, *,
-                       changed=("src/app.py",)):
+                       changed=("src/app.py",), base_branch="main"):
     """One unconfirmed opened-PR delivery the gate holds (Issue #2335).
 
     The delivery's own worktree and run state exist (the gate only reads a
     worktree this deployment holds), the PR head has green checks
     (`_add_delivery`) and the delivered diff is the gate's own evidence —
     a source change, so checklist column 2 keeps the intent item and the
-    delivery waits for a person.
+    delivery waits for a person. `base_branch` is the base the scene froze
+    (Issue #2522's per-repository base).
     """
-    _add_delivery(fake, number, PR_OPENED_LABEL)
+    _add_delivery(fake, number, PR_OPENED_LABEL, base_branch=base_branch)
     _killed_run_worktree(tmp_path, number, run_id=f"{number:08d}")
     fake.changed_files = list(changed)
 
@@ -1655,6 +1667,187 @@ def test_tick_reviews_the_wait_with_the_human_review_gate_off(
         config=config_domain.RunnerConfig(
             repo_dir=tmp_path, base_branch="main",
         ),
+    )
+    assert (repo, issue["number"]) == ("owner/repo", 1)
+
+
+# ------------- the gate judges the repository's own base branch (Issue #2522)
+
+# The two layers that ask the human acceptance gate must judge a delivery
+# with the SAME effective config: the repository's own base branch (its
+# `[[repositories]]` entry or its `.github/orbi.toml` policy), never the
+# host `base_branch`. Before Issue #2522 the scan diffed the delivery
+# against the host base, the diff failed, the checklist reported the
+# missing evidence in column 2 and the scan skipped the delivery on every
+# tick — while the review round, whose config the dispatch resolves first,
+# would have reviewed it.
+
+
+def _diff_against(bases):
+    """`git diff <base>...HEAD` answered per base, as the checklist reads it.
+
+    A base this worktree does not carry raises the REAL `git diff` failure:
+    `delivered_changed_files` returns None, so column 2 reports the
+    unreadable changed-file list. That is exactly what the scan saw when it
+    compared the delivery against the host base branch.
+    """
+
+    def diff(base):
+        if base not in bases:
+            raise subprocess.CalledProcessError(128, ["git", "diff", base])
+        return "\n".join(bases[base])
+
+    return diff
+
+
+def _beta_policy_tick(monkeypatch, bases):
+    """A tick whose repository policy moves the base branch to `beta`."""
+    fake = _tick_queue(monkeypatch, diff=_diff_against(bases))
+    fake.set_repo_config('base_branch = "beta"\n')
+    return fake
+
+
+def _dispatch_config(tmp_path):
+    """The config the dispatch hands the review round.
+
+    `runner.main` resolves the repository's effective base branch (the
+    entry fallback, then the policy) BEFORE `delivery_step` reaches the
+    round, so this is the same call with the same one implementation. The
+    policy read is answered by the tick's fake.
+    """
+    host = _gate_config(tmp_path)
+    return runner.resolve_source_base_branch(
+        host, "owner/repo", runner.load_repo_policy(host, "owner/repo"),
+    )
+
+
+def _review_round(monkeypatch, config, number=1):
+    """Run the REAL review round with only the Pi session faked.
+
+    The round reads the delivery's labels, its trusted scene and its own
+    `git diff` through the SAME adapter paths and fakes the tick uses, so
+    the decision under test is the real one. Returns `(outcome, sessions)`:
+    the round's own verdict and the review sessions it started (empty = the
+    gate held and no session ran).
+    """
+    sessions = review_round_fakes.install_review_session(monkeypatch)
+
+    def branch_read(command, **kwargs):
+        # The round's one direct git read: the branch of its worktree.
+        assert [str(part) for part in command][:3] == [
+            "git", "branch", "--show-current"], command
+        return f"orbi/owner-repo-issue-{number}"
+
+    monkeypatch.setattr(review_merge, "run_command", branch_read)
+    outcome = review_merge._run_review_round(
+        f"https://github.com/owner/repo/pull/{number}",
+        {"number": number, "title": f"delivery {number}"}, config,
+        "owner/repo",
+        checks=[{"name": "tests", "status": "COMPLETED",
+                 "conclusion": "SUCCESS"}],
+    )
+    return outcome, sessions
+
+
+def test_scan_and_round_review_a_docs_only_delivery_against_beta(
+    monkeypatch, tmp_path, bind_run_id,
+):
+    """Issue #2522 acceptance 1: policy base `beta`, host base `main`, and a
+    delivery whose diff against `beta` is docs-only with green checks. The
+    scan returns the delivery (it is NOT skipped) and the review round
+    reviews it — the two layers agree, and both judge against `beta`."""
+    # Against the HOST base the very same delivery looks like a source
+    # change, so this fixture also proves which base the scan compared.
+    fake = _beta_policy_tick(monkeypatch, {
+        "beta": ["docs/workflow.mdx"],
+        "main": ["src/app.py"],
+    })
+    _human_review_wait(fake, tmp_path, 1, base_branch="beta")
+    repo, issue, _scene = _tick(
+        monkeypatch, tmp_path, config=_gate_config(tmp_path),
+    )
+    assert (repo, issue["number"]) == ("owner/repo", 1)
+    bind_run_id("00000001")
+    outcome, sessions = _review_round(
+        monkeypatch, _dispatch_config(tmp_path),
+    )
+    # The round ran this delivery's independent review on the repository's
+    # own base branch instead of waiting for a person.
+    assert outcome is False
+    assert [args[2] for args, _kwargs in sessions] == ["beta"]
+
+
+def test_scan_and_round_wait_for_a_person_on_a_source_change_against_beta(
+    monkeypatch, tmp_path, bind_run_id, caplog,
+):
+    """Issue #2522 acceptance 2: the same setup with a source change that
+    needs a person. The scan skips it and the review round waits — the same
+    decision on both sides, so a delivery is never skipped by the scan while
+    the round would review it."""
+    caplog.set_level("INFO")
+    fake = _beta_policy_tick(monkeypatch, {"beta": ["src/app.py"]})
+    _human_review_wait(fake, tmp_path, 1, base_branch="beta")
+    assert _tick(monkeypatch, tmp_path, config=_gate_config(tmp_path)) is None
+    assert "reason=scene_human_review_wait" in caplog.text
+    bind_run_id("00000001")
+    outcome, sessions = _review_round(
+        monkeypatch, _dispatch_config(tmp_path),
+    )
+    assert outcome is None
+    assert sessions == []
+
+
+def test_scan_and_round_wait_when_the_delivery_diff_cannot_be_read(
+    monkeypatch, tmp_path, bind_run_id,
+):
+    """Issue #2522's fail-closed half: when the delivery's diff against its
+    repository base cannot be read (a worktree without the base ref, the
+    same way the host base failed before the fix), the checklist reports the
+    missing evidence in column 2 — the scan skips it and the review round
+    waits, so an unreadable diff never becomes "nobody is needed"."""
+    fake = _beta_policy_tick(monkeypatch, {})
+    _human_review_wait(fake, tmp_path, 1, base_branch="beta")
+    assert _tick(monkeypatch, tmp_path, config=_gate_config(tmp_path)) is None
+    bind_run_id("00000001")
+    outcome, sessions = _review_round(
+        monkeypatch, _dispatch_config(tmp_path),
+    )
+    assert outcome is None
+    assert sessions == []
+
+
+def test_gate_off_ignores_the_repository_base_branch(monkeypatch, tmp_path):
+    """Issue #2522 acceptance 3: gate off is unchanged — the delivery is
+    returned as before and no acceptance-checklist diff is read at all."""
+    diffs: list[str] = []
+    fake = _tick_queue(
+        monkeypatch, diff=lambda base: diffs.append(base) or "",
+    )
+    fake.set_repo_config('base_branch = "beta"\n')
+    _human_review_wait(fake, tmp_path, 1, changed=("src/app.py",))
+    repo, issue, _scene = _tick(
+        monkeypatch, tmp_path,
+        config=config_domain.RunnerConfig(
+            repo_dir=tmp_path, base_branch="main",
+        ),
+    )
+    assert (repo, issue["number"]) == ("owner/repo", 1)
+    assert diffs == []
+
+
+def test_tick_reviews_a_wait_whose_repository_policy_is_unreadable(
+    monkeypatch, tmp_path,
+):
+    """Issue #2522: an unreadable policy is not a known wait. The scan fails
+    open (the delivery keeps its turn) so the dispatch blocks it with the
+    readable reason, exactly as the scan keys already fail open — a broken
+    policy file never silently hides a delivery."""
+    fake = _tick_queue(monkeypatch)
+    # A host-only key: the file violates the schema (#527).
+    fake.set_repo_config('repo_dir = "/elsewhere"\n')
+    _human_review_wait(fake, tmp_path, 1)
+    repo, issue, _scene = _tick(
+        monkeypatch, tmp_path, config=_gate_config(tmp_path),
     )
     assert (repo, issue["number"]) == ("owner/repo", 1)
 

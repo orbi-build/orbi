@@ -17,9 +17,22 @@ and the decision is re-read from the CURRENT evidence on every scan, so a
 delivery whose column 2 emptied when its checks passed (a green docs-only
 change, for example) is eligible again immediately.
 
+Issue #2522: the two layers are handed DIFFERENT configs. The dispatch
+resolves the repository's effective base branch (its `[[repositories]]`
+entry, then its `.github/orbi.toml` policy) before the review round, while
+the scan is handed the host config. The checklist diffs the worktree
+against `config.base_sha or config.base_branch`, so a per-repository base
+branch made the scan's diff fail: the missing evidence landed in column 2
+and the scan skipped a delivery the review round would have reviewed.
+`skip` therefore resolves the repository's effective config with the SAME
+one implementation the dispatch uses (`effective_config`) before asking
+`holds`, so both layers judge the same delivery.
+
 Imports: this module reaches `orbi.merge_exec` for the checklist build and
 its one writer (the gate's own evidence, reconciled on every wait — Issue
-#2336) and `orbi.review_wait` for the shared PR head + rollup read.
+#2336), `orbi.review_wait` for the shared PR head + rollup read,
+`orbi.repo_config` for the policy read and `orbi.effective_config` for the
+fusion the dispatch applies.
 Nothing imports this module back (CONSTITUTION Article 3.3), and the scan
 asks `skip` before its own CI-pending skip, so a candidate that is not a
 known wait costs one extra `gh pr view` only while the gate is on.
@@ -28,7 +41,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from orbi import merge_exec, review_wait
+from orbi import effective_config, merge_exec, repo_config, review_wait
 from orbi.delivery_labels import HUMAN_REVIEW_LABEL, label_name_set
 from orbi.gitops import worktree_path
 from orbi.journal import event
@@ -75,6 +88,27 @@ def holds(
     )
 
 
+def _repository_config(
+    config: "RunnerConfig", source_repo: str,
+) -> "RunnerConfig | None":
+    """The config the review round will decide with (Issue #2522).
+
+    The dispatch resolves the source repo's effective base branch before the
+    round (`runner.main`), so the scan asks the same question here with the
+    same implementation: the `[[repositories]]` entry fallback, then the
+    repository policy. `None` when the policy file violates the schema: the
+    scan then fails open and the dispatch blocks the delivery with the
+    readable reason, exactly as the scan keys already do.
+    """
+    try:
+        policy = repo_config.load_repo_policy(config, source_repo)
+    except repo_config.RepoConfigError:
+        return None
+    return effective_config.resolve_source_base_branch(
+        config, source_repo, policy,
+    )
+
+
 def skip(
     config: "RunnerConfig | None", source_repo: str, issue: dict, found,
 ) -> bool:
@@ -87,8 +121,16 @@ def skip(
     person can release). An unreadable PR is not a known wait: the candidate
     proceeds and the dispatch gate decides, so a failed read never confirms
     a delivery and never hides it.
+
+    Issue #2522: the decision is made with the source repo's effective
+    config, so the checklist diffs against the base branch the review round
+    would use (see `_repository_config`). An unreadable policy is not a
+    known wait either — the candidate proceeds and the dispatch blocks it.
     """
     if config is None or not config.human_review_gate:
+        return False
+    config = _repository_config(config, source_repo)
+    if config is None:
         return False
     number = int(issue["number"])
     try:

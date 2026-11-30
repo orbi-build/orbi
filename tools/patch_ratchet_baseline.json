@@ -1,5 +1,5 @@
 {
-  "boundary_total": 1233,
+  "boundary_total": 1234,
   "command_shape_asserts": 433,
   "internal_total": 1597,
   "monkeypatch_setattr_runner": 104,
@@ -38,7 +38,7 @@
     "release_run": 8,
     "request": 1,
     "resume_verification": 5,
-    "review_merge": 49,
+    "review_merge": 50,
     "run_state": 5,
     "runner": 109,
     "runner_health": 13,
