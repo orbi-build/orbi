@@ -17,6 +17,7 @@ state, the one receipt — never an internal call sequence.
 from __future__ import annotations
 
 import json
+import subprocess
 import time
 from typing import Optional
 
@@ -29,7 +30,8 @@ import orbi.pi_session as pi_session
 import orbi.review_merge as review_merge
 import orbi.review_wait as review_wait
 from orbi import (
-    acceptance_section, claim, question, stopped_scans, ticket_command,
+    acceptance_section, claim, question, stopped_scans, tick_reads,
+    ticket_command,
 )
 from orbi.config import RunnerConfig
 from orbi.delivery_labels import (
@@ -51,6 +53,9 @@ RUN_MARKER = "<!-- orbi:run=abcdef12 -->"
 BODY = "## Outcome\nUsers keep notes.\n"
 APPENDED_MARKER = f"<!-- {acceptance_section.ACCEPTANCE_MARKER} -->"
 CRITERION = "A saved note keeps its tag after a reload"
+# GitHub's own sentence for a branch DELETE the token may not perform; the
+# fixture the ticket's boundary check injects (Issue #2337).
+DELETED_REFUSED = "HTTP 403: action refused (fixture)"
 
 # The stop question a review deadlock or an external contribution asks: a
 # closed choice with the four actions, one of them naming the external PR.
@@ -285,6 +290,191 @@ def test_a_cancel_closes_the_issue_its_delivery_pr_and_the_branch(
     assert gh.prs[9]["state"] == "CLOSED"
     assert gh.issues[TICKET]["state"] == "closed"
     assert "orbi/acme-app-issue-100" in gh.deleted_branches
+    assert len(successes(gh)) == 1
+    # ONE write carries the receipt and the close (Issue #2337): the receipt
+    # can never describe an Issue it did not close.
+    closes = [
+        command for command in gh.commands
+        if _starts_with(command, ["gh", "issue", "close"])
+    ]
+    assert len(closes) == 1
+    assert "orbi-answer-command comment=" in " ".join(closes[0])
+
+
+# --------------------------------------------------------------------------
+# Issue #2337: a cancel is a strict, replayable cleanup with one receipt
+# --------------------------------------------------------------------------
+
+class _PowerCut(BaseException):
+    """The process dies after the fake applied the write's effect.
+
+    A `BaseException` so no ordinary error handler (`run_step`,
+    `execute_command`) can turn it into a receipt: only the fake GitHub
+    effects of the interrupted tick survive, which is the crash window the
+    ticket describes.
+    """
+
+
+def _interrupted(gh: FakeGh, cut: str):
+    """The gh seam that dies right after the `cut` close's effect."""
+    close_command = ["gh", "pr" if cut == "pr" else "issue", "close"]
+
+    def run(command, **kwargs):
+        result = gh(command, **kwargs)
+        if _starts_with(command, close_command):
+            raise _PowerCut
+        return result
+    return run
+
+
+def _refused_branch_delete(gh: FakeGh, message: str = DELETED_REFUSED):
+    """The gh seam whose branch DELETE is refused by GitHub."""
+    def run(command, **kwargs):
+        if _starts_with(command, ["gh", "api", "-X", "DELETE"]):
+            raise subprocess.CalledProcessError(
+                1, list(command), stderr=message,
+            )
+        return gh(command, **kwargs)
+    return run
+
+
+@pytest.mark.parametrize("cut", ["pr", "issue", "none"])
+def test_a_cancel_interrupted_at_either_close_ends_with_one_receipt(
+    monkeypatch, tmp_path, cut,
+):
+    """Issue #2337: one interrupted cancel, two healthy scans, one receipt.
+
+    Cut after `gh pr close`: the next scan must finish the SAME cleanup
+    (branch deleted, Issue closed) instead of reading "no open PR" and
+    closing the Issue over a live branch. Cut after `gh issue close`: the
+    receipt and the cleanup already landed with that write, so the ticket
+    needs nothing and still carries exactly one truthful receipt.
+    """
+    gh = _gh(monkeypatch)
+    gh.add_pr(9, head="orbi/acme-app-issue-100")
+    stopped_ticket(gh, internal_choice())
+    post(gh, action="cancel", value="cancel")
+    if cut == "none":
+        tick(monkeypatch, tmp_path, gh)
+    else:
+        monkeypatch.setattr(seam, "run_command", _interrupted(gh, cut))
+        with pytest.raises(_PowerCut):
+            tick(monkeypatch, tmp_path, gh)
+        monkeypatch.setattr(seam, "run_command", gh)
+
+    for _ in range(2):
+        tick_reads.end()
+        tick(monkeypatch, tmp_path, gh)
+
+    deleted = "orbi/acme-app-issue-100" in gh.deleted_branches
+    receipts = len(successes(gh))
+    assert gh.prs[9]["state"] == "CLOSED"
+    assert gh.issues[TICKET]["state"] == "closed"
+    assert (deleted, receipts) == (True, 1), (
+        f"cut_after={cut} branch_deleted={deleted} receipts={receipts}"
+    )
+
+
+def test_a_cancel_replay_after_its_pr_closed_deletes_the_branch(
+    monkeypatch, tmp_path,
+):
+    """Issue #2337: the answer stays bound to its delivery PR once closed.
+
+    The interrupted tick already ran `gh pr close`. The replay finds the
+    PR in state `closed`, so the branch it heads is still this answer's to
+    delete, and the receipt names the PR it closed.
+    """
+    gh = _gh(monkeypatch)
+    gh.add_pr(9, head="orbi/acme-app-issue-100", state="CLOSED")
+    stopped_ticket(gh, internal_choice())
+    post(gh, action="cancel", value="cancel")
+
+    tick(monkeypatch, tmp_path, gh)
+
+    assert "orbi/acme-app-issue-100" in gh.deleted_branches
+    assert gh.issues[TICKET]["state"] == "closed"
+    assert len(successes(gh)) == 1
+    assert "https://github.com/acme/app/pull/9" in successes(gh)[0]
+
+
+def test_a_denied_branch_delete_keeps_the_issue_open(
+    monkeypatch, tmp_path,
+):
+    """Issue #2337: a known cleanup failure is never a success receipt.
+
+    `delete_merged_delivery_branch` is deliberately best-effort (its merge
+    already landed); a cancel closes the ticket on the strength of the same
+    cleanup, so the denied DELETE is the failed step's receipt and the
+    Issue keeps its scan label for the operator to repair.
+    """
+    gh = _gh(monkeypatch)
+    gh.add_pr(9, head="orbi/acme-app-issue-100")
+    stopped_ticket(gh, internal_choice())
+    post(gh, action="cancel", value="cancel")
+    monkeypatch.setattr(seam, "run_command", _refused_branch_delete(gh))
+
+    tick(monkeypatch, tmp_path, gh)
+
+    assert "orbi/acme-app-issue-100" not in gh.deleted_branches
+    assert gh.issues[TICKET]["state"] == "open"
+    assert BLOCKED_LABEL in labels(gh)
+    assert successes(gh) == []
+    failures = [
+        body for body in bodies(gh) if "orbi-answer-command-failed" in body
+    ]
+    assert len(failures) == 1
+    assert "delete the delivery branch" in failures[0]
+    assert DELETED_REFUSED in failures[0]
+
+
+def test_the_same_cleanup_finishes_once_the_operator_repairs_access(
+    monkeypatch, tmp_path,
+):
+    """Issue #2337: a denied DELETE is retried, never a new blanket grant."""
+    gh = _gh(monkeypatch)
+    gh.add_pr(9, head="orbi/acme-app-issue-100")
+    stopped_ticket(gh, internal_choice())
+    post(gh, action="cancel", value="cancel")
+    monkeypatch.setattr(seam, "run_command", _refused_branch_delete(gh))
+    tick(monkeypatch, tmp_path, gh)
+
+    monkeypatch.setattr(seam, "run_command", gh)
+    tick_reads.end()
+    tick(monkeypatch, tmp_path, gh)
+
+    assert "orbi/acme-app-issue-100" in gh.deleted_branches
+    assert gh.issues[TICKET]["state"] == "closed"
+    assert len(successes(gh)) == 1
+
+
+def test_a_cancel_receipt_whose_issue_close_is_missing_is_finished(
+    monkeypatch, tmp_path,
+):
+    """Issue #2337: the receipt rides the close, so a leftover one is repaired.
+
+    The success receipt is posted by the Issue close's own write. A ticket
+    found open while carrying that receipt is a close half that never
+    landed; it is finished here, with no second receipt and no second
+    cleanup.
+    """
+    gh = _gh(monkeypatch)
+    branch = "orbi/acme-app-issue-100"
+    gh.add_pr(9, head=branch, state="CLOSED")
+    gh.deleted_branches.add(branch)
+    stopped_ticket(gh, internal_choice())
+    post(gh, action="cancel", value="cancel")
+    gh.comment(
+        TICKET,
+        f"closed this Issue and its pull request (https://github.com/acme/app/pull/9)"
+        f"\n\n{answer_module._receipt_marker(gh.issues[TICKET]['comments'][-1])}",
+        login="orbi-bot",
+    )
+    comments = bodies(gh)
+
+    tick(monkeypatch, tmp_path, gh)
+
+    assert gh.issues[TICKET]["state"] == "closed"
+    assert bodies(gh) == comments
     assert len(successes(gh)) == 1
 
 

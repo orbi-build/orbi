@@ -174,6 +174,58 @@ def test_delete_helper_skips_an_empty_or_non_delivery_branch(monkeypatch):
     assert calls == []
 
 
+# --- The strict half: a cancel closes on a CONFIRMED delete (Issue #2337) --
+
+def _raising(error):
+    """A seam that always raises `error` (the one DELETE it receives)."""
+    def run(command, **kwargs):
+        raise error
+    return run
+
+
+@pytest.mark.parametrize("status", ["404", "422"])
+def test_strict_delete_counts_an_already_missing_ref_as_success(
+    monkeypatch, status,
+):
+    """A ref GitHub already removed is the desired end state, not a failure."""
+    monkeypatch.setattr(seam, "run_command", _raising(
+        subprocess.CalledProcessError(
+            1, ["gh", "api"],
+            stderr=f"gh: Reference does not exist (HTTP {status})",
+        ),
+    ))
+    assert branch_reclaim.require_delivery_branch_deleted(
+        "o/r", "orbi/o-r-issue-7",
+    ) is True
+
+
+def test_strict_delete_raises_on_a_denied_delete(monkeypatch):
+    """A cancel closes its ticket on this cleanup, so a refusal must raise."""
+    error = subprocess.CalledProcessError(
+        1, ["gh", "api"], stderr="HTTP 403: action refused (fixture)",
+    )
+    monkeypatch.setattr(seam, "run_command", _raising(error))
+    with pytest.raises(subprocess.CalledProcessError):
+        branch_reclaim.require_delivery_branch_deleted(
+            "o/r", "orbi/o-r-issue-7",
+        )
+
+
+def test_strict_delete_uses_the_same_ownership_check(monkeypatch):
+    """Issue #1788: the ownership check is shared, so a cancel never deletes
+    a head this repository does not own either."""
+    calls = []
+    monkeypatch.setattr(
+        seam, "run_command",
+        lambda command, **kwargs: calls.append(list(command)) or "",
+    )
+    for branch in ("", "main", "orbi/manual", "orbi/x-y-issue-3"):
+        assert branch_reclaim.require_delivery_branch_deleted(
+            "o/r", branch,
+        ) is False
+    assert calls == []
+
+
 def test_delete_helper_emits_deleted_on_success(monkeypatch):
     calls = []
     monkeypatch.setattr(

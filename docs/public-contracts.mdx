@@ -384,7 +384,13 @@ while a session runs the steering poll restarts it once with the amended
 ticket. A closing action (`cancel` included) is carried out only at
 `ai-blocked`; anywhere else the answer is not carried out. Every answer
 leaves exactly ONE receipt comment — what was carried out, or why nothing
-was. A clean-reviewed pull request whose merge waits for CI is not merged
+was. A `cancel` is a strict, replayable cleanup (Issue #2337): the delivery
+pull request is closed, the Orbi delivery branch is CONFIRMED gone — a
+refused delete is the answer's failed step and the Issue stays
+`ai-blocked` — and the success receipt is posted by the Issue close's own
+write, so an interrupted cancel is finished by the next scan with that same
+one receipt and a closed Issue never leaves its branch behind. A
+clean-reviewed pull request whose merge waits for CI is not merged
 while a trusted answer the engine has not carried out yet exists: the
 delivery goes back to `ai-fix-needed` and the next review reads the
 amended ticket.

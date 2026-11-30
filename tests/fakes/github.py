@@ -380,7 +380,7 @@ class FakeGh:
         "edit": ("--repo", "--add-label", "--remove-label", "--milestone",
                  "--add-sub-issue", "--add-blocked-by", "--body"),
         "comment": ("--repo", "--body"),
-        "close": ("--repo",),
+        "close": ("--repo", "--reason", "--comment"),
         "create": ("--repo", "--title", "--body", "--milestone", "--label",
                    "--attach"),
     }
@@ -416,8 +416,15 @@ class FakeGh:
             # (prShared.createComment); the adapter returns it so a caller
             # can link that comment (Issue #2287).
             return comment["url"]
-        # `close` — the last verb `_ISSUE_FLAGS` admits above.
+        # `close` — the last verb `_ISSUE_FLAGS` admits above. Its
+        # `--comment` posts the closing comment as the same verb's effect
+        # (the answer's receipt rides the Issue close, Issue #2337).
         issue["state"] = "closed"
+        if "--comment" in flags:
+            self._append_comment(
+                issue, flags["--comment"][0], login=self.login,
+                association="NONE",
+            )
         return ""
 
     def _issue_create(self, args: list[str]) -> str:

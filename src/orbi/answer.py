@@ -68,7 +68,7 @@ import logging
 from dataclasses import dataclass
 
 from orbi import acceptance_section, language, question
-from orbi.branch_reclaim import delete_merged_delivery_branch
+from orbi.branch_reclaim import require_delivery_branch_deleted
 from orbi.comment_trust import comment_is_trusted
 from orbi.delivery_labels import EVENT_FIX_NEEDED
 from orbi import delivery_labels
@@ -82,7 +82,7 @@ from orbi.github import (
     pr_number,
     swap_issue_labels,
 )
-from orbi.gitops import is_delivery_branch, task_branch
+from orbi.gitops import task_branch
 from orbi.journal import event, run_command
 from orbi.progress import run_marker
 from orbi.question import QuestionError
@@ -443,11 +443,6 @@ def _answer_apply(
     """Carry the answer out and post its ONE receipt (idempotent)."""
     dispatch_label = delivery_labels.queue_label(dispatch_label)
     comments = list(comments or [])
-    receipt = _receipt_marker(command_comment)
-    if runner_receipt(comments, receipt):
-        # The success receipt IS the counter: the next scan reads it and
-        # does not carry the same answer out twice.
-        return
     # `validate` accepted this very occurrence against this very context,
     # so the decision is re-derived (never re-judged against a new read):
     # the stale rule, the option and the stage all come from that context.
@@ -455,6 +450,17 @@ def _answer_apply(
         argument, stop=stop, answer_problem=answer_problem,
         stage=answer_stage, language_code=language_code,
     )
+    receipt = _receipt_marker(command_comment)
+    if runner_receipt(comments, receipt):
+        # The success receipt IS the counter: the next scan reads it and
+        # does not carry the same answer out twice. A `close_all`'s receipt
+        # rides its Issue close (Issue #2337), so an Issue still open under
+        # it is that ONE write's close half missing: finish it, with no
+        # second success receipt and no second cleanup.
+        if decision.action == question.ACTION_CLOSE_ALL:
+            run_step("close the Issue",
+                     lambda: close_issue(issue_number, repo=repo))
+        return
     issue = run_step(
         "read the ticket",
         lambda: issue_view(issue_number, ISSUE_FIELDS, repo=repo),
@@ -464,9 +470,15 @@ def _answer_apply(
         issue_number=issue_number, dispatch_label=dispatch_label,
         language_code=language_code,
     )
-    _success_receipt(
-        command_comment, issue_number=issue_number, repo=repo, effect=effect,
-    )
+    body = _receipt_body(command_comment, effect)
+    if decision.action == question.ACTION_CLOSE_ALL:
+        # ONE write posts the receipt and closes the Issue (Issue #2337):
+        # the receipt can never describe a state the ticket is not in, and
+        # no interruption can leave a closed Issue with cleanup pending.
+        run_step("close the Issue", lambda: close_issue(
+            issue_number, repo=repo, comment=body))
+        return
+    comment_issue(issue_number, repo=repo, body=body)
 
 
 def _receipt_marker(comment: dict) -> str:
@@ -475,6 +487,12 @@ def _receipt_marker(comment: dict) -> str:
         f"<!-- {command_receipt_marker(ANSWER_COMMAND)} "
         f"comment={command_comment_key(comment)} -->"
     )
+
+
+def _receipt_body(comment: dict, effect: str, run_id: str | None = None) -> str:
+    """One answer's ONE receipt: what was carried out, then its counter."""
+    marker = f"{run_marker(run_id)}\n" if run_id else ""
+    return f"{marker}{effect}\n\n{_receipt_marker(comment)}"
 
 
 def _success_receipt(
@@ -490,10 +508,8 @@ def _success_receipt(
     that runs inside a session prefixes the run marker, because engine
     output never steers the session it runs in.
     """
-    receipt = _receipt_marker(comment)
-    marker = f"{run_marker(run_id)}\n" if run_id else ""
     comment_issue(
-        issue_number, repo=repo, body=f"{marker}{effect}\n\n{receipt}",
+        issue_number, repo=repo, body=_receipt_body(comment, effect, run_id),
     )
 
 
@@ -509,14 +525,21 @@ def _carry_out(
     """
     action, text = decision.action, decision.text or ""
     if action == question.ACTION_CLOSE_ALL:
+        # Cleanup first and CONFIRMED (Issue #2337): only a same-repository
+        # PR payload binds this answer to a branch (a named external PR, and
+        # a fork, own no ref here), and a DELETE GitHub denies raises so the
+        # failed step is receipted while the Issue is still open.
         pull = _target_pr(decision.stop, repo=repo, number=issue_number)
-        if pull is not None:
+        if pull is not None and str(
+                pull.get("state") or "OPEN").upper() == "OPEN":
             _close_pr(pull, repo=repo)
-            branch = str(pull.get("headRefName") or "")
-            if branch and is_delivery_branch(repo, branch):
-                delete_merged_delivery_branch(repo, int(pull["number"]), branch)
-        run_step("close the Issue",
-                 lambda: close_issue(issue_number, repo=repo))
+        branch = str((pull or {}).get("headRefName") or "")
+        if branch:
+            run_step(
+                "delete the delivery branch",
+                lambda: require_delivery_branch_deleted(
+                    repo, branch, (pull or {}).get("number")),
+            )
         return language.text(
             language_code, "answer.effect_closed_all",
             url=str((pull or {}).get("url") or "-"),
@@ -634,9 +657,20 @@ def _target_pr(
     # module holds only the slug, so the query names the repository
     # instead of a checkout, and the step name keeps a refusal (two open
     # PRs on one branch) as the answer's failed receipt.
+    branch = task_branch(repo, number)
+    pull = run_step(
+        "find the delivery pull request",
+        lambda: open_pr_for_branch(None, branch, repo=repo),
+    )
+    if pull is not None:
+        return pull
+    # A replay after this very answer already closed the PR (Issue #2337):
+    # an open-state read alone would lose the branch the answer verified
+    # and close the Issue over a live ref. The SAME query one state older
+    # keeps the answer bound to its own delivery PR.
     return run_step(
         "find the delivery pull request",
-        lambda: open_pr_for_branch(None, task_branch(repo, number), repo=repo),
+        lambda: open_pr_for_branch(None, branch, repo=repo, state="closed"),
     )
 
 
