@@ -46,7 +46,6 @@ from orbi import (
     user_summary,
 )
 from orbi.blocked_comment import post_blocked_comment
-from orbi.checks import test_status
 from orbi.delivery_comment import opened_pr_comment_body, started_pi_comment_body
 from orbi.delivery_labels import EVENT_CLAIM, EVENT_PR_OPENED
 from orbi import delivery_labels
@@ -722,9 +721,7 @@ def _publish_pr_opened(attempt: _Attempt, pr_url: str) -> None:
                 attempt.worktree, config,
                 run_id=attempt.run_id, pr_url=pr_url,
                 repo=attempt.source_repo, issue=number,
-                test_status=test_status(
-                    pr_delivery_rollup(pr_url, attempt.source_repo)[1],
-                ),
+                rollup=pr_delivery_rollup(pr_url, attempt.source_repo)[1],
                 title=title,
             )
             if needs_person:

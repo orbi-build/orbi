@@ -26,7 +26,7 @@ the run verified, column 2 is the minimal set a person still confirms.
 """
 import json
 
-from orbi import language, user_summary
+from orbi import checks, language, user_summary
 from orbi import delivery_labels
 from orbi.progress import run_marker
 
@@ -110,18 +110,18 @@ def _is_deploy_path(path: str) -> bool:
     return name in _DEPLOY_NAMES or name.endswith(_DEPLOY_SUFFIXES)
 
 
-def build_checklist(*, test_status: str | None,
+def build_checklist(*, rollup: list | None,
                     changed_files: list[str] | None,
-                    language_code: str) -> dict:
+                    language_code: str, pr_url: str) -> dict:
     """Split the delivery's evidence into the two checklist columns.
 
-    `test_status` is the PR head's CI check status (Issue #1613:
-    `passed` / `failed: <names>` / `pending` / `-`); `changed_files` are
-    the paths the delivered commits changed against the frozen base
-    (None when the diff cannot be read). Column 1 is what the run
-    actually verified; column 2 lists the dimensions the machine
-    evidence cannot close -- empty only when the delivery really carries
-    none (the target state).
+    `rollup` is the PR head's check rollup (Issues #1613, #2339: column 1
+    reports the checks GitHub concluded -- each name and conclusion --
+    never a test layer the rollup does not establish); `changed_files`
+    are the paths the delivered commits changed against the frozen base
+    (None when the diff cannot be read), `pr_url` the PR whose per-job
+    results column 1 links to. Column 2 lists the dimensions the machine
+    evidence cannot close -- empty only when the delivery carries none.
 
     Only a passing CI result is evidence: with no PR, no checks, pending
     checks or a failed check the evidence item stays in column 2 and the
@@ -129,17 +129,16 @@ def build_checklist(*, test_status: str | None,
     """
     column1: list[str] = []
     column2: list[str] = []
-    if test_status == "passed":
+    if checks.test_status(rollup) == "passed":
+        _pending, _failed, concluded = checks.classify_checks(rollup)
         column1.append(language.text(
             language_code, "human_review.item_test_result",
-            status=test_status,
-        ))
-        # No declared test command -- the suite is the
-        # repository's own test suite (the agent infers the method).
-        column1.append(language.text(
-            language_code, "human_review.item_coverage",
-            count=len(changed_files or []),
-        ))
+            checks=", ".join(f"{c['name']}={c['conclusion'] or c['status']}"
+                             for c in concluded)))
+        if changed_files is not None:
+            column1.append(language.text(
+                language_code, "human_review.item_changed_files",
+                count=len(changed_files)))
     else:
         column2.append(language.text(language_code, _EVIDENCE_ITEM))
     if changed_files is None:
@@ -188,7 +187,8 @@ def render_checklist_comment(*, run_id: str, pr_url: str,
             language_code=language_code,
         ),
         "",
-        message("human_review.method", pr_url=pr_url),
+        message("human_review.method", pr_url=pr_url,
+                checks_url=f"{pr_url}/checks"),
         "",
         message("human_review.column1"),
     ]
