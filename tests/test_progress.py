@@ -681,8 +681,8 @@ def _without_runner_footer(body: str) -> str:
 def _shared_write(command, method: str) -> str:
     """The body of the ONE shared comment write (Issue #2407).
 
-    It is a \`gh api\` request whose \`--method\` is \`method\` and whose body
-    rides in the documented \`--field body=\` argument.
+    It is a `gh api` request whose `--method` is `method` and whose body
+    rides in the documented `--field body=` argument.
     """
     argv = " ".join(command)
     assert argv.startswith("gh api ") and f"--method {method}" in argv, argv

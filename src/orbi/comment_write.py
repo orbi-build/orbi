@@ -30,6 +30,7 @@ import json
 from collections.abc import Callable
 
 from orbi.comment_format import format_status_comment
+from orbi.comment_rest_id import rest_comment_id
 from orbi.github import issue_comments, run_gh_write_command
 
 
@@ -101,7 +102,15 @@ def post_issue_comment(number: int, *, repo: str, body: str,
 
 def _posted_record(raw: str, *, number: int, repo: str, rendered: str,
                    command_runner: Callable[..., str] | None) -> dict:
-    """The created comment's record, or the one the duplicate check settled."""
+    """The created comment's record, or the one the duplicate check settled.
+
+    The create route answers the record itself (numeric REST id); the
+    duplicate check reads `gh issue view --json comments`, whose `id` is
+    the GraphQL node id — a shape no REST route accepts — next to the
+    permalink that carries the REST id, so the listed record's id comes
+    from `orbi.comment_rest_id.rest_comment_id` (Issue #2004), never from
+    its `id` field.
+    """
     if raw.strip():
         data = json.loads(raw)
         if isinstance(data, dict) and isinstance(data.get("id"), int):
@@ -111,8 +120,14 @@ def _posted_record(raw: str, *, number: int, repo: str, rendered: str,
         )
     for comment in issue_comments(
             number, repo=repo, command_runner=command_runner):
-        if isinstance(comment, dict) and comment.get("body") == rendered:
-            return comment
+        if not isinstance(comment, dict) or comment.get("body") != rendered:
+            continue
+        comment_id = rest_comment_id(comment)
+        if comment_id is None:
+            raise ValueError(
+                "the listed comment carries no REST id to resume",
+            )
+        return {**comment, "id": comment_id}
     raise ValueError(
         "the comment post returned no record and the Issue does not list it",
     )

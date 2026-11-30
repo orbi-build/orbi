@@ -171,11 +171,21 @@ class CommentSeam:
 
     def _read(self, command):
         """The Issue's comments, in the shape the reader asked for: the
-        publisher lists them over `gh api --paginate` (one flat array) and
-        the duplicate check reads `gh issue view --json comments`."""
+        publisher lists them over `gh api --paginate` (one flat array with
+        GitHub's numeric REST id) and the duplicate check reads `gh issue
+        view --json comments`, whose `id` is the GraphQL node id and whose
+        permalink carries the REST id (`orbi.comment_rest_id`, Issue
+        #2004) — the real shapes, never one shape for both reads."""
         if _gh_api(command):
             return json.dumps(self.comments)
-        return json.dumps({"comments": self.comments})
+        return json.dumps({"comments": [
+            comment if not isinstance(comment, dict) else {
+                "id": f"IC_kwDOUC1jsc8AAAABVrm_{comment['id']}",
+                "url": comment.get("url"),
+                "body": comment.get("body"),
+            }
+            for comment in self.comments
+        ]})
 
     def _append(self, body):
         self.next_id += 1
@@ -377,6 +387,28 @@ def test_a_settled_post_whose_comment_is_not_listed_is_rejected(monkeypatch):
         comment_write.post_issue_comment(ISSUE, repo=REPO, body="x")
 
 
+def test_a_settled_post_whose_listed_comment_carries_no_rest_id_fails(
+        monkeypatch,
+):
+    """The listed record matched the body but carries neither a numeric id
+    nor a permalink: the publisher cannot resume it, so it fails fast."""
+    fake = CommentSeam(lose_response=True)
+    monkeypatch.setattr(seam, "run_command", fake)
+    monkeypatch.setattr(github.time, "sleep", lambda _delay: None)
+
+    original = fake._append
+
+    def append_without_id(body):
+        comment = original(body)
+        comment.pop("url")
+        return comment
+
+    fake._append = append_without_id
+
+    with pytest.raises(ValueError, match="no REST id"):
+        comment_write.post_issue_comment(ISSUE, repo=REPO, body="x")
+
+
 def test_an_edit_of_an_unknown_comment_id_writes_nothing_back(monkeypatch):
     """A PATCH the store does not carry is still one write: the fake answers
     it and the edit raises nothing, because the response is not read."""
@@ -387,6 +419,23 @@ def test_an_edit_of_an_unknown_comment_id_writes_nothing_back(monkeypatch):
 
     assert fake.writes("patch")
     assert [comment["body"] for comment in fake.comments] == ["old"]
+
+
+def test_a_settled_post_resolves_the_rest_id_from_the_permalink(monkeypatch):
+    """The duplicate check reads `gh issue view --json comments`, whose
+    `id` is the GraphQL node id; the record the publisher resumes must
+    carry the REST id that comment's permalink holds (Issue #2004), or the
+    publisher's `int(record["id"])` fails on the real shape."""
+    fake = CommentSeam(lose_response=True)
+    monkeypatch.setattr(seam, "run_command", fake)
+    monkeypatch.setattr(github.time, "sleep", lambda _delay: None)
+
+    record = comment_write.post_issue_comment(
+        ISSUE, repo=REPO, body="**Orbi progress**",
+    )
+
+    assert record["id"] == fake.comments[0]["id"]
+    assert isinstance(record["id"], int), record
 
 
 def test_the_progress_comment_finds_its_id_after_a_lost_response(monkeypatch):
