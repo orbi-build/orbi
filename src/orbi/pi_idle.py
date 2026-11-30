@@ -14,6 +14,7 @@ import logging
 import signal
 import time
 
+from orbi import timestamps
 from orbi.journal import event
 from orbi.pi_recovery import (
     clk_tck, find_idle_descendants, pid_alive, process_ppid, signal_pid,
@@ -273,10 +274,7 @@ class IdleRecoveryTracker:
                             run=self._run_id, issue=self._issue_ref,
                             role=self._role, pid=target["pid"],
                             cmdline=target["cmdline"] or "-",
-                            deadline=time.strftime(
-                                "%Y-%m-%dT%H:%M:%SZ",
-                                time.gmtime(deadline),
-                            ),
+                            deadline=timestamps.format_epoch(deadline),
                         )
                     self._wait_logged = True
                 self._state = "wait"

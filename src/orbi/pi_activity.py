@@ -27,10 +27,10 @@ from __future__ import annotations
 import json
 import re
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
+from orbi import timestamps
 from orbi.journal import quote_value, redact_secrets
 
 MAX_SUMMARY_LENGTH = 200
@@ -118,17 +118,6 @@ def read_new_events(path: Path, offset: int) -> tuple[list[dict], int]:
         if isinstance(record, dict):
             records.append(record)
     return records, offset + len(complete)
-
-
-def parse_iso_utc(value: str) -> float | None:
-    """Parse an ISO-8601 timestamp (UTC assumed when naive); None if bad."""
-    try:
-        parsed = datetime.fromisoformat(value)
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.timestamp()
 
 
 def sanitize(text: str) -> str:
@@ -380,7 +369,7 @@ class SessionWatcher:
         self.last_role = role
         timestamp = record.get("timestamp")
         if isinstance(timestamp, str) and timestamp:
-            epoch = parse_iso_utc(timestamp)
+            epoch = timestamps.parse_epoch(timestamp)
             if epoch is not None:
                 self.last_activity = timestamp
                 self._last_activity_epoch = epoch

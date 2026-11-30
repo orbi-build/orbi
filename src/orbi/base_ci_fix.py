@@ -22,7 +22,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 
-from orbi import blocked_scan, failure, language
+from orbi import blocked_scan, failure, language, timestamps
 from orbi.base_ci_red import (
     PASSING_CONCLUSIONS, REMINDER_AFTER_SECONDS,
     STATE_MERGED, STATE_RESUMING, BaseCIRed, FailingCheck, comment_body,
@@ -35,7 +35,6 @@ from orbi.github import (
     create_issue, issue_comments, pr_view,
 )
 from orbi.journal import LOGGER, event
-from orbi.pi_activity import parse_iso_utc
 from orbi.progress import fenced
 from orbi.ticket_command import (
     CommandSpec, TicketCommandError, command_comment_key,
@@ -243,12 +242,10 @@ def _base_is_green(repo: str, record: BaseCIRed,
 
 
 def _aged_out(comment: dict, now: datetime) -> bool:
-    created = comment.get("createdAt")
-    stamp = parse_iso_utc(created) if isinstance(created, str) else None
-    if stamp is None:
+    created = timestamps.parse(comment.get("createdAt"))
+    if created is None:
         return False
-    return (now - datetime.fromtimestamp(stamp, tz=timezone.utc)
-            ).total_seconds() >= REMINDER_AFTER_SECONDS
+    return (now - created).total_seconds() >= REMINDER_AFTER_SECONDS
 
 
 def recover(repo: str, *, language_code: str,

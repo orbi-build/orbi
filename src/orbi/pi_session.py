@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from orbi import config as config_domain
-from orbi import language, steering
+from orbi import language, steering, timestamps
 from orbi.body_steering import ignore_untrusted_body_edit, poll_body_edit
 from orbi.delivery_scene import RunContext
 from orbi.comment_trust import comment_is_trusted
@@ -656,17 +656,18 @@ def run_pi(issue: dict, ctx: RunContext, config: config_domain.RunnerConfig, *,
         fresh: list[dict] = []
         # Commit decisions only after every trust read succeeds (#1996).
         decided: set[str] = set()
-        # GitHub exposes comment timestamps only to whole seconds. Round
-        # the boundary up so a comment created in the startup second is not
-        # mistaken for a post-start correction.
-        started_at = time.strftime(
-            "%Y-%m-%dT%H:%M:%SZ", time.gmtime(math.ceil(steering_started))
-        )
+        # GitHub exposes comment timestamps only to whole seconds, so the
+        # start is compared at whole-second precision: a comment stamped in
+        # the startup second came no later than the start and is not a
+        # post-start correction. Both sides are PARSED instants (Issue
+        # #2398): `…Z` and `…+08:00` are the same moment, never two.
+        started_second = math.floor(steering_started)
         for comment in comments:
             identifier = str(comment.get("id", ""))
             if not identifier or identifier in steering_seen:
                 continue
-            if str(comment.get("createdAt") or "") < started_at:
+            created = timestamps.parse_epoch(comment.get("createdAt"))
+            if created is None or created <= started_second:
                 decided.add(identifier)
                 continue
             if carries_run_marker(comment):

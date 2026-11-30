@@ -422,6 +422,19 @@ def test_per_tick_cap_reclaims_oldest_closed_first(tmp_path, monkeypatch):
     assert removed == list(range(1, 26))
 
 
+def test_reclaims_a_closedat_written_in_another_offset(tmp_path, monkeypatch):
+    """Issue #2398: the same instant in a `+08:00` closedAt is the same
+    retention window — the offset is not read as different digits."""
+    repo = _git_repo(tmp_path / "repo")
+    worktree = _register(repo, "orbi-owner-repo-issue-21-abcd1234")
+    closed_at = (NOW - timedelta(hours=100)).astimezone(
+        timezone(timedelta(hours=8)),
+    ).strftime("%Y-%m-%dT%H:%M:%S+08:00")
+    _stub_closed(monkeypatch, {"number": 21, "closedAt": closed_at, "labels": []})
+    runner.reclaim_released_worktrees(_config(repo), now=NOW)
+    assert str(worktree) not in _registered(repo)
+
+
 @pytest.mark.parametrize(
     "closed_at",
     [None, "2026-06-01T00:00:00"],  # missing / naive (no timezone anchor)

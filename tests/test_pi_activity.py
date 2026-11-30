@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from orbi import journal, pi_activity
+from orbi import journal, pi_activity, timestamps
 
 
 @pytest.mark.parametrize(
@@ -252,24 +252,6 @@ def test_phase_for_treats_test_commands_like_any_other_shell_command():
 def test_phase_for_uses_tool_name_for_non_bash_tools():
     assert pi_activity.phase_for("read", {"path": "/a"}) == "read"
     assert pi_activity.phase_for("write", {"path": "/a"}) == "write"
-
-
-def test_parse_iso_utc_returns_epoch_for_zulu_timestamp():
-    assert pi_activity.parse_iso_utc("2026-01-01T00:00:00Z") == (
-        pi_activity.datetime(2026, 1, 1, tzinfo=pi_activity.timezone.utc)
-        .timestamp()
-    )
-
-
-def test_parse_iso_utc_assumes_utc_for_naive_timestamp():
-    assert pi_activity.parse_iso_utc("2026-01-01T00:00:00") == (
-        pi_activity.datetime(2026, 1, 1, tzinfo=pi_activity.timezone.utc)
-        .timestamp()
-    )
-
-
-def test_parse_iso_utc_returns_none_for_invalid_timestamp():
-    assert pi_activity.parse_iso_utc("not a timestamp") is None
 
 
 def test_watcher_tracks_session_activity_and_phase(tmp_path):
@@ -595,7 +577,7 @@ def test_watcher_known_files_ignores_newer_known_file(tmp_path):
 def test_watcher_stale_seconds_from_last_activity(tmp_path):
     session = tmp_path / "s.jsonl"
     write_records(session, [SESSION_RECORD, ASSISTANT_TOOL_CALL])
-    last_epoch = pi_activity.parse_iso_utc("2026-01-01T00:00:02Z")
+    last_epoch = timestamps.parse_epoch("2026-01-01T00:00:02Z")
     watcher = pi_activity.SessionWatcher(
         tmp_path, now=lambda: last_epoch + 42.0,
     )
@@ -619,7 +601,7 @@ def test_watcher_stale_seconds_from_start_without_activity(tmp_path):
 def test_watcher_clamps_negative_stale_to_zero(tmp_path):
     session = tmp_path / "s.jsonl"
     write_records(session, [SESSION_RECORD, ASSISTANT_TOOL_CALL])
-    last_epoch = pi_activity.parse_iso_utc("2026-01-01T00:00:02Z")
+    last_epoch = timestamps.parse_epoch("2026-01-01T00:00:02Z")
     watcher = pi_activity.SessionWatcher(
         tmp_path, now=lambda: last_epoch - 10.0,
     )
