@@ -1,16 +1,23 @@
 """One resolver for a repository's effective dispatch label and Milestone.
 
 Issue #2396: a source repository's effective `dispatch_label` and
-`active_milestone` are the repository policy's values when its
-`.github/orbi.toml` declares them, the host configuration's values otherwise
-— resolved by ONE function (`orbi.effective_config.resolve_repo_context`)
-that every reader calls.
+`active_milestone` are resolved by ONE function
+(`orbi.effective_config.resolve_repo_context`) that every reader calls:
 
-The confirmed defect this pins: with a host configuration carrying
-`dispatch_label = "bot-ready"` and NO repository policy file, the claim
-scanned `ai-ready` (the label helper's default) while runner health checked
-`bot-ready` — so `bot-ready` tickets were never claimed and health reported a
-stale pickup.
+- `active_milestone`: the repository's `.github/orbi.toml` value when it
+  declares one, the host `orbi.toml` value otherwise;
+- `dispatch_label`: repository-only (`docs/configuration.mdx:67`) — the
+  repository's value, else the `queue` role in `labels.toml`.
+
+The defect this pins: each reader derived the pair itself, so the claim
+scan, the idle diagnostics, runner health, `orbi draft`, `orbi suggest` and
+the terminal ticket command could disagree about the label and the
+Milestone they act on.
+
+Every case below drives a REAL `orbi.toml` through `load_config`: the host
+config carries `active_milestone` (a host key) and never `dispatch_label`
+(a repository-only key), so no test can depend on a value the loader does
+not read.
 """
 from __future__ import annotations
 
@@ -27,6 +34,7 @@ import orbi.runner as runner
 import orbi.runner_health as runner_health
 import orbi.suggest as suggest
 from orbi import config as config_domain
+from orbi import delivery_labels
 from conftest import git
 from tests.fakes import suggest as suggest_fakes
 from tests.fakes.github import FakeGh, command_is, install_run_command
@@ -35,7 +43,9 @@ from tests.test_cli_ticket_commands import (
 )
 
 
-HOST_LABEL = "bot-ready"
+# The `queue` role in the shipped `labels.toml`: the label a repository with
+# NO policy file is claimed on.
+QUEUE_LABEL = delivery_labels.queue_label()
 HOST_MILESTONE = "v1.0.0"
 REPO_LABEL = "repo-ready"
 REPO_MILESTONE = "v2.0.0"
@@ -46,26 +56,39 @@ REPO_POLICY = (
 )
 
 # Every reader is asked the same two questions: which repository policy file
-# answers it (none = the host values), and which (label, Milestone) it must
-# act on.
+# answers it (none = the host Milestone and the queue role), and which
+# (label, Milestone) it must act on.
 CASES = [
-    pytest.param(None, HOST_LABEL, HOST_MILESTONE, id="no-repository-policy"),
+    pytest.param(None, QUEUE_LABEL, HOST_MILESTONE,
+                 id="no-repository-policy"),
     pytest.param(REPO_POLICY, REPO_LABEL, REPO_MILESTONE,
                  id="repository-policy"),
 ]
 
 
 def _host_config(
-    tmp_path, *, repo_dir=None, repo: str = REPO,
+    tmp_path, *, repo: str = REPO, repo_dir=None, extra: str = "",
 ) -> config_domain.RunnerConfig:
-    """The host config: a custom dispatch label and an active Milestone."""
-    return config_domain.RunnerConfig(
-        source_repos=(repo,),
-        repo_dir=repo_dir if repo_dir is not None else tmp_path,
-        deploy_home=tmp_path / "deploy",
-        dispatch_label=HOST_LABEL,
-        active_milestone=HOST_MILESTONE,
+    """The host configuration, built by the ONE real constructor.
+
+    The file carries the host key of the pair (`active_milestone`) and never
+    `dispatch_label`, which is repository-only (`docs/configuration.mdx:67`);
+    a hand-built `RunnerConfig(dispatch_label=...)` could always hold a value
+    no `orbi.toml` produces, and that shape hides exactly the derivation this
+    Issue removes.
+    """
+    deploy_home = tmp_path / "deploy"
+    target = repo_dir if repo_dir is not None else tmp_path / "target"
+    path = tmp_path / "orbi.toml"
+    path.write_text(
+        f'source_repos = ["{repo}"]\n'
+        f'repo_dir = "{target}"\n'
+        f'deploy_home = "{deploy_home}"\n'
+        f'active_milestone = "{HOST_MILESTONE}"\n'
+        + extra,
+        encoding="utf-8",
     )
+    return config_domain.load_config(path)
 
 
 def _suggest_answer(command, **kwargs):
@@ -73,9 +96,9 @@ def _suggest_answer(command, **kwargs):
     return '{"suggestions": []}'
 
 
-def _policy_world(monkeypatch, tmp_path, policy_text):
+def _policy_world(monkeypatch, tmp_path, policy_text, *, repo: str = REPO):
     """One repository (its policy file, or none) behind the one gh seam."""
-    fake = FakeGh(REPO)
+    fake = FakeGh(repo)
     if policy_text is not None:
         fake.set_repo_config(policy_text)
     # Both Milestones are open, so a reader that resolves the WRONG title
@@ -83,7 +106,7 @@ def _policy_world(monkeypatch, tmp_path, policy_text):
     fake.add_milestone(1, title=HOST_MILESTONE)
     fake.add_milestone(2, title=REPO_MILESTONE)
     install_run_command(monkeypatch, fake)
-    return fake, _host_config(tmp_path)
+    return fake, _host_config(tmp_path, repo=repo)
 
 
 # --- the one resolver -------------------------------------------------------
@@ -101,15 +124,35 @@ def test_the_one_resolver_fuses_the_repository_policy_over_the_host(
     assert (policy is not None) == (policy_text is not None)
 
 
-def test_the_one_resolver_falls_back_to_the_host_label_without_a_policy(
+def test_the_host_orbi_toml_does_not_read_dispatch_label(
     monkeypatch, tmp_path,
 ):
-    """The defect itself: no repository file must not drop the host label."""
-    _fake, config = _policy_world(monkeypatch, tmp_path, None)
+    """`dispatch_label` is repository-only (docs/configuration.mdx:67).
+
+    A host file that still carries the key — the shape the shipped example
+    used to invite — resolves the queue role, so no reader can be driven by
+    a host value the loader never reads.
+    """
+    fake = FakeGh(REPO)
+    install_run_command(monkeypatch, fake)
+    config = _host_config(tmp_path, extra='dispatch_label = "bot-ready"\n')
+    assert config.dispatch_label is None
     _milestone, label, _policy = effective_config.resolve_repo_context(
         config, REPO, config.active_milestone,
     )
-    assert label == HOST_LABEL
+    assert label == QUEUE_LABEL
+
+
+def test_the_one_resolver_falls_back_to_the_queue_role_without_a_policy(
+    monkeypatch, tmp_path,
+):
+    """No repository file must resolve the `queue` role from `labels.toml`
+    (and the host Milestone), never a label derived somewhere else."""
+    _fake, config = _policy_world(monkeypatch, tmp_path, None)
+    milestone, label, policy = effective_config.resolve_repo_context(
+        config, REPO, config.active_milestone,
+    )
+    assert (label, milestone, policy) == (QUEUE_LABEL, HOST_MILESTONE, None)
 
 
 def test_the_one_resolver_fails_open_on_a_rejected_policy(
@@ -124,7 +167,7 @@ def test_the_one_resolver_fails_open_on_a_rejected_policy(
         resolved = effective_config.resolve_repo_context(
             config, REPO, config.active_milestone,
         )
-    assert resolved == (HOST_MILESTONE, HOST_LABEL, None)
+    assert resolved == (HOST_MILESTONE, QUEUE_LABEL, None)
     assert "repo_config_invalid" in caplog.text
 
 
@@ -178,7 +221,7 @@ def test_the_idle_diagnostics_use_the_effective_label_and_milestone(
 def test_runner_health_uses_the_effective_label(
     policy_text, label, milestone, monkeypatch, tmp_path,
 ):
-    """The other half of the defect: health must not disagree with the claim."""
+    """Health must not disagree with the claim about the queue label."""
     _fake, config = _policy_world(monkeypatch, tmp_path, policy_text)
     assert runner_health.queue_label(config, REPO) == label
 

@@ -11,8 +11,11 @@ Issue #2396: `dispatch_label` and `active_milestone` have a second reader
 family — the claim scans, the idle diagnostics, runner health, `orbi draft`,
 `orbi suggest` and the terminal ticket command. :func:`resolve_repo_context`
 is their ONE resolution: it reads the repository policy once (fail-open) and
-applies the SAME per-key merge, so a host `dispatch_label` is honoured with
-or without a repository policy file.
+applies the SAME per-key merge, so the two keys cannot be derived twice.
+`dispatch_label` is repository-only (`docs/configuration.mdx`): the
+repository's value, else the `queue` role in `labels.toml`; the host
+`orbi.toml` does not read it. `active_milestone` keeps the host value as its
+fallback.
 
 Issue #2522 gave it a second consumer outside the dispatch: the human
 acceptance gate is asked by BOTH the opened-PR scan and the review round,
@@ -85,9 +88,12 @@ def resolve_repo_context(
     """One source repo's effective `active_milestone` and `dispatch_label`.
 
     `active_milestone` is the host fallback of that key (every caller passes
-    `config.active_milestone`). The repository policy wins per key when its
-    file declares it, and `repo_config.resolve_policy` owns that precedence —
-    never a second copy of it here.
+    `config.active_milestone`). `dispatch_label` is repository-only
+    (`docs/configuration.mdx`): the repository's resolved value, else the
+    `queue` role in `labels.toml` — the host `orbi.toml` never reads it.
+    The repository policy wins per key when its file declares it, and
+    `repo_config.resolve_policy` owns that precedence — never a second copy
+    of it here.
 
     The read is fail-open and a malformed repository file is journalled and
     ignored (the host keys keep the scan alive): the claim then blocks the

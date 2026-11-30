@@ -8,8 +8,8 @@ written down. These tests pin the contract:
 - table-driven over EVERY role: rename the role's label in a test
   `labels.toml`, install the table, and the engine paths that read or
   write that role use the new name and never the old one;
-- the queue precedence: repository `.github/orbi.toml` >
-  host `orbi.toml` > `labels.toml`;
+- the queue precedence: the repository's `.github/orbi.toml` >
+  `labels.toml` (the host `orbi.toml` does not read `dispatch_label`);
 - no file under `src/` (outside `labels.toml`) carries a platform label
   name as a string literal.
 """
