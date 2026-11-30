@@ -984,6 +984,28 @@ def test_open_pr_for_branch_returns_the_sole_open_pr(monkeypatch):
 
 
 
+def test_open_pr_for_branch_reads_a_closed_state_without_ambiguity(
+    monkeypatch,
+):
+    """A caller binding to the PR it already closed (Issue #2337) reads the
+    SAME query one state older. Two historical PRs on one stable branch
+    name are a reopened Issue's history, not an ambiguity — the newest
+    wins — so only the opening state raises."""
+    commands = []
+
+    def run(command, **kwargs):
+        commands.append(list(command))
+        return json.dumps([
+            {"number": 6, "state": "CLOSED"},
+            {"number": 5, "state": "CLOSED"},
+        ])
+
+    monkeypatch.setattr(seam, "run_command", run)
+    pr = github.open_pr_for_branch("/repo", "orbi/o-r-issue-4", state="closed")
+    assert pr == {"number": 6, "state": "CLOSED"}
+    assert commands[0][commands[0].index("--state") + 1] == "closed"
+
+
 def test_open_pr_for_branch_ignores_cross_repository_prs(monkeypatch, caplog):
     github._FOREIGN_PRS_JOURNALED.clear()
     foreign = {"number": 6, "url": "https://example.test/foreign/6",

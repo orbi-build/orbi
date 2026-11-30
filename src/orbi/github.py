@@ -946,13 +946,13 @@ def filter_same_repository_prs(prs: list, branch: str | None = None) -> list:
     return [pr for pr in prs if pr not in foreign]
 
 
-def open_pr_for_branch(repo_dir: Path | None, branch: str, *, repo: str | None = None) -> dict | None:
-    """The ONE open PR of one delivery branch, or None (Issue #2394)."""
+def open_pr_for_branch(repo_dir: Path | None, branch: str, *, repo: str | None = None, state: str = "open") -> dict | None:
+    """The ONE same-repository PR of one delivery branch in `state` (#2394)."""
     prs = filter_same_repository_prs(list_pull_requests(
-        repo, state="open", head=branch, limit=20, cwd=repo_dir,
-        json_fields="number,url,baseRefName,headRefName,headRefOid,isCrossRepository",
+        repo, state=state, head=branch, limit=20, cwd=repo_dir,
+        json_fields="number,url,state,baseRefName,headRefName,headRefOid,isCrossRepository",
     ), branch)
-    if len(prs) > 1:
+    if len(prs) > 1 and state == "open":
         raise RuntimeError(f"multiple open PRs for stable delivery branch {branch}")
     return prs[0] if prs else None
 

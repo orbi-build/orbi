@@ -90,39 +90,39 @@ def _reference_missing(exc: subprocess.CalledProcessError) -> bool:
                          text, re.IGNORECASE) is not None)
 
 
-def delete_merged_delivery_branch(
-    source_repo: str, pr_number: int, branch: str,
-) -> None:
-    """Delete a MERGED delivery PR's remote head branch (Issue #1478).
+def require_delivery_branch_deleted(source_repo: str, branch: str, pr_number: int | None = None) -> bool:
+    """Delete this repo's OWN delivery branch and CONFIRM it is gone (#2337).
 
-    Called right after `gh pr merge` lands. Only this source repo's own
-    delivery branch (`gitops.is_delivery_branch`, the one ownership
-    check, Issue #1788) is deleted; a head a user named
-    (`orbi/manual`), another repository's delivery name or an external
-    takeover PR's head is left to its owner. A 404/422 (the reference is
-    already gone) counts as success. Any other failure emits a warning
-    event and returns — the merge has already landed, so this cleanup
-    never fails the delivery.
+    The strict half of the delete contract: the ownership check
+    (`gitops.is_delivery_branch`, Issue #1788) and the 404/422 "already
+    gone" answer are shared with the merge cleanup, but every other failure
+    RAISES, because a caller closes its ticket on this cleanup. False when
+    the branch is not this repository's delivery branch.
     """
     if not gitops.is_delivery_branch(source_repo, branch):
-        return
+        return False
     try:
         delete_remote_branch(source_repo, branch)
     except subprocess.CalledProcessError as exc:
         if not _reference_missing(exc):
-            event(
-                "delivery_branch_delete_failed", level=logging.WARNING,
-                pr=pr_number, branch=branch,
-                error=str(exc.stderr or exc.stdout or exc).strip(),
-            )
-            return
+            raise
+    event("delivery_branch_deleted", pr=pr_number or "-", branch=branch)
+    return True
+
+
+def delete_merged_delivery_branch(source_repo: str, pr_number: int, branch: str) -> None:
+    """Delete a MERGED delivery PR's remote head branch (Issue #1478).
+
+    Right after `gh pr merge`: the ownership and 404/422 rules are the
+    strict helper's; any failure warns and returns, because the merge
+    already landed (#2337).
+    """
+    try:
+        require_delivery_branch_deleted(source_repo, branch, pr_number)
     except Exception as exc:
-        event(
-            "delivery_branch_delete_failed", level=logging.WARNING,
-            pr=pr_number, branch=branch, error=str(exc).strip(),
-        )
-        return
-    event("delivery_branch_deleted", pr=pr_number, branch=branch)
+        detail = getattr(exc, "stderr", None) or getattr(exc, "stdout", None) or exc
+        event("delivery_branch_delete_failed", level=logging.WARNING,
+              pr=pr_number, branch=branch, error=str(detail).strip())
 
 
 def _parse_remote_heads(raw: str) -> dict[str, str]:
