@@ -36,7 +36,8 @@ class FakeMilestoneGh:
                  template: str | None = None,
                  current: str = "v0.5.40",
                  fail_policy_put: bool = False,
-                 tree: tuple[str, ...] = ("pyproject.toml",)):
+                 tree: tuple[str, ...] = ("pyproject.toml",),
+                 fail_tree: bool = False):
         self.milestones = [{"title": current, "state": "closed"}]
         self.release_issues: list[dict] = []
         # Decision notices (`orbi-milestone-advance` fingerprints, Issue
@@ -54,6 +55,7 @@ class FakeMilestoneGh:
         # observable "the advance landed where the engine reads it back".
         self.policy_puts: list[str] = []
         self.fail_policy_put = fail_policy_put
+        self.fail_tree = fail_tree
 
     def run(self, command: list[str], **kwargs) -> str:
         self.commands.append(command)
@@ -124,6 +126,8 @@ class FakeMilestoneGh:
             })
             return "{}"
         if command[:2] == ["gh", "api"] and "/git/trees/" in command[2]:
+            if self.fail_tree:
+                raise RuntimeError("gh: HTTP 503: server error")
             return json.dumps({
                 "tree": [{"path": path} for path in self.tree],
             })

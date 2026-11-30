@@ -1076,7 +1076,9 @@ Issue #856：active Milestone 已无 open Issue，却没人开它的 release 票
   一致。
 - `/orbi milestone` 的 release-ticket 步骤无法解析 `version_file` 时，通知会
   收到 `version_file_unresolved` 回执并给出修复方式；设置 `version_file`
-  （或 `"none"`）后重新回复即可。
+  （或 `"none"`）后重新回复即可。读取 base 分支 tree 的 GitHub 调用失败
+  （超时、权限）会得到单独的 `version_file_read_failed` 回执——重新执行命令
+  即可；它绝不会被报告为缺少版本文件。
 
 ## 公开表面
 

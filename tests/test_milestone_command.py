@@ -19,6 +19,7 @@ import json
 import logging
 import re
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -27,6 +28,7 @@ import orbi.repo_config as repo_config
 from orbi import config as config_domain
 from orbi import milestone
 from orbi import milestone_command
+from orbi import release
 from orbi import ticket_command
 from orbi.delivery_labels import READY_LABEL, RELEASE_LABEL
 from orbi.release_declaration import parse_release_declaration
@@ -515,14 +517,70 @@ def test_detect_version_file_picks_the_first_known_root_file(monkeypatch):
 @pytest.mark.parametrize("payload", [
     "not json",
     json.dumps({"tree": "nope"}),
-    json.dumps({"tree": ["not-a-dict", {"path": 3}]}),
-    json.dumps({"tree": [{"path": "README.md"}]}),
 ])
-def test_detect_version_file_fails_soft(monkeypatch, payload):
+def test_detect_version_file_reports_a_failed_read(monkeypatch, payload):
+    """Issue #2402: an unreadable response is a read failure, not "no file"."""
     monkeypatch.setattr(
         seam, "run_gh_read_command", lambda command, **kwargs: payload,
     )
+    with pytest.raises(RuntimeError) as raised:
+        milestone_command._detect_version_file("owner/repo", "main")
+    assert str(raised.value).startswith("version_file_read_failed")
+    assert "version_file_unresolved" not in str(raised.value)
+
+
+def test_detect_version_file_reports_a_failed_command(monkeypatch):
+    def fail(command, **kwargs):
+        raise RuntimeError("HTTP 503: server error")
+
+    monkeypatch.setattr(seam, "run_gh_read_command", fail)
+    with pytest.raises(RuntimeError) as raised:
+        milestone_command._detect_version_file("owner/repo", "main")
+    assert str(raised.value).startswith("version_file_read_failed")
+    assert "HTTP 503" in str(raised.value)
+
+
+@pytest.mark.parametrize("tree", [
+    [{"path": "README.md"}],
+    ["not-a-dict", {"path": 3}],
+])
+def test_detect_version_file_returns_none_for_a_tree_without_a_known_file(
+    monkeypatch, tree,
+):
+    monkeypatch.setattr(
+        seam, "run_gh_read_command",
+        lambda command, **kwargs: json.dumps({"tree": tree}),
+    )
     assert milestone_command._detect_version_file("owner/repo", "main") is None
+
+
+@pytest.mark.parametrize("tree", [
+    ("pyproject.toml", "package.json"),
+    ("README.md", "package.json"),
+    ("README.md", "Cargo.toml"),
+])
+def test_release_path_and_milestone_detect_the_same_version_file(
+    monkeypatch, tree,
+):
+    """Issue #2402 acceptance 1: one rule, whichever way the tree is read."""
+    monkeypatch.setattr(
+        seam, "run_gh_read_command",
+        lambda command, **kwargs: json.dumps({
+            "tree": [{"path": path} for path in tree],
+        }),
+    )
+    monkeypatch.setattr(
+        seam, "run_command",
+        lambda command, **kwargs: "".join(f"{path}\n" for path in tree),
+    )
+    config = Mock(base_branch="main", repositories=[])
+    declaration = release.resolve_release_declaration(
+        {"milestone": {"title": "v0.5.8"}}, {}, config, "owner/repo",
+        Path("/repo"), "abc123",
+    )
+    assert milestone_command._detect_version_file(
+        "owner/repo", "main",
+    ) == declaration["version_file"]
 
 
 # --- the three steps ------------------------------------------------------
@@ -1088,6 +1146,26 @@ def test_process_posts_the_version_file_fix_and_creates_no_ticket(
     assert '"none"' in body
     assert "- failed step: `release ticket`" in body
     assert 'step="release ticket"' in caplog.text
+
+
+def test_apply_milestone_command_reports_a_tree_read_failure(monkeypatch):
+    """Issue #2402 acceptance 2: transient API failure != missing file."""
+    fake = FakeMilestoneGh(fail_tree=True)
+    monkeypatch.setattr(seam, "run_command", fake.run)
+    monkeypatch.setattr(seam, "run_gh_read_command", fake.run)
+    with pytest.raises(ticket_command.TicketCommandError) as raised:
+        milestone_command.apply_milestone_command(
+            "owner/repo", "v0.5.41", config_path=Path("/nope"),
+            policy=None, policy_path=".github/orbi.toml", base_branch="main",
+            dispatch_label=READY_LABEL, version_file=None,
+        )
+    assert raised.value.step == "release ticket"
+    assert raised.value.reason.startswith("version_file_read_failed")
+    assert "version_file_unresolved" not in raised.value.reason
+    assert [
+        command for command in fake.commands
+        if "issue" in command and "create" in command
+    ] == []
 
 
 @pytest.mark.parametrize(
