@@ -1,0 +1,56 @@
+---
+title: "v0.7.76 release (latest)"
+description: "Orbi v0.7.76 release notes: One path for absorbing the base branch and pushing the delivery branch and 10 more changes."
+---
+
+`v0.7.76` was published 2026-11-30T04:48:51Z as the GitHub Release [v0.7.76](https://github.com/orbi-build/orbi/releases/tag/v0.7.76) (release task: Issue #2490).
+
+## Tag state (verified against origin)
+
+| Ref | Object | Points at |
+|---|---|---|
+| `v0.7.76` | annotated tag `03ff156bd69e55cab9da685c942e1a61480235fa` | commit `8368786461779f000d3977934314d55d4a618f82` |
+
+## Release notes
+
+## Changelog
+
+### Features
+
+- One path for absorbing the base branch and pushing the delivery branch ([Issue #2401](https://github.com/orbi-build/orbi/issues/2401); [PR #2528](https://github.com/orbi-build/orbi/pull/2528))
+
+### Deployment and operations
+
+- When first-run setup fails on a missing prompt, report the starter config it created ([Issue #2286](https://github.com/orbi-build/orbi/issues/2286); [PR #2518](https://github.com/orbi-build/orbi/pull/2518))
+
+### Observability
+
+- Release progress shows the delivery wait in English in a Chinese repository ([Issue #2270](https://github.com/orbi-build/orbi/issues/2270); [PR #2517](https://github.com/orbi-build/orbi/pull/2517))
+
+### Bug fixes
+
+- A successful `gh release create` is reported as failed when the subsequent URL read fails ([Issue #2254](https://github.com/orbi-build/orbi/issues/2254); [PR #2513](https://github.com/orbi-build/orbi/pull/2513))
+- New Runner health alerts have Chinese titles and remediation in the English issue ledger ([Issue #2267](https://github.com/orbi-build/orbi/issues/2267); [PR #2514](https://github.com/orbi-build/orbi/pull/2514))
+- Merge-conflict instructions stay English in Chinese Issue and PR comments ([Issue #2268](https://github.com/orbi-build/orbi/issues/2268); [PR #2515](https://github.com/orbi-build/orbi/pull/2515))
+- A lost release-create acknowledgement marks an already published release as a failed publish ([Issue #2334](https://github.com/orbi-build/orbi/issues/2334); [PR #2519](https://github.com/orbi-build/orbi/pull/2519))
+- An unconfirmed human-review wait repeatedly takes the only tick ahead of independent work ([Issue #2335](https://github.com/orbi-build/orbi/issues/2335); [PR #2520](https://github.com/orbi-build/orbi/pull/2520))
+- A failed checklist post leaves human acceptance waiting without the checklist ([Issue #2336](https://github.com/orbi-build/orbi/issues/2336); [PR #2521](https://github.com/orbi-build/orbi/pull/2521))
+- A cancel can acknowledge completion with its delivery branch still present, or close without a receipt ([Issue #2337](https://github.com/orbi-build/orbi/issues/2337); [PR #2523](https://github.com/orbi-build/orbi/pull/2523))
+- Human acceptance checklist reports interface-test coverage for a formatter-only check ([Issue #2339](https://github.com/orbi-build/orbi/issues/2339); [PR #2527](https://github.com/orbi-build/orbi/pull/2527))
+
+## Contributors
+
+<a href="https://github.com/orbi-build"><img src="https://avatars.githubusercontent.com/in/4897724?v=4&s=48" width="32" height="32" alt="orbi-build" /></a>
+
+- tag: `v0.7.76`
+- release commit: `8368786461779f000d3977934314d55d4a618f82`
+- release task: Issue #2490
+
+## Tests
+
+- release tests gated by GitHub Actions CI on the release commit 8368786461779f000d3977934314d55d4a618f82 (the #268 CI-wait gate; no local test execution)
+
+
+Released by [Orbi](https://orbi.build/?ref=prfoot-orbi-build)
+
+[![Download Orbi](https://a.fsdn.com/con/app/sf-download-button)](https://sourceforge.net/projects/orbi/files/v0.7.76/v0.7.76%20source%20code.zip/download)
