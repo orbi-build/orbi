@@ -17,8 +17,7 @@ from __future__ import annotations
 import re
 
 from orbi import comment_trust, github, journal, language, user_summary
-from orbi.delivery_labels import EVENT_AWAITING_MERGE
-from orbi import delivery_labels
+from orbi import comment_write, delivery_labels
 
 
 class MergeHandoffRequired(RuntimeError):
@@ -173,10 +172,10 @@ def handle_merge_handoff(
         )
         return False
     github.apply_label_patch(
-        number, repo=repo, event=EVENT_AWAITING_MERGE,
+        number, repo=repo, event=delivery_labels.EVENT_AWAITING_MERGE,
         ready_label=ready_label,
     )
-    github.comment_issue(
+    comment_write.comment_issue(
         number, repo=repo,
         body=handoff_body(
             marker, pr_number=pr_number, head=head, preflight=preflight,

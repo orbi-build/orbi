@@ -1491,7 +1491,7 @@ def test_process_issue_pr_opened_scene_has_no_duplicate_milestone(
             command[:2] == ["gh", "api"]
             and "--method" in command
             and "POST" in command
-            and "Orbi: PR opened" in command[-1]
+            and "Orbi: PR opened" in " ".join(command)
         ),
     )
     patch_process_deps(monkeypatch, tmp_path)
@@ -1659,7 +1659,7 @@ def test_process_issue_started_scene_has_no_duplicate_milestone(
             command[:2] == ["gh", "api"]
             and "--method" in command
             and "POST" in command
-            and "Orbi: started" in command[-1]
+            and "Orbi: started" in " ".join(command)
         ),
     )
     patch_process_deps(monkeypatch, tmp_path)
@@ -1695,7 +1695,7 @@ def test_process_issue_plan_milestone_failure_does_not_fail_delivery(
             command[:2] == ["gh", "api"]
             and "--method" in command
             and "POST" in command
-            and "Orbi: plan ready" in command[-1]
+            and "Orbi: plan ready" in " ".join(command)
         ),
     )
     patch_process_deps(monkeypatch, tmp_path)
@@ -1748,7 +1748,7 @@ def test_process_issue_failure_path_progress_failure_keeps_blocked_transition(
             and (
                 # The blocked milestone POST...
                 ("POST" in command
-                 and is_blocked_scene(command[-1]))
+                 and is_blocked_scene(" ".join(command)))
                 # ...and the blocked-scene finish PATCH.
                 or "PATCH" in command
             )
@@ -2056,7 +2056,7 @@ def test_review_and_merge_ensure_failure_does_not_block_issue(
         if command[:2] == ["gh", "api"]
         and "--method" in command
         and "POST" in command
-        and "Orbi: review findings" in command[-1]
+        and "Orbi: review findings" in " ".join(command)
     ]
     assert attempted_milestones, "the findings milestone was not attempted"
     # ...and the findings finish was attempted too (it raises
@@ -2120,7 +2120,7 @@ def test_review_and_merge_findings_publish_failure_does_not_block_issue(
             and "--method" in command
             and (
                 ("POST" in command
-                 and "Orbi: review findings" in command[-1])
+                 and "Orbi: review findings" in " ".join(command))
                 or "PATCH" in command
             )
         ),
@@ -2471,7 +2471,7 @@ def _blocked_progress_failures(command) -> bool:
         and "--method" in command
         and (
             ("POST" in command
-             and is_blocked_scene(command[-1]))
+             and is_blocked_scene(" ".join(command)))
             or "PATCH" in command
         )
     )
@@ -2540,7 +2540,7 @@ def test_delivery_step_closed_unmerged_progress_failure_still_releases(
         if command[:2] == ["gh", "api"]
         and "--method" in command
         and "POST" in command
-        and is_blocked_scene(command[-1])
+        and is_blocked_scene(" ".join(command))
     ]
     assert attempted_milestones, "the blocked milestone was not attempted"
     # ...and the blocked-scene finish was still attempted (independent

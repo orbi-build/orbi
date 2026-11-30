@@ -41,11 +41,11 @@ from orbi import delivery_labels
 from orbi.delivery_scene import RunContext
 from orbi.failure import failure_detail
 from orbi.failure_report import UnrecoverableDeliveryError
+from orbi.comment_write import comment_issue
 from orbi.github import (
     pr_number,
     apply_label_patch,
     close_issue,
-    comment_issue,
     run_gh_read_command,
 )
 from orbi.gitops import (

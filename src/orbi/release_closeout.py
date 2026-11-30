@@ -30,11 +30,11 @@ from orbi.epic_reconciliation import (
     epic_audit, epic_audit_posted, epic_close_reason,
     epic_closed_evidence, verify_epic_complete,
 )
+from orbi.comment_write import comment_issue
 from orbi.github import (
     apply_label_patch,
     close_issue,
     close_milestone,
-    comment_issue,
     issue_comments,
     list_milestones,
     milestone_open_issues,

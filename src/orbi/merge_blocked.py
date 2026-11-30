@@ -20,7 +20,7 @@ import logging
 
 from orbi import language
 from orbi import delivery_labels
-from orbi.github import comment_issue
+from orbi.comment_write import comment_issue
 from orbi.journal import LOGGER, event
 from orbi.progress import run_marker
 

@@ -64,6 +64,7 @@ from datetime import datetime, timezone
 from typing import TypeVar
 
 from orbi import language, timestamps
+from orbi.comment_format import format_status_comment
 from orbi.progress import RUN_MARKER_PATTERN
 # The `/orbi` line grammar lives in its own module (Issue #2221) and is
 # re-exported here: every caller and the tests keep reading it from the
@@ -71,6 +72,7 @@ from orbi.progress import RUN_MARKER_PATTERN
 from orbi.command_line import carries_command_receipt, parse_commands
 from orbi.command_line import strip_fenced_code_blocks  # noqa: F401
 from orbi.comment_trust import comment_is_trusted
+from orbi.comment_write import comment_issue
 from orbi.github import (
     WRITE_PERMISSIONS,
     authenticated_github_login,
@@ -79,7 +81,7 @@ from orbi.github import (
     repository_permission,
     strip_bot_suffix,
 )
-from orbi.journal import JOURNAL_EVENTS, event, run_command
+from orbi.journal import JOURNAL_EVENTS, event
 
 
 # Every Runner-authored comment carries one of these hidden markers: the run
@@ -638,11 +640,14 @@ def _post_command_receipt(
         and hidden in existing["body"]
         for existing in existing_comments
     ):
-        run_command([
-            "gh", "issue", "comment", str(issue_number), "--repo", repo,
-            "--body", body,
-        ], timeout=30)
-    return body
+        # The ONE comment post (Issue #2407): the receipt renders through
+        # the shared formatting (redaction and the runner fingerprint) and
+        # gets the bounded write retry and the duplicate check. The marker
+        # above stays the receipt's ONE-per-occurrence record.
+        comment_issue(issue_number, repo=repo, body=body, timeout=30)
+    # The caller that SHOWS the receipt prints the body the ticket carries,
+    # footer included (Issue #2407).
+    return format_status_comment(body)
 
 
 @dataclass(frozen=True)

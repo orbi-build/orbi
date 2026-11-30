@@ -29,9 +29,9 @@ from orbi.comment_trust import trusted_comments
 from orbi.delivery_labels import EVENT_CLAIM, EVENT_RELEASE_WAITING
 from orbi import delivery_labels
 from orbi.delivery_scene import RunContext
+from orbi.comment_write import comment_issue
 from orbi.github import (
     apply_label_patch,
-    comment_issue,
     has_in_progress_label,
     issue_comments,
     issue_priority,

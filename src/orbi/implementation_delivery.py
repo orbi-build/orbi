@@ -58,9 +58,9 @@ from orbi.gitops import (
     task_branch,
     worktree_path,
 )
+from orbi.comment_write import comment_issue
 from orbi.github import (
     apply_label_patch,
-    comment_issue,
     issue_priority,
 )
 from orbi.github_feedback import pr_delivery_rollup

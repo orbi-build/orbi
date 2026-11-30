@@ -668,6 +668,42 @@ def test_progress_body_shows_recovery_field_only_when_active():
     assert body.index("- recovery: kill") < body.index("<details>")
 
 
+# The runner footer the shared writer appends to every post and edit (Issue
+# #2407): its identity comes from the executing checkout, so a body assertion
+# compares everything above it.
+_RUNNER_FOOTER_RE = re.compile(r"\n\n<!-- runner=[^>]+ -->$")
+
+
+def _without_runner_footer(body: str) -> str:
+    return _RUNNER_FOOTER_RE.sub("", body)
+
+
+def _shared_write(command, method: str) -> str:
+    """The body of the ONE shared comment write (Issue #2407).
+
+    It is a \`gh api\` request whose \`--method\` is \`method\` and whose body
+    rides in the documented \`--field body=\` argument.
+    """
+    argv = " ".join(command)
+    assert argv.startswith("gh api ") and f"--method {method}" in argv, argv
+    return command[command.index("--field") + 1][len("body="):]
+
+
+def _shared_post(command) -> str:
+    """The body the ONE shared comment post wrote (Issue #2407)."""
+    return _shared_write(command, "POST")
+
+
+def _shared_edit(command) -> str:
+    """The body the ONE shared comment edit wrote (Issue #2407)."""
+    return _shared_write(command, "PATCH")
+
+
+def _without_include(command: list) -> list:
+    """The argv without the response-status flag the write retry adds."""
+    return [part for part in command if part != "--include"]
+
+
 def make_publisher(run_command=None, comments=None, posted=None,
                    post_response=None):
     """Build a ProgressPublisher over a fake gh layer.
@@ -697,18 +733,18 @@ def make_publisher(run_command=None, comments=None, posted=None,
     return publisher, calls
 
 
-def test_progress_comment_writes_use_body_free_log_commands():
+def test_progress_comment_writes_use_the_one_shared_writer():
+    """Issue #2407: the publisher's post and edit are the shared writer's
+    argv — the create route with the rendered body, the PATCH route with the
+    same rendering — never a hand-assembled request of its own."""
     commands = []
-    logged = []
 
     def fake_run_command(command, **kwargs):
         commands.append(command)
-        if "log_command" in kwargs:
-            logged.append(kwargs["log_command"])
         if "--method" not in command:
             return json.dumps([])
         if "POST" in command:
-            return json.dumps({"id": 42})
+            return json.dumps({"id": 42, "body": "created"})
         return ""
 
     publisher = progress.ProgressPublisher(
@@ -718,13 +754,19 @@ def test_progress_comment_writes_use_body_free_log_commands():
     publisher.patch("updated body with\nfull markdown")
     publisher.milestone("tests passed")
 
-    assert logged == [
-        ["gh", "api", "repos/owner.invalid/repo/issues/18/comments", "--method", "POST"],
-        ["gh", "api", "repos/owner.invalid/repo/issues/comments/42", "--method", "PATCH"],
-        ["gh", "api", "repos/owner.invalid/repo/issues/18/comments", "--method", "POST"],
-    ]
-    assert all("--field" not in command for command in logged)
-    assert commands[2][-1] == "body=updated body with\nfull markdown"
+    posts = [command for command in commands if "POST" in command]
+    assert len(posts) == 2
+    assert _shared_post(posts[0]) == progress.format_status_comment(
+        "body with\nfull markdown",
+    )
+    # The milestone renders its own field block; the shared writer only
+    # appends the identity footer.
+    assert "Orbi: tests passed" in _shared_post(posts[1])
+    edits = [command for command in commands if "PATCH" in command]
+    assert len(edits) == 1
+    assert _shared_edit(edits[0]) == progress.format_status_comment(
+        "updated body with\nfull markdown",
+    )
 
 
 def test_publisher_ensure_creates_comment_when_marker_missing():
@@ -736,9 +778,10 @@ def test_publisher_ensure_creates_comment_when_marker_missing():
         "gh", "api", "repos/owner.invalid/repo/issues/18/comments",
         "--paginate",
     ]
-    assert calls[1] == [
+    assert _without_include(calls[1]) == [
         "gh", "api", "repos/owner.invalid/repo/issues/18/comments",
-        "--method", "POST", "--field", "body=initial body",
+        "--method", "POST", "--field",
+        f"body={progress.format_status_comment('initial body')}",
     ]
 
 
@@ -757,15 +800,14 @@ def test_publisher_ensure_patches_existing_progress_comment():
     comment_id = publisher.ensure("new body")
     assert comment_id == 7
     assert publisher.comment_id == 7
-    assert calls == [
-        [
-            "gh", "api", "repos/owner.invalid/repo/issues/18/comments",
-            "--paginate",
-        ],
-        [
-            "gh", "api", "repos/owner.invalid/repo/issues/comments/7",
-            "--method", "PATCH", "--field", "body=new body",
-        ],
+    assert calls[0] == [
+        "gh", "api", "repos/owner.invalid/repo/issues/18/comments",
+        "--paginate",
+    ]
+    assert _without_include(calls[1]) == [
+        "gh", "api", "repos/owner.invalid/repo/issues/comments/7",
+        "--method", "PATCH",
+        "--field", f"body={progress.format_status_comment('new body')}",
     ]
 
 
@@ -781,10 +823,9 @@ def test_publisher_ensure_never_hijacks_scene_comments():
     publisher, calls = make_publisher(comments=[scene, milestone])
     comment_id = publisher.ensure("initial body")
     assert comment_id == 42
-    assert calls[-1] == [
-        "gh", "api", "repos/owner.invalid/repo/issues/18/comments",
-        "--method", "POST", "--field", "body=initial body",
-    ]
+    assert _shared_post(calls[-1]) == progress.format_status_comment(
+        "initial body",
+    )
 
 
 def test_find_progress_comment_requires_marker_and_header():
@@ -840,11 +881,12 @@ def make_stateful_publisher(comments=None):
 
 
 def _started_body(base_sha: str) -> str:
+    # What the writer composes: the shared writer appends the runner footer
+    # below it (Issue #2407), so it is compared separately.
     return (
         f"{progress.run_marker('abc12345')}\n"
         "Orbi started Pi: run_id=abc12345 priority=normal\n"
-        f"- base_sha: {base_sha}\n"
-        "<!-- runner=deadbeef -->"
+        f"- base_sha: {base_sha}"
     )
 
 
@@ -879,7 +921,7 @@ def test_publisher_started_posts_once_then_patches_on_resume():
     assert len(comments) == 1
     # The updated comment still carries the anchors the engine parses.
     assert "<!-- orbi:run=abc12345 -->" in comments[0]["body"]
-    assert "<!-- runner=deadbeef -->" in comments[0]["body"]
+    assert re.search(r"<!-- runner=[^>]+ -->$", comments[0]["body"])
     assert "base_sha: sha3" in comments[0]["body"]
 
 
@@ -922,9 +964,11 @@ def test_publisher_started_patches_the_started_comment_among_run_comments():
     publisher.started(_started_body("sha9"))
 
     assert posts == []
-    assert patches == [(701, _started_body("sha9"))]
+    assert [(cid, _without_runner_footer(body)) for cid, body in patches] == [
+        (701, _started_body("sha9")),
+    ]
     assert comments[0]["body"] == other["body"]
-    assert comments[1]["body"] == _started_body("sha9")
+    assert _without_runner_footer(comments[1]["body"]) == _started_body("sha9")
 
 
 def test_publisher_ensure_ignores_the_started_comment():
@@ -964,9 +1008,10 @@ def test_publisher_patch_updates_the_tracked_comment():
     ])
     publisher.ensure("old")
     publisher.patch("updated body")
-    assert calls[-1] == [
+    assert _without_include(calls[-1]) == [
         "gh", "api", "repos/owner.invalid/repo/issues/comments/7",
-        "--method", "PATCH", "--field", "body=updated body",
+        "--method", "PATCH",
+        "--field", f"body={progress.format_status_comment('updated body')}",
     ]
 
 
@@ -987,9 +1032,10 @@ def test_publisher_patch_uses_the_github_update_comment_endpoint():
     ])
     publisher.ensure("old")
     publisher.patch("updated body")
-    assert calls[-1] == [
+    assert _without_include(calls[-1]) == [
         "gh", "api", "repos/owner.invalid/repo/issues/comments/7",
-        "--method", "PATCH", "--field", "body=updated body",
+        "--method", "PATCH",
+        "--field", f"body={progress.format_status_comment('updated body')}",
     ]
     # List/create keep the issue-scoped endpoint (that route is correct
     # for GET and POST).
@@ -1009,7 +1055,7 @@ def test_publisher_patch_fails_fast_without_tracked_comment():
 def test_publisher_milestone_omits_result_for_only_key_value_fields():
     publisher, calls = make_publisher()
     publisher.milestone("started: base_branch=main")
-    body = calls[0][-1]
+    body = _shared_post(calls[0])
     assert "- base_branch: main" in body
     assert "- result:" not in body
 
@@ -1017,7 +1063,7 @@ def test_publisher_milestone_omits_result_for_only_key_value_fields():
 def test_publisher_merged_milestone_keeps_result_visible_and_hash_collapsed():
     publisher, calls = make_publisher()
     publisher.milestone("merged: https://example.test merge_commit=m1")
-    body = calls[0][-1]
+    body = _shared_post(calls[0])
     visible, details = body.split("<details><summary>Run details</summary>", 1)
     assert "- result: https://example.test" in visible
     assert "merge_commit" not in visible
@@ -1027,7 +1073,7 @@ def test_publisher_merged_milestone_keeps_result_visible_and_hash_collapsed():
 def test_publisher_milestone_keeps_prose_and_key_value_fields():
     publisher, calls = make_publisher()
     publisher.milestone("blocked: base_branch=develop base_branch=main")
-    body = calls[0][-1]
+    body = _shared_post(calls[0])
     assert "- result: base_branch=develop base_branch=main" in body
     assert "- base_branch: main" in body
     assert "<details>" not in body
@@ -1037,7 +1083,7 @@ def test_publisher_milestone_folds_long_result_but_keeps_short_fields_visible():
     publisher, calls = make_publisher()
     diagnosis = "x" * 201
     publisher.milestone(f"blocked: enabled=false {diagnosis}")
-    body = calls[0][-1]
+    body = _shared_post(calls[0])
     visible, details = body.split(
         "<details><summary>Run details</summary>", 1,
     )
@@ -1050,7 +1096,7 @@ def test_publisher_milestone_keeps_result_inline_at_threshold():
     publisher, calls = make_publisher()
     diagnosis = "x" * 200
     publisher.milestone(f"blocked: {diagnosis}")
-    body = calls[0][-1]
+    body = _shared_post(calls[0])
     assert f"- result: {diagnosis}" in body
     assert "<details>" not in body
 
@@ -1058,7 +1104,7 @@ def test_publisher_milestone_keeps_result_inline_at_threshold():
 def test_publisher_milestone_folds_short_multiline_result():
     publisher, calls = make_publisher()
     publisher.milestone("blocked: first line\nsecond line")
-    body = calls[0][-1]
+    body = _shared_post(calls[0])
     visible, details = body.split(
         "<details><summary>Run details</summary>", 1,
     )
@@ -1074,18 +1120,16 @@ def test_publisher_milestone_posts_multiline_field_block(monkeypatch):
     monkeypatch.setattr(progress, "runner_fingerprint", lambda: "8a12fb1c")
     publisher, calls = make_publisher()
     publisher.milestone("tests passed: 156 passed in 4.43s")
-    assert calls == [
-        [
-            "gh", "api", "repos/owner.invalid/repo/issues/18/comments",
-            "--method", "POST",
-            "--field",
-            "body=<!-- orbi:run=abc12345 -->\n"
-            "Orbi: tests passed\n"
-            "- result: 156 passed in 4.43s\n"
-            "- run_id=abc12345\n"
-            "\n<!-- runner=8a12fb1c -->",
-        ],
-    ]
+    assert len(calls) == 1
+    # The milestone renders its own field block; the shared writer appends
+    # the identity footer from the executing code (Issue #2407).
+    assert _without_runner_footer(_shared_post(calls[0])) == (
+        "<!-- orbi:run=abc12345 -->\n"
+        "Orbi: tests passed\n"
+        "- result: 156 passed in 4.43s\n"
+        "- run_id=abc12345"
+    )
+    assert re.search(r"<!-- runner=[^>]+ -->$", _shared_post(calls[0]))
     assert publisher.comment_id is None
 
 
@@ -1096,17 +1140,17 @@ def test_publisher_milestone_places_a_failure_block_under_the_run_marker():
     publisher, calls = make_publisher()
     block = '<!-- orbi:failure:v1 {"schema":1} -->'
     publisher.milestone("blocked: boom", block=block)
-    body = calls[0][-1]
+    body = _shared_post(calls[0])
     assert body.startswith(
-        f"body=<!-- orbi:run=abc12345 -->\n{block}\nOrbi: blocked\n"
+        f"<!-- orbi:run=abc12345 -->\n{block}\nOrbi: blocked\n"
     )
     assert body.count(block) == 1
     # The block never replaces the milestone's own content.
     assert "\n- result: boom\n- run_id=abc12345\n" in body
     # A milestone without a block is byte-identical to the pre-#1322 shape.
     publisher.milestone("tests passed: ok")
-    assert calls[1][-1].startswith(
-        "body=<!-- orbi:run=abc12345 -->\nOrbi: tests passed\n"
+    assert _shared_post(calls[1]).startswith(
+        "<!-- orbi:run=abc12345 -->\nOrbi: tests passed\n"
     )
 
 
@@ -1145,10 +1189,9 @@ def test_publisher_finish_patches_final_summary_into_tracked_comment():
     ])
     publisher.ensure("old")
     publisher.finish("final delivery summary")
-    assert calls[-1] == [
-        "gh", "api", "repos/owner.invalid/repo/issues/comments/7",
-        "--method", "PATCH", "--field", "body=final delivery summary",
-    ]
+    assert _shared_edit(calls[-1]) == progress.format_status_comment(
+        "final delivery summary",
+    )
 
 
 def test_publisher_finish_creates_final_comment_without_tracked_one():
@@ -1158,17 +1201,13 @@ def test_publisher_finish_creates_final_comment_without_tracked_one():
     publisher, calls = make_publisher()
     publisher.finish("final delivery summary")
     assert publisher.comment_id == 42
-    assert calls == [
-        [
-            "gh", "api", "repos/owner.invalid/repo/issues/18/comments",
-            "--paginate",
-        ],
-        [
-            "gh", "api", "repos/owner.invalid/repo/issues/18/comments",
-            "--method", "POST",
-            "--field", "body=final delivery summary",
-        ],
+    assert calls[0] == [
+        "gh", "api", "repos/owner.invalid/repo/issues/18/comments",
+        "--paginate",
     ]
+    assert _shared_post(calls[-1]) == progress.format_status_comment(
+        "final delivery summary",
+    )
 
 
 def test_publisher_finish_resumes_existing_comment_without_tracked_one():
@@ -1185,10 +1224,9 @@ def test_publisher_finish_resumes_existing_comment_without_tracked_one():
     ])
     publisher.finish("final delivery summary")
     assert publisher.comment_id == 7
-    assert calls[-1] == [
-        "gh", "api", "repos/owner.invalid/repo/issues/comments/7",
-        "--method", "PATCH", "--field", "body=final delivery summary",
-    ]
+    assert _shared_edit(calls[-1]) == progress.format_status_comment(
+        "final delivery summary",
+    )
     assert not any(
         "POST" in command for command in calls
     ), "a resumed finish must not post a duplicate comment"
@@ -1226,10 +1264,7 @@ def test_publisher_failure_scene_updates_the_same_fingerprint_comment():
         progress.bump_recovered_repeat(rendered, "credential_missing", 1),
         FP,
     )
-    assert calls[-1] == [
-        "gh", "api", "repos/owner.invalid/repo/issues/comments/5",
-        "--method", "PATCH", "--field", f"body={expected}",
-    ]
+    assert _shared_edit(calls[-1]) == expected
     assert "<!-- orbi:recovered=credential_missing:2 -->" in expected
     assert f"<!-- orbi:fail={FP}:2 -->" in expected
 
@@ -1248,11 +1283,9 @@ def test_publisher_failure_scene_posts_a_different_cause():
     ])
     new_body = _recovered_body("credential_missing", "401 rejected")
     publisher.failure_scene(new_body)
-    assert calls[-1] == [
-        "gh", "api", "repos/owner.invalid/repo/issues/18/comments",
-        "--method", "POST", "--field",
-        f"body={progress.format_status_comment(new_body)}",
-    ]
+    assert _shared_post(calls[-1]) == progress.format_status_comment(
+        new_body,
+    )
 
 
 def test_publisher_failure_scene_folds_by_fingerprint_not_reason_code():
@@ -1266,11 +1299,9 @@ def test_publisher_failure_scene_folds_by_fingerprint_not_reason_code():
     publisher, calls = make_publisher(comments=[{"id": 5, "body": existing}])
     new_body = _recovered_body("unclassified", "second", FP)
     publisher.failure_scene(new_body)
-    assert calls[-1] == [
-        "gh", "api", "repos/owner.invalid/repo/issues/18/comments",
-        "--method", "POST", "--field",
-        f"body={progress.format_status_comment(new_body)}",
-    ]
+    assert _shared_post(calls[-1]) == progress.format_status_comment(
+        new_body,
+    )
 
 
 def test_publisher_failure_scene_folds_a_fingerprint_only_body():
@@ -1286,11 +1317,9 @@ def test_publisher_failure_scene_folds_a_fingerprint_only_body():
     ])
     publisher.failure_scene(body)
     rendered = progress.format_status_comment(body)
-    assert calls[-1] == [
-        "gh", "api", "repos/owner.invalid/repo/issues/comments/5",
-        "--method", "PATCH", "--field",
-        f"body={progress.bump_failure_repeat(rendered, FP)}",
-    ]
+    assert _shared_edit(calls[-1]) == progress.bump_failure_repeat(
+        rendered, FP,
+    )
 
 
 def test_publisher_failure_scene_does_not_fold_into_a_reasonless_comment():
@@ -1304,11 +1333,9 @@ def test_publisher_failure_scene_does_not_fold_into_a_reasonless_comment():
     publisher, calls = make_publisher(comments=[{"id": 5, "body": legacy}])
     new_body = _recovered_body("unclassified")
     publisher.failure_scene(new_body)
-    assert calls[-1] == [
-        "gh", "api", "repos/owner.invalid/repo/issues/18/comments",
-        "--method", "POST", "--field",
-        f"body={progress.format_status_comment(new_body)}",
-    ]
+    assert _shared_post(calls[-1]) == progress.format_status_comment(
+        new_body,
+    )
 
 
 def test_publisher_failure_scene_posts_a_body_without_a_cause_marker():
@@ -1317,11 +1344,7 @@ def test_publisher_failure_scene_posts_a_body_without_a_cause_marker():
     publisher, calls = make_publisher(comments=[{"id": 5, "body": "x"}])
     body = "<!-- orbi:run=abc12345 -->\nOrbi something: legible"
     publisher.failure_scene(body)
-    assert calls[-1] == [
-        "gh", "api", "repos/owner.invalid/repo/issues/18/comments",
-        "--method", "POST", "--field",
-        f"body={progress.format_status_comment(body)}",
-    ]
+    assert _shared_post(calls[-1]) == progress.format_status_comment(body)
 
 
 def test_publisher_failure_scene_never_touches_another_run():
@@ -1337,11 +1360,9 @@ def test_publisher_failure_scene_never_touches_another_run():
     publisher, calls = make_publisher(comments=[{"id": 5, "body": other_run}])
     new_body = _recovered_body("credential_missing")
     publisher.failure_scene(new_body)
-    assert calls[-1] == [
-        "gh", "api", "repos/owner.invalid/repo/issues/18/comments",
-        "--method", "POST", "--field",
-        f"body={progress.format_status_comment(new_body)}",
-    ]
+    assert _shared_post(calls[-1]) == progress.format_status_comment(
+        new_body,
+    )
 
 
 def test_progress_state_survives_an_activity_snapshot_failure(monkeypatch, tmp_path):

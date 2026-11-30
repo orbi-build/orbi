@@ -55,7 +55,8 @@ from orbi.acceptance_section import (
 )
 from orbi.delivery_labels import has_delivery_state, label_names
 from orbi import delivery_labels
-from orbi.github import apply_label_patch, comment_issue, issue_view
+from orbi.comment_write import comment_issue
+from orbi.github import apply_label_patch, issue_view
 from orbi.ticket_command import (
     CommandSpec,
     TicketCommandError,

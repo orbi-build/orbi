@@ -30,12 +30,12 @@ from orbi.failure import REASON_CODES, redact_local_paths
 # existing `monkeypatch.setattr(progress, "runner_fingerprint", ...)`
 # keeps working.
 from orbi.runner_marker import runner_fingerprint  # noqa: F401
+from orbi import comment_format
 from orbi.journal import (
     LOGGER,
     RUN_ID_PATTERN,
     event,
     issue_context,
-    redact_secrets,
     validate_run_id,
 )
 from orbi import language, user_summary
@@ -47,6 +47,9 @@ from orbi.comment_kind import (
     comment_kind,
     comment_kind_marker,
 )
+# The ONE comment post and edit (Issue #2407): the publisher's post needs
+# the created comment's record, so it takes the REST create route.
+from orbi.comment_write import post_issue_comment, update_issue_comment
 from orbi.progress_display import (
     activity_display,
     field_label,
@@ -67,8 +70,9 @@ from orbi.progress_summary import (
 # binding owns the contract); they are re-exported here for callers.
 RUN_MARKER_PATTERN = re.compile(rf"<!-- orbi:run=({RUN_ID_PATTERN.pattern}) -->")
 RUN_MARKER_TEMPLATE = "<!-- orbi:run={run_id} -->"
-RUNNER_MARKER_TEMPLATE = "<!-- runner={fingerprint} -->"
-_RUNNER_MARKER_PATTERN = re.compile(r"<!-- runner=[^>]+ -->")
+# Re-exported: the footer template lives in `orbi.comment_format` with the
+# rendering that writes it (Issue #2407).
+RUNNER_MARKER_TEMPLATE = comment_format.RUNNER_MARKER_TEMPLATE
 # The progress comment's documented formal prefix: the run marker on the
 # first line followed immediately by the versioned summary block
 # (`docs/public-contracts.mdx`). A comment written before the block
@@ -97,10 +101,8 @@ def _has_progress_prefix(body: str, marker: str) -> bool:
 
 
 def _with_runner_marker(body: str) -> str:
-    """Append the runner identity as a hidden, machine-readable marker."""
-    body = _RUNNER_MARKER_PATTERN.sub("", body).rstrip()
-    marker = RUNNER_MARKER_TEMPLATE.format(fingerprint=runner_fingerprint())
-    return body + "\n\n" + marker
+    """Append the runner identity through this module's fingerprint seam."""
+    return comment_format.with_runner_marker(body, runner_fingerprint())
 
 
 def fenced(content: str, *, cap: int = 4000) -> str:
@@ -166,17 +168,14 @@ def field_block(run_id: str, headline: str, fields: dict[str, object], *,
 
 
 def format_status_comment(body: str) -> str:
-    """Prepare one comment for posting, exactly as its writer rendered it.
+    """Prepare one comment for posting through this module's seam.
 
-    The two cross-cutting steps every posted or edited comment shares live
-    here: secret redaction and the runner footer. Nothing else — a body is
-    never re-rendered, so both languages keep the line structure (and the
-    single headline) their writer produced (Issue #2054: the former English
-    one-line rewrite repeated the headline as a `- detail:` row).
+    The rendering itself is `orbi.comment_format` — one leaf for every
+    caller, so the low-level GitHub writer renders without importing this
+    module (Issue #2407) — and the progress fingerprint stays the reading
+    point its callers and tests patch.
     """
-    if not isinstance(body, str):
-        return body
-    return _with_runner_marker(redact_secrets(body))
+    return comment_format.format_status_comment(body, runner_fingerprint())
 
 
 def run_marker(run_id: object) -> str:
@@ -483,14 +482,9 @@ class ProgressPublisher:
         self.comment_id: int | None = None
 
     def _endpoint(self) -> str:
-        # List/create route (GET and POST): issue-scoped.
+        # The comment list route (GET): issue-scoped. The create and edit
+        # routes belong to the shared comment writer (Issue #2407).
         return f"repos/{self.repo}/issues/{self.issue}/comments"
-
-    def _update_endpoint(self, comment_id: int) -> str:
-        # Update an issue comment: PATCH /repos/{owner}/{repo}/issues/
-        # comments/{comment_id} — no issue number. Appending the id to
-        # the list/create endpoint is not a GitHub REST route and 404s.
-        return f"repos/{self.repo}/issues/comments/{comment_id}"
 
     def list_comments(self) -> list[dict]:
         raw = self._run_command([
@@ -502,30 +496,24 @@ class ProgressPublisher:
         return comments
 
     def _post_comment(self, body: str) -> int:
-        endpoint = self._endpoint()
-        raw = self._run_command(
-            [
-                "gh", "api", endpoint,
-                "--method", "POST", "--field", f"body={body}",
-            ],
-            log_command=["gh", "api", endpoint, "--method", "POST"],
+        """Post one comment and return the id the run resumes (Issue #2407).
+
+        The body renders, retries and dedupes in the ONE shared comment
+        writer; the publisher keeps what is its own — the id of the comment
+        it PATCHes on the next update, which the create route's own record
+        carries.
+        """
+        record = post_issue_comment(
+            self.issue, repo=self.repo, body=body,
+            command_runner=self._run_command,
         )
-        # `gh api` replies with the full comment object, not a bare id.
-        data = json.loads(raw)
-        if not isinstance(data, dict) or not isinstance(data.get("id"), int):
-            raise ValueError(
-                "comment post response must be an object with an integer id",
-            )
-        return data["id"]
+        return int(record["id"])
 
     def _patch_comment(self, comment_id: int, body: str) -> None:
-        endpoint = self._update_endpoint(comment_id)
-        self._run_command(
-            [
-                "gh", "api", endpoint,
-                "--method", "PATCH", "--field", f"body={body}",
-            ],
-            log_command=["gh", "api", endpoint, "--method", "PATCH"],
+        """Edit the run's comment through the ONE comment edit (#2407)."""
+        update_issue_comment(
+            comment_id, repo=self.repo, body=body,
+            command_runner=self._run_command,
         )
 
     def started(self, body: str) -> int:

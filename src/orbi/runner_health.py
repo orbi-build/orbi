@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING
 
 from orbi import delivery_labels
 from orbi import language
+from orbi.comment_write import comment_issue
 from orbi.github import create_issue
 from orbi.health_state import (
     STATE_FILENAME, acquire_health_lock as _acquire_health_lock,
@@ -46,7 +47,7 @@ from orbi.effective_config import resolve_repo_context
 from orbi.repo_config import merged_repo_language
 from orbi import scheduler
 from orbi.journal import RunIdFilter, event
-from orbi.progress import format_status_comment, run_marker
+from orbi.progress import run_marker
 
 if TYPE_CHECKING:
     # Annotation-only: `orbi.runner` imports this module at runtime.
@@ -607,24 +608,22 @@ def _run_health_check_locked(config: RunnerConfig, *, run_command) -> list[str]:
                 count=finding["count"],
                 fingerprint=finding["fingerprint"],
             )
-            run_command(
-                [
-                    "gh", "issue", "comment", str(finding["issue"]),
-                    "--repo", finding["repo"],
-                    "--body", format_status_comment(
-                        repeat_failure_comment(
-                            finding,
-                            # The repository's merged message language
-                            # (Issue #1703): this tick runs before any claim
-                            # merges the policy, so `language.of(config)`
-                            # would silently use the host value.
-                            language_code=merged_repo_language(
-                                config, finding["repo"],
-                            ),
-                        ),
+            # The ONE comment post (Issue #2407): the shared formatting
+            # (redaction and the runner fingerprint), the bounded write
+            # retry and the duplicate check travel with it.
+            comment_issue(
+                finding["issue"], repo=finding["repo"],
+                body=repeat_failure_comment(
+                    finding,
+                    # The repository's merged message language
+                    # (Issue #1703): this tick runs before any claim
+                    # merges the policy, so `language.of(config)`
+                    # would silently use the host value.
+                    language_code=merged_repo_language(
+                        config, finding["repo"],
                     ),
-                ],
-                timeout=GH_TIMEOUT_SECONDS,
+                ),
+                command_runner=run_command, timeout=GH_TIMEOUT_SECONDS,
             )
             # Ship-then-record: recording the dedup key before the ship
             # would let one failed call burn it, so the escalation comment

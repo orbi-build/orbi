@@ -1,5 +1,5 @@
 {
-  "boundary_total": 1246,
+  "boundary_total": 1265,
   "command_shape_asserts": 433,
   "internal_total": 1597,
   "monkeypatch_setattr_runner": 104,
@@ -12,11 +12,12 @@
     "cli_doctor": 4,
     "cli_source": 8,
     "cli_status": 65,
+    "comment_write": 1,
     "config_domain": 4,
     "exporter": 1,
     "failure_report": 56,
     "fcntl": 1,
-    "github": 19,
+    "github": 18,
     "health_state": 1,
     "journal": 9,
     "merge_exec": 45,
@@ -46,7 +47,7 @@
     "runner_source": 6,
     "scheduler": 17,
     "script": 6,
-    "seam": 1825,
+    "seam": 1839,
     "session_command": 3,
     "setup_checks": 5,
     "setup_config": 2,
@@ -54,6 +55,6 @@
     "signal": 1,
     "subprocess": 21,
     "sys": 4,
-    "time": 73
+    "time": 78
   }
 }

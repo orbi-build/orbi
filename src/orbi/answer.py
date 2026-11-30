@@ -71,10 +71,10 @@ from orbi import acceptance_section, language, question
 from orbi.branch_reclaim import require_delivery_branch_deleted
 from orbi.comment_trust import comment_is_trusted
 from orbi import delivery_labels
+from orbi.comment_write import comment_issue
 from orbi.github import (
     apply_label_patch,
     close_issue,
-    comment_issue,
     issue_comments,
     issue_view,
     open_pr_for_branch,

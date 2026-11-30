@@ -36,7 +36,8 @@ from __future__ import annotations
 from orbi import clarify, language
 from orbi.delivery_labels import label_names
 from orbi import delivery_labels
-from orbi.github import apply_label_patch, comment_issue, issue_view
+from orbi.comment_write import comment_issue
+from orbi.github import apply_label_patch, issue_view
 # The child-ticket engine moved to its own module (Issue #2207) because this one
 # sits at its recorded size ceiling (tools/size_ratchet.py); its names stay
 # importable HERE, where `orbi.draft` and the tests read them from.

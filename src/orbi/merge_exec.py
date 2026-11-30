@@ -28,7 +28,7 @@ from pathlib import Path
 
 from orbi import answer as answer_domain
 from orbi import config as config_domain
-from orbi import delivery_push
+from orbi import comment_write, delivery_push
 from orbi import pr_head_refresh
 from orbi import (
     failure_report, github, human_review, language, review_wait, run_state,
@@ -627,7 +627,7 @@ def publish_human_review_checklist(
             issue, repo=repo)]
         if not any(marker in posted and human_review.CHECKLIST_MARKER in posted
                    for posted in bodies):
-            github.comment_issue(issue, repo=repo, body=body)
+            comment_write.comment_issue(issue, repo=repo, body=body)
     except Exception as exc:
         event("human_review_checklist_failed", level=logging.WARNING,
               issue=issue, pr=pr_url, reason=str(exc))

@@ -22,7 +22,8 @@ from orbi import language, notify
 from orbi.blocked_record import with_stop_record
 from orbi.delivery_labels import EVENT_BLOCKED
 from orbi import delivery_labels
-from orbi.github import apply_label_patch, comment_issue, issue_title
+from orbi.comment_write import comment_issue
+from orbi.github import apply_label_patch, issue_title
 
 
 def post_blocked_comment(number: int, *, repo: str, body: str,
