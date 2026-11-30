@@ -41,6 +41,7 @@ import logging
 import re
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -61,8 +62,7 @@ from orbi.pi_command import (
     ROLE_SUGGEST,
     build_pi_command,
 )
-from orbi.pi_process import PiWatchOptions, stream_pi
-from orbi.pi_session import pi_extension_env, prepare_pi_agent_dir
+from orbi.pi_session import launch_pi_session
 from orbi.pilot_setup import model_provider_status
 
 
@@ -489,11 +489,17 @@ def _gather_context(repo: str) -> dict:
 
 def _run_session(config: RunnerConfig, repo: str, run_id: str,
                  run_dir: Path, context_path: Path, repo_dir: Path,
-                 agent_dir: Path | None, locale: str | None = None,
+                 locale: str | None = None,
                  count: int = SUGGESTIONS_MAX,
                  size: int | None = None,
                  ) -> tuple[str, list[str]]:
-    """Run the ONE read-only suggest Pi session; return (stdout, log argv)."""
+    """Run the ONE read-only suggest Pi session; return (stdout, log argv).
+
+    The launch itself (per-run agent dir, extension environment, provider
+    line, watch options) is pi_session.launch_pi_session's alone
+    (Issue #2391), prepared under this run directory.
+    """
+    started = time.monotonic()
     session_dir = run_dir / ".pi-session"
     # The run directory is kept after the command exits (success and
     # failure); materialize the session dir so `session_dir` exists before
@@ -508,23 +514,14 @@ def _run_session(config: RunnerConfig, repo: str, run_id: str,
         tools=SUGGEST_TOOLS, extensions=True,
         no_skills=True, no_context_files=True, skills=[skill],
     )
-    pi_env = pi_extension_env(config)
-    if agent_dir is not None:
-        pi_env["PI_CODING_AGENT_DIR"] = str(agent_dir)
-    output = stream_pi(
-        command, cwd=run_dir,
+    output = launch_pi_session(
+        command, config=config, cwd=run_dir,
         ctx=RunContext(
             run_id=run_id, issue=0, branch="", worktree=run_dir,
             source_repo=repo,
         ),
-        role=ROLE_SUGGEST,
-        log_command=log_command,
-        pi_env=pi_env or None,
-        watch=PiWatchOptions(
-            model_wait_dead_seconds=config.model_wait_dead_seconds,
-            model_wait_probe_url=config.model_wait_probe_url,
-            model_wait_probe_seconds=config.model_wait_probe_seconds,
-        ),
+        agent_root=run_dir, role=ROLE_SUGGEST, extensions=True,
+        started=started, log_command=log_command,
     )
     return output, log_command
 
@@ -543,7 +540,7 @@ def _write_understanding(run_dir: Path, output: str) -> None:
 
 def _run_understanding(config: RunnerConfig, repo: str, run_id: str,
                        run_dir: Path, repo_dir: Path,
-                       agent_dir: Path | None, locale: str | None = None) -> None:
+                       locale: str | None = None) -> None:
     """Run the short understanding session; write `understanding.md`.
 
     Best-effort bypass (Issue #79): a non-zero exit, a spawn failure,
@@ -551,6 +548,7 @@ def _run_understanding(config: RunnerConfig, repo: str, run_id: str,
     `suggest_understanding_failed` line and writes nothing; the
     suggestions session and its document are never affected.
     """
+    started = time.monotonic()
     try:
         # Its own cwd/session dir under the run directory: `stream_pi`
         # follows `<cwd>/.pi-session`, so the two concurrent sessions must
@@ -566,17 +564,16 @@ def _run_understanding(config: RunnerConfig, repo: str, run_id: str,
             tools=UNDERSTANDING_TOOLS, extensions=False, no_extensions=True,
             no_skills=True, no_context_files=True, skills=[],
         )
-        pi_env = (
-            {} if agent_dir is None
-            else {"PI_CODING_AGENT_DIR": str(agent_dir)}
-        )
-        output = stream_pi(
-            command, cwd=session_cwd,
+        output = launch_pi_session(
+            command, config=config, cwd=session_cwd,
             ctx=RunContext(
                 run_id=run_id, issue=0, branch="", worktree=session_cwd,
                 source_repo=repo,
             ),
-            role=ROLE_SUGGEST,
+            # Its own per-run agent dir under its own cwd: the two
+            # concurrent sessions never write one shared dir.
+            agent_root=session_cwd, role=ROLE_SUGGEST, extensions=False,
+            started=started,
             timeout=UNDERSTANDING_TIMEOUT_SECONDS,
             # No provider-429 retry budget for this bypass (Issue #1600):
             # stream_pi's backoff loop (30 s ... 300 s per retry) would
@@ -584,12 +581,6 @@ def _run_understanding(config: RunnerConfig, repo: str, run_id: str,
             # document — far past the 60-second budget above.
             rate_limit_retries=0,
             log_command=log_command,
-            pi_env=pi_env or None,
-            watch=PiWatchOptions(
-                model_wait_dead_seconds=config.model_wait_dead_seconds,
-                model_wait_probe_url=config.model_wait_probe_url,
-                model_wait_probe_seconds=config.model_wait_probe_seconds,
-            ),
         )
         _write_understanding(run_dir, output)
     except Exception as exc:  # noqa: BLE001 - bypass, never fails the run
@@ -757,18 +748,19 @@ def _build_document(config: RunnerConfig, repo: str, run_id: str,
         context_path.write_text(
             json.dumps(context, indent=2), encoding="utf-8",
         )
-        agent_dir = prepare_pi_agent_dir(run_dir, config)
         # The understanding session runs IN PARALLEL (Issue #1600): its
         # `understanding.md` is available while the suggestions session is
         # still choosing, so a caller can show it long before the document.
+        # Each session materializes its OWN per-run agent dir through the
+        # launcher (Issue #2391): no shared write between the two.
         with ThreadPoolExecutor(max_workers=1) as pool:
             understanding = pool.submit(
                 _run_understanding, config, repo, run_id, run_dir,
-                repo_view, agent_dir, locale,
+                repo_view, locale,
             )
             output, log_command = _run_session(
                 config, repo, run_id, run_dir, context_path, repo_view,
-                agent_dir, locale, count, size,
+                locale, count, size,
             )
             understanding.result()
         milestone, dispatch_label = _repo_scan_keys(

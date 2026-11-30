@@ -42,6 +42,7 @@ from orbi.pi_command import (
     skills_for,
 )
 from orbi.pi_process import (
+    PI_RATE_LIMIT_RETRIES,
     ROLE_IMPLEMENT,
     DeliveryIssueClosed,
     PiWatchOptions,
@@ -436,6 +437,87 @@ def pi_extension_env(config: config_domain.RunnerConfig) -> dict[str, str]:
     return values
 
 
+def launch_pi_session(
+    command: list[str], *,
+    config: config_domain.RunnerConfig,
+    cwd: Path,
+    ctx: RunContext,
+    agent_root: Path,
+    role: str,
+    extensions: bool,
+    started: float,
+    timeout: int | None = None,
+    rate_limit_retries: int = PI_RATE_LIMIT_RETRIES,
+    log_command: list[str] | None = None,
+    progress: Callable[[dict], None] | None = None,
+    env: dict[str, str] | None = None,
+    steering_check: Callable[[], SteeringRequest | None] | None = None,
+) -> str:
+    """Launch one Pi session: THE one entry point every session starts through.
+
+    Before Issue #2391 every starter assembled the launch itself, so each
+    one set a different subset: the draft and suggest sessions wrote no
+    `provider_config_loaded` line at all, and a model-start failure there
+    left no provider record in the journal. The launcher owns the four
+    settings that belong to the SESSION boundary, so a new launch setting
+    reaches every session at once:
+
+    - the per-run agent dir materialized under `agent_root`
+      (`prepare_pi_agent_dir`, role-specific provider selection) and
+      handed to the child through `PI_CODING_AGENT_DIR` only — never the
+      command line or the journal;
+    - the `provider_config_loaded` startup line, before the spawn
+      (`elapsed` is measured from `started`);
+    - the extension environment, for the sessions that load the configured
+      extensions (`extensions`, the same flag they give
+      `build_pi_command`); a session that disables extensions gets none;
+    - the configured watch options (model_wait dead threshold, the /slots
+      swallow probe and the steering cadence; `steering_check` is passed
+      only by the implementer, the one session that polls).
+
+    `command` / `log_command` are the starter's own argv pair from
+    `build_pi_command` (its prompt, tool boundary and attachment
+    arguments) and reach `stream_pi` unchanged. `env` adds variables for
+    the Pi child only (the draft extension's output path); they are never
+    logged.
+    """
+    agent_dir = prepare_pi_agent_dir(agent_root, config, role=role)
+    log_provider_config_loaded(
+        issue_ref=issue_context(ctx.source_repo, ctx.issue),
+        role=role, config=config, elapsed=time.monotonic() - started,
+    )
+    pi_env = pi_extension_env(config) if extensions else {}
+    if env:
+        pi_env.update(env)
+    if agent_dir is not None:
+        pi_env["PI_CODING_AGENT_DIR"] = str(agent_dir)
+    # An unconfigured, extension-free session keeps its exact pre-#157
+    # shape: no env kwarg at all, so Pi uses its own agent dir.
+    extra = {"pi_env": pi_env} if pi_env else {}
+    return stream_pi(
+        command,
+        cwd=cwd,
+        ctx=ctx,
+        role=role,
+        timeout=timeout,
+        rate_limit_retries=rate_limit_retries,
+        log_command=log_command,
+        progress=progress,
+        # The configured model_wait dead threshold and the /slots swallow
+        # probe (absent URL -> disabled) ride the watch bundle; the real
+        # config_domain.load_config always provides the keys and the module
+        # constants stay the fallback for hand-built configs.
+        watch=PiWatchOptions(
+            model_wait_dead_seconds=config.model_wait_dead_seconds,
+            model_wait_probe_url=config.model_wait_probe_url,
+            model_wait_probe_seconds=config.model_wait_probe_seconds,
+            steering_poll_seconds=config.steering_poll_seconds,
+            steering_check=steering_check,
+        ),
+        **extra,
+    )
+
+
 def run_pi(issue: dict, ctx: RunContext, config: config_domain.RunnerConfig, *,
            timeout: int | None = None,
            progress: Callable[[dict], None] | None = None,
@@ -659,47 +741,14 @@ def run_pi(issue: dict, ctx: RunContext, config: config_domain.RunnerConfig, *,
     # Issue #2364: the images go before the context file, which stays last.
     base_command = command
     command = attachments.with_arguments(base_command, material.images.arguments())
-    # The provider file (baseUrl / api / apiKey / models)
-    # reaches Pi through the materialized per-run agent dir, never
-    # through the command line or the log (the redacted command keeps
-    # only the #119 provider/model/thinking identifiers). Unconfigured
-    # -> the stream_pi call keeps its exact pre-#157 shape.
-    agent_dir = prepare_pi_agent_dir(worktree, config, role=ROLE_IMPLEMENT)
-    # Startup phase: the provider config is loaded and
-    # materialized for this run (or resolved to Pi's own agent dir when
-    # unconfigured) — the first startup line, before the process is
-    # spawned.
-    log_provider_config_loaded(
-        issue_ref=issue_context(source_repo, int(issue["number"])),
-        role=ROLE_IMPLEMENT, config=config,
-        elapsed=time.monotonic() - started,
-    )
-    extra = {}
-    pi_env = pi_extension_env(config)
-    if agent_dir is not None:
-        pi_env["PI_CODING_AGENT_DIR"] = str(agent_dir)
-    if pi_env:
-        extra["pi_env"] = pi_env
-    return stream_pi(
+    # The implementer is the ONE session that polls for steering corrections
+    # (Issue #2391: every other launch setting is the launcher's).
+    return launch_pi_session(
         command,
-        cwd=worktree,
-        ctx=ctx,
-        timeout=timeout,
-        log_command=log_command,
-        progress=progress,
-        # The configured model_wait dead threshold and the
-        # /slots swallow probe (absent URL -> disabled, the exact
-        # pre-#233 behavior) ride the watch bundle (the real config_domain.load_config
-        # always provides the keys; the module constants stay the
-        # fallback for hand-built configs).
-        watch=PiWatchOptions(
-            model_wait_dead_seconds=config.model_wait_dead_seconds,
-            model_wait_probe_url=config.model_wait_probe_url,
-            model_wait_probe_seconds=config.model_wait_probe_seconds,
-            steering_poll_seconds=config.steering_poll_seconds,
-            steering_check=check_steering if config.steering_enabled else None,
-        ),
-        **extra,
+        config=config, cwd=worktree, ctx=ctx, agent_root=worktree,
+        role=ROLE_IMPLEMENT, extensions=True, started=started,
+        timeout=timeout, log_command=log_command, progress=progress,
+        steering_check=check_steering if config.steering_enabled else None,
     )
 
 
@@ -833,41 +882,14 @@ def run_review(ctx: RunContext, pr: dict, config: config_domain.RunnerConfig, ro
         tools=True, extensions=True,
     )
     command = attachments.with_arguments(command, material.images.arguments())
-    # The review session uses its role-specific provider selection,
-    # falling back to the implementer selection when no override exists.
-    agent_dir = prepare_pi_agent_dir(worktree, config, role=ROLE_REVIEW)
-    # Startup phase: the review session's provider config
-    # is loaded and materialized too (same line shape, role=review).
-    log_provider_config_loaded(
-        issue_ref=issue_context(source_repo, issue),
-        role=ROLE_REVIEW, config=config,
-        elapsed=time.monotonic() - started,
-    )
-    extra = {}
-    pi_env = pi_extension_env(config)
-    if agent_dir is not None:
-        pi_env["PI_CODING_AGENT_DIR"] = str(agent_dir)
-    if pi_env:
-        extra["pi_env"] = pi_env
-    stream_output = stream_pi(
+    # The launcher gives the review session its role-specific provider
+    # selection (falling back to the implementer selection when no override
+    # exists) and the SAME startup line and watch options as the implementer.
+    stream_output = launch_pi_session(
         command,
-        cwd=worktree,
-        ctx=ctx,
-        timeout=timeout,
-        role=ROLE_REVIEW,
-        log_command=log_command,
-        progress=progress,
-        # The review session uses the SAME configured
-        # model_wait dead threshold and /slots swallow probe as the
-        # implementer (the real config_domain.load_config always provides the keys;
-        # the module constants stay the fallback for hand-built
-        # configs).
-        watch=PiWatchOptions(
-            model_wait_dead_seconds=config.model_wait_dead_seconds,
-            model_wait_probe_url=config.model_wait_probe_url,
-            model_wait_probe_seconds=config.model_wait_probe_seconds,
-        ),
-        **extra,
+        config=config, cwd=worktree, ctx=ctx, agent_root=worktree,
+        role=ROLE_REVIEW, extensions=True, started=started,
+        timeout=timeout, log_command=log_command, progress=progress,
     )
     # Issue #1626: the caller records the EXACT body hash this session was
     # rendered against, so a later tick can merge-only without a session.
@@ -956,34 +978,16 @@ def run_ticket_agent(
         command = attachments.with_arguments(
             command, material.images.arguments(),
         )
-        # Startup phase: the provider config is loaded and resolved
-        # before the spawn; a configured provider file is materialized
-        # into the transient dir (Pi's own agent dir otherwise).
-        log_provider_config_loaded(
-            issue_ref=issue_context(source_repo, int(issue["number"])),
-            role=ROLE_TICKET, config=config,
-            elapsed=time.monotonic() - started,
-        )
-        agent_dir = prepare_pi_agent_dir(ticket_dir, config, role=ROLE_TICKET)
-        pi_env = pi_extension_env(config)
-        if env:
-            pi_env.update(env)
-        if agent_dir is not None:
-            pi_env["PI_CODING_AGENT_DIR"] = str(agent_dir)
-        return stream_pi(
-            command, cwd=ticket_dir,
+        # The isolation mode loads exactly one extension: the configured
+        # extension environment belongs to the sessions that load them.
+        return launch_pi_session(
+            command, config=config, cwd=ticket_dir,
             ctx=RunContext(
                 run_id=run_id or config.run_id, issue=int(issue["number"]),
                 branch="-", worktree=Path("-"), source_repo=source_repo,
             ),
-            role=ROLE_TICKET,
-            timeout=timeout,
-            log_command=log_command,
-            progress=progress,
-            pi_env=pi_env or None,
-            watch=PiWatchOptions(
-                model_wait_dead_seconds=config.model_wait_dead_seconds,
-                model_wait_probe_url=config.model_wait_probe_url,
-                model_wait_probe_seconds=config.model_wait_probe_seconds,
-            ),
+            agent_root=ticket_dir, role=ROLE_TICKET,
+            extensions=extension is None, started=started,
+            timeout=timeout, log_command=log_command, progress=progress,
+            env=env,
         )

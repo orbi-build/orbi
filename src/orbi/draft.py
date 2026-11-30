@@ -32,6 +32,7 @@ import logging
 import re
 import subprocess
 import sys
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -83,8 +84,7 @@ from orbi.pi_command import (
     ROLE_TICKET,
     build_pi_command,
 )
-from orbi.pi_process import PiWatchOptions, stream_pi
-from orbi.pi_session import pi_extension_env, prepare_pi_agent_dir
+from orbi.pi_session import launch_pi_session
 from orbi.question import Option
 from orbi.ticket_command import author_login_key, runner_login
 
@@ -291,6 +291,7 @@ def run_draft_session(
     shipped `draft_tools` extension are the whole boundary: the session
     cannot edit, commit or open anything.
     """
+    started = time.monotonic()
     session_root = Path(session_root)
     session_dir = session_root / DRAFT_SESSION_DIR
     session_dir.mkdir(parents=True, exist_ok=True)
@@ -306,29 +307,23 @@ def run_draft_session(
     command = attachments.with_arguments(
         command, attached.arguments() if attached else [],
     )
-    agent_dir = prepare_pi_agent_dir(session_root, config, role=ROLE_SUGGEST)
-    pi_env = pi_extension_env(config)
-    if agent_dir is not None:
-        pi_env["PI_CODING_AGENT_DIR"] = str(agent_dir)
-    pi_env[DRAFT_OUT_ENV] = str(out_path)
-    pi_env[DRAFT_VALIDATE_ENV] = json.dumps(
-        [sys.executable, "-m", DRAFT_VALIDATE_MODULE]
-    )
-    stream_pi(
-        command, cwd=session_root,
+    launch_pi_session(
+        command, config=config, cwd=session_root,
         ctx=RunContext(
             run_id=run_id, issue=0, branch="", worktree=session_root,
             source_repo=repo,
         ),
-        role=ROLE_SUGGEST,
-        timeout=DRAFT_TIMEOUT_SECONDS,
+        # only_extension loads the engine's own draft extension: none of
+        # the CONFIGURED extensions, so their environment stays off too.
+        agent_root=session_root, role=ROLE_SUGGEST, extensions=False,
+        started=started, timeout=DRAFT_TIMEOUT_SECONDS,
         log_command=log_command,
-        pi_env=pi_env,
-        watch=PiWatchOptions(
-            model_wait_dead_seconds=config.model_wait_dead_seconds,
-            model_wait_probe_url=config.model_wait_probe_url,
-            model_wait_probe_seconds=config.model_wait_probe_seconds,
-        ),
+        env={
+            DRAFT_OUT_ENV: str(out_path),
+            DRAFT_VALIDATE_ENV: json.dumps(
+                [sys.executable, "-m", DRAFT_VALIDATE_MODULE]
+            ),
+        },
     )
 
 
@@ -343,6 +338,7 @@ def run_fidelity_session(
     can name where the pass's files are; it answers in stdout, which is the
     revised draft.
     """
+    started = time.monotonic()
     session_root = Path(session_root)
     session_dir = session_root / DRAFT_SESSION_DIR
     session_dir.mkdir(parents=True, exist_ok=True)
@@ -358,25 +354,15 @@ def run_fidelity_session(
     command = attachments.with_arguments(
         command, attached.arguments(text=True) if attached else [],
     )
-    agent_dir = prepare_pi_agent_dir(session_root, config, role=ROLE_TICKET)
-    pi_env = pi_extension_env(config)
-    if agent_dir is not None:
-        pi_env["PI_CODING_AGENT_DIR"] = str(agent_dir)
-    return stream_pi(
-        command, cwd=session_root,
+    return launch_pi_session(
+        command, config=config, cwd=session_root,
         ctx=RunContext(
             run_id=run_id, issue=0, branch="", worktree=session_root,
             source_repo=repo,
         ),
-        role=ROLE_TICKET,
-        timeout=FIDELITY_TIMEOUT_SECONDS,
+        agent_root=session_root, role=ROLE_TICKET, extensions=False,
+        started=started, timeout=FIDELITY_TIMEOUT_SECONDS,
         log_command=log_command,
-        pi_env=pi_env or None,
-        watch=PiWatchOptions(
-            model_wait_dead_seconds=config.model_wait_dead_seconds,
-            model_wait_probe_url=config.model_wait_probe_url,
-            model_wait_probe_seconds=config.model_wait_probe_seconds,
-        ),
     )
 
 
