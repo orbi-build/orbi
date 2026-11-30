@@ -12,13 +12,12 @@ worktree, Runner-owned or secret can be published.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
 from pathlib import Path
 
+from orbi import timestamps
 from orbi.pi_activity import (
     ACTIVITY_KIND_BY_TOOL,
     RUNNER_RUNTIME_EXCLUDES,
-    parse_iso_utc,
 )
 
 # The versioned machine-readable summary block: the run marker followed
@@ -63,14 +62,9 @@ ACTIVITY_KINDS = frozenset(ACTIVITY_KIND_BY_TOOL.values()) | {"analysis"}
 _MAX_TARGET_LENGTH = 500
 
 
-def _format_utc(moment: datetime) -> str:
-    """One UTC ISO-8601 timestamp (seconds precision, the documented form)."""
-    return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-
-
 def utc_now_iso() -> str:
     """The report generation time: UTC ISO-8601, never null."""
-    return _format_utc(datetime.now(timezone.utc))
+    return timestamps.now()
 
 
 def utc_timestamp(value: object) -> str | None:
@@ -79,12 +73,8 @@ def utc_timestamp(value: object) -> str | None:
     An unparseable value is unknown (None): the summary never publishes
     a timestamp it cannot attribute to an event.
     """
-    if not isinstance(value, str) or not value:
-        return None
-    epoch = parse_iso_utc(value)
-    if epoch is None:
-        return None
-    return _format_utc(datetime.fromtimestamp(epoch, timezone.utc))
+    moment = timestamps.parse(value)
+    return None if moment is None else timestamps.format(moment)
 
 
 def _is_runtime_relative_path(relative: str) -> bool:

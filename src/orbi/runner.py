@@ -50,7 +50,7 @@ from pathlib import Path
 # module is importable WITHOUT any reinstall — the #158 incident class
 # is fixed at the root. `refresh_cli_install` lives in `orbi.cli_source`; `runner` imports it like any caller and the
 # preflight stubs keep patching the module global below.
-from orbi import language
+from orbi import language, timestamps
 from orbi import milestone as milestone_bookkeeping
 from orbi import claim, notify, tick_reads, user_summary, waiting_checks
 from orbi import config as config_domain
@@ -851,11 +851,10 @@ def reclaim_released_worktrees(config: config_domain.RunnerConfig, *,
         issue = closed.get((repo_of_slug[slug], number))
         if issue is None:
             continue
-        try:
-            closed_at = datetime.fromisoformat(str(issue["closedAt"]))
-        except (TypeError, ValueError):
-            continue
-        if closed_at.tzinfo is None:
+        closed_at = timestamps.parse(
+            issue.get("closedAt"), require_offset=True,
+        )
+        if closed_at is None:
             continue
         if now - closed_at < retain:
             continue

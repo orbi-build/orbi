@@ -63,7 +63,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TypeVar
 
-from orbi import language
+from orbi import language, timestamps
 from orbi.progress import RUN_MARKER_PATTERN
 # The `/orbi` line grammar lives in its own module (Issue #2221) and is
 # re-exported here: every caller and the tests keep reading it from the
@@ -553,7 +553,7 @@ def cli_caller(login: str, *, now: datetime | None = None) -> dict:
     invocation's UTC stamp (an occurrence, like a comment, is acted on
     once), and the receipt names the CLI instead of a comment URL.
     """
-    stamp = (now or datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    stamp = timestamps.format(now or datetime.now(timezone.utc))
     return {
         "id": f"cli@{stamp}",
         "author": {"login": login},
