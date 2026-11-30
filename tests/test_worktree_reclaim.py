@@ -786,3 +786,117 @@ def test_keep_failed_worktrees_is_host_only():
     from orbi.repo_config import HOST_ONLY_KEYS
 
     assert "keep_failed_worktrees" in HOST_ONLY_KEYS
+
+
+# --- Issue #2397: one module for the worktree lifecycle ---------------------
+#
+# A failed task's scene used to be removed with `shutil.rmtree` followed by a
+# GLOBAL `git worktree prune`. The prune rewrites the one `worktrees/` registry
+# every worktree of the repository shares, so the fresh registration of a
+# worktree another run is creating at that moment can be dropped (the `draft`
+# path documents exactly that damage and never prunes). The scene is now
+# removed with `git worktree remove --force` — its own registration only — and
+# the delivery path never prunes.
+
+
+def test_failed_cleanup_leaves_a_worktree_created_at_the_same_time_valid(
+    tmp_path, monkeypatch,
+):
+    """Acceptance 1: cleanup of one scene while another worktree of the same
+    repository is being created leaves that other worktree valid, and no
+    global `git worktree prune` runs."""
+    repo = _git_repo(tmp_path / "repo")
+    failed = _delivery_worktree(
+        repo, "orbi-owner-repo-issue-4-abc12345",
+        gitops.task_branch("owner/repo", 4),
+    )
+    _seed_failed_scene(failed)
+    other = repo / ".worktrees" / "orbi-owner-repo-issue-5-def67890"
+    other_branch = gitops.task_branch("owner/repo", 5)
+    head = _head(repo)
+    commands = []
+    real_run_command = runner.run_command
+
+    def run(command, **kwargs):
+        commands.append(list(command))
+        if (
+            command == ["git", "worktree", "remove", "--force", str(failed)]
+            and not other.exists()
+        ):
+            # The other run registers ITS worktree exactly while this
+            # cleanup is removing the failed one.
+            subprocess.run(
+                ["git", "worktree", "add", "-q", "-b", other_branch,
+                 str(other), "HEAD"],
+                cwd=repo, check=True, capture_output=True,
+            )
+            (other / "wip.txt").write_text("wip\n", encoding="utf-8")
+        return real_run_command(command, **kwargs)
+
+    monkeypatch.setattr(seam, "run_command", run)
+
+    runner.cleanup_task_worktree(_run_ctx(failed, "abc12345"), repo, keep=False)
+
+    # The cleaned scene and its registration are gone ...
+    assert not failed.exists()
+    assert str(failed) not in _registered(repo)
+    # ... and the worktree created while the cleanup ran is untouched.
+    assert other.is_dir()
+    assert str(other) in _registered(repo)
+    assert _branch_of(other) == other_branch
+    assert _head(other) == head
+    assert (other / "wip.txt").read_text(encoding="utf-8") == "wip\n"
+    assert subprocess.run(
+        ["git", "-C", str(other), "status", "--porcelain"],
+        check=True, capture_output=True, text=True,
+    ).stdout == "?? wip.txt\n"
+    # No global prune ran on the delivery path.
+    assert not any("prune" in command for command in commands)
+
+
+def test_creation_reclaim_and_status_share_the_one_worktree_parser(
+    tmp_path, monkeypatch,
+):
+    """Acceptance 2: one parser feeds creation, reclaim and status.
+
+    For the same repository, `gitops.list_worktrees` is the one reading of
+    `git worktree list --porcelain`: creation (`create_release_worktree`)
+    finds its scene in that set, reclamation decides from it, and the status
+    attributions name exactly its task worktrees.
+    """
+    from orbi import status_observe as observe
+
+    repo = _git_repo(tmp_path / "repo")
+    base_sha = _head(repo)
+    kept = _delivery_worktree(
+        repo, "orbi-owner-repo-issue-21-aaaaaaaa",
+        gitops.task_branch("owner/repo", 21),
+    )
+    released = _delivery_worktree(
+        repo, "orbi-owner-repo-issue-22-bbbbbbbb",
+        gitops.task_branch("owner/repo", 22),
+    )
+    parsed = {entry.path for entry in gitops.list_worktrees(repo)}
+    assert parsed == {repo, kept, released}
+
+    # Creation: the release worktree IS the parser's entry for its branch —
+    # no second worktree is created beside it.
+    assert gitops.create_release_worktree(
+        repo, "owner/repo", 21, "aaaaaaaa", base_sha,
+    ) == kept
+
+    # Status: the attributions name exactly the parsed task worktrees.
+    assert {
+        tree.path for tree in observe.worktree_attributions(repo, "owner/repo")
+    } == parsed - {repo}
+
+    # Reclaim: the closed Issue's scene goes, the open one stays — the two
+    # decisions are the same parser's set.
+    _stub_closed(monkeypatch, _closed(22, hours_ago=100))
+    runner.reclaim_released_worktrees(_config(repo), now=NOW)
+
+    assert not released.exists()
+    assert kept.is_dir()
+    assert {entry.path for entry in gitops.list_worktrees(repo)} == {
+        repo, kept,
+    }

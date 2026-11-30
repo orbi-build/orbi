@@ -45,8 +45,9 @@ def test_process_issue_failure_without_session_still_carries_scene(
             return _gh_api(command, posted)
         if command[:3] == ["gh", "issue", "view"]:
             return json.dumps({"labels": [{"name": "ai-ready"}]})
-        if command[:3] == ["git", "worktree", "prune"]:
-            # Issue #256 terminal cleanup — not a delivery comment.
+        if command[:2] == ["git", "worktree"]:
+            # Issue #256 terminal cleanup (Issue #2397: list + remove, never
+            # a global prune) — not a delivery comment.
             return ""
         calls.append(("comment", (), {"body": command[-1]}))
         return ""
@@ -482,8 +483,9 @@ def test_process_issue_failure_comment_includes_session_scene(monkeypatch, tmp_p
             return _gh_api(command, posted)
         if command[:3] == ["gh", "issue", "view"]:
             return json.dumps({"labels": [{"name": "ai-ready"}]})
-        if command[:3] == ["git", "worktree", "prune"]:
-            # Issue #256 terminal cleanup — not a delivery comment.
+        if command[:2] == ["git", "worktree"]:
+            # Issue #256 terminal cleanup (Issue #2397: list + remove, never
+            # a global prune) — not a delivery comment.
             return ""
         calls.append(("comment", (), {"body": command[-1]}))
         return ""
@@ -540,8 +542,9 @@ def test_process_issue_isolates_scene_lookup_failure(monkeypatch, tmp_path, capl
             return _gh_api(command, posted)
         if command[:3] == ["gh", "issue", "view"]:
             return json.dumps({"labels": [{"name": "ai-ready"}]})
-        if command[:3] == ["git", "worktree", "prune"]:
-            # Issue #256 terminal cleanup — not a delivery comment.
+        if command[:2] == ["git", "worktree"]:
+            # Issue #256 terminal cleanup (Issue #2397: list + remove, never
+            # a global prune) — not a delivery comment.
             return ""
         calls.append(("comment", (), {"body": command[-1]}))
         return ""
