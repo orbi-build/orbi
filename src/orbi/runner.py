@@ -806,13 +806,11 @@ def reclaim_released_worktrees(config: config_domain.RunnerConfig, *,
     }
     candidates: list[tuple[str, int, Path]] = []  # (slug, issue, path)
     active = journal.active_run() or {}
-    listing = run_command(
-        ["git", "worktree", "list", "--porcelain"], cwd=repo_dir,
-    )
-    for line in listing.splitlines():
-        if not line.startswith("worktree "):
-            continue
-        path = Path(line.removeprefix("worktree "))
+    # The one worktree listing (Issue #2397): the parser `gitops` creation,
+    # reclamation and removal all read, never a second parse of the same
+    # `git worktree list --porcelain` output.
+    for entry in gitops.list_worktrees(repo_dir):
+        path = entry.path
         match = _WORKTREE_NAME_PATTERN.match(path.name)
         if (
             worktrees_root not in path.parents
@@ -867,10 +865,10 @@ def reclaim_released_worktrees(config: config_domain.RunnerConfig, *,
     for _closed_at, path in reclaimable[:WORKTREE_RECLAIM_MAX_PER_TICK]:
         try:
             size = _tree_size(path)
-            run_command(
-                ["git", "worktree", "remove", "--force", str(path)],
-                cwd=repo_dir,
-            )
+            # One registration, never a global `git worktree prune`: a
+            # prune would rewrite the registry another run's fresh
+            # worktree is being written into (Issue #2397).
+            gitops.remove_worktree(repo_dir, path)
         except Exception as exc:
             event(
                 "worktree_reclaim_failed", level=logging.WARNING,

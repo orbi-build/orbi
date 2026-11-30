@@ -2,10 +2,20 @@
 
 One leaf for the git data operations the Runner and the extracted modules
 share: the stable delivery naming (`task_branch`,
-`worktree_path`, `latest_run_id`), worktree creation, the base fetch that
-freezes `origin/<base>`, the ancestor checks of the delivery gates, and
-the base-sync lock every fetch that updates the shared remote-tracking
-ref must hold.
+`worktree_path`, `latest_run_id`), the task worktree lifecycle (the one
+listing/parser, creation, removal), the base fetch that freezes
+`origin/<base>`, the ancestor checks of the delivery gates, and the
+base-sync lock every fetch that updates the shared remote-tracking ref
+must hold.
+
+`git worktree add` / `remove` / `list` run HERE and nowhere else (Issue
+#2397): listing, creation and removal of a task worktree are one
+operation each, so every caller agrees about which worktrees exist.
+Removal never runs a GLOBAL `git worktree prune` — the prune rewrites the
+`worktrees/` registry every worktree of the repository shares and can
+drop the fresh entry of a worktree another process is registering at that
+moment — and `git worktree remove` already cleans the registration it
+removes.
 
 The only seam is `orbi.journal.run_command` (Article 3.4); besides
 `journal` this module imports only the pure `failure` leaf, whose
@@ -16,9 +26,11 @@ from __future__ import annotations
 import fcntl
 import logging
 import os
+import shutil
 import subprocess
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from orbi.failure import BaseBranchMissingError
@@ -29,7 +41,6 @@ from orbi.journal import (
     run_command,
     run_git_network_command,
 )
-from orbi.worktree_retention import reclaim_leftover_worktree
 
 LOGGER = logging.getLogger("orbi.gitops")
 
@@ -118,6 +129,51 @@ def latest_run_id(repo_dir: Path, source_repo: str, number: int) -> str | None:
         return None
     newest = max(candidates, key=lambda path: path.stat().st_mtime)
     return newest.name.rsplit("-", 1)[-1]
+
+
+@dataclass(frozen=True)
+class WorktreeEntry:
+    """One registered worktree, as `git worktree list --porcelain` reports it.
+
+    ``branch`` is the checked-out branch's short name, ``None`` for a
+    detached (or prunable) entry.
+    """
+
+    path: Path
+    branch: str | None
+
+
+def parse_worktree_list(output: str) -> list[WorktreeEntry]:
+    """Parse `git worktree list --porcelain` into its worktree entries.
+
+    The ONE reading of that output (Issue #2397): one blank-line separated
+    block per worktree, opened by ``worktree <path>`` and carrying
+    ``branch <ref>`` for its checked-out branch. Creation, reclamation and
+    removal decide from this set, so a second parser can never make them
+    disagree about which worktrees exist.
+    """
+    entries: list[WorktreeEntry] = []
+    for block in output.split("\n\n"):
+        lines = block.splitlines()
+        if not lines or not lines[0].startswith("worktree "):
+            continue
+        branch = None
+        for line in lines[1:]:
+            if line.startswith("branch "):
+                branch = line.removeprefix("branch ").removeprefix(
+                    "refs/heads/",
+                )
+        entries.append(WorktreeEntry(
+            path=Path(lines[0].removeprefix("worktree ")), branch=branch,
+        ))
+    return entries
+
+
+def list_worktrees(repo_dir: Path) -> list[WorktreeEntry]:
+    """The registered worktrees of `repo_dir`, from the one parser."""
+    return parse_worktree_list(run_command(
+        ["git", "worktree", "list", "--porcelain"], cwd=repo_dir,
+    ))
 
 
 def is_ancestor(commit: str, base: str, *, cwd: Path) -> bool:
@@ -274,6 +330,87 @@ def create_worktree(repo_dir: Path, source_repo: str, number: int,
     return path
 
 
+def reclaim_leftover_worktree(repo_dir: Path, branch: str) -> bool:
+    """Remove every leftover worktree still holding *branch* (Issue #2441).
+
+    A re-queued Issue whose previous run left its task worktree behind
+    (the stable branch checked out, never pushed, no PR) is a FRESH
+    claim: the delivery must start on a worktree from the current base,
+    while `git worktree add` refuses a branch checked out elsewhere. Every
+    stale scene is removed — a continuation on the branch registers a
+    second one with `--force` — and then its unpushed local branch, so the
+    caller can create the branch from the frozen base. Returns True when a
+    leftover was removed, False when the branch is not checked out.
+
+    The open-PR/remote-branch scene never reaches this helper (the caller
+    continues on that branch); a failure removing a leftover raises, so
+    the claim fails with the real command error.
+    """
+    leftovers = [
+        entry.path for entry in list_worktrees(repo_dir)
+        if entry.branch == branch
+    ]
+    for leftover in leftovers:
+        remove_worktree(repo_dir, leftover)
+        event(
+            "leftover_worktree_reclaimed", branch=branch,
+            worktree=str(leftover),
+        )
+    if not leftovers:
+        return False
+    # Only once every holder is gone can git delete the branch.
+    run_command(["git", "branch", "-D", branch], cwd=repo_dir)
+    return True
+
+
+def add_detached_worktree(repo_dir: Path, path: Path, commit: str) -> Path:
+    """Add a detached worktree of `commit` — a draft's repository view.
+
+    `--detach` keeps the view off every branch, so a draft can neither
+    move the checkout nor a delivery's worktree, and only the caller's
+    fetch writes shared state. `--force` re-creates over the `prunable`
+    entry a killed draft left at the same path: that local re-creation is
+    the alternative to a GLOBAL `git worktree prune`, which would touch
+    the registry a delivery running at the same time is writing to.
+    """
+    path = Path(path)
+    run_command(
+        ["git", "worktree", "add", "--detach", "--force", str(path), commit],
+        cwd=repo_dir,
+    )
+    return path
+
+
+def remove_worktree(repo_dir: Path, path: Path) -> None:
+    """Remove one task worktree — its own registration, never a prune.
+
+    `git worktree remove --force` deletes the working tree AND its entry in
+    the repository's shared ``worktrees/`` registry, and it touches only
+    THIS worktree. A GLOBAL `git worktree prune` rewrites the whole
+    registry and can drop the fresh entry of a worktree another process is
+    registering at that moment (the reason `draft` never prunes), so the
+    delivery path never runs one — and git cleans the registration on
+    remove, so nothing is left for a prune to clean.
+
+    A path git does not know (its registration is already gone) is only
+    directories and is removed as such; a path that is neither registered
+    nor present is nothing to remove, so a cleanup whose scene a previous
+    pass already removed stays a no-op instead of an error.
+    """
+    path = Path(path)
+    registered = any(
+        os.path.realpath(entry.path) == os.path.realpath(path)
+        for entry in list_worktrees(repo_dir)
+    )
+    if registered:
+        run_command(
+            ["git", "worktree", "remove", "--force", str(path)],
+            cwd=repo_dir,
+        )
+    elif path.is_dir():
+        shutil.rmtree(path)
+
+
 def create_release_worktree(repo_dir: Path, source_repo: str, number: int,
                             run_id: str, release_commit: str) -> Path:
     """Prepare the release worktree at this attempt's verified commit.
@@ -286,16 +423,11 @@ def create_release_worktree(repo_dir: Path, source_repo: str, number: int,
     release commit), then hard-reset it to the commit whose gates just passed.
     """
     branch = task_branch(source_repo, number, run_id)
-    listing = run_command(
-        ["git", "worktree", "list", "--porcelain"], cwd=repo_dir,
+    current_path = next(
+        (entry.path for entry in list_worktrees(repo_dir)
+         if entry.branch == branch),
+        None,
     )
-    current_path: Path | None = None
-    current_branch = f"branch refs/heads/{branch}"
-    for block in listing.split("\n\n"):
-        lines = block.splitlines()
-        if current_branch in lines and lines:
-            current_path = Path(lines[0].removeprefix("worktree "))
-            break
     if current_path is None:
         local = run_command(
             ["git", "branch", "--list", branch], cwd=repo_dir,
