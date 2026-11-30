@@ -800,7 +800,7 @@ def pick_next_delivery(
             hooks=hooks, language_code=repo_language,
             ready_label=dispatch_label,
             status_url=config.status_url if config is not None else None,
-            review_waiting=review_waiting,
+            review_waiting=review_waiting, config=config,
         )
         if selected is not None:
             issue, scene = selected

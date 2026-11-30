@@ -26,6 +26,7 @@ import orbi.comment_trust as comment_trust
 import orbi.runner as runner
 import orbi.pr_verification as pr_verification
 import orbi.resume_verification as resume_verification
+import orbi.human_review as human_review
 import orbi.review_merge as review_merge
 import orbi.run_state as run_state
 import orbi.pi_session as pi_session
@@ -33,7 +34,8 @@ from orbi.run_fields import RunFields
 from orbi import language
 from orbi import progress
 from orbi.delivery_labels import (
-    AWAITING_MERGE_LABEL, IN_PROGRESS_LABEL, PR_OPENED_LABEL, READY_LABEL,
+    AWAITING_MERGE_LABEL, HUMAN_REVIEW_LABEL, IN_PROGRESS_LABEL,
+    PR_OPENED_LABEL, READY_LABEL,
 )
 from orbi import scene as scene_mod
 
@@ -1375,10 +1377,19 @@ def _tick_queue(monkeypatch):
 
     Only the per-tick milestone reconciliation is stubbed: it is a
     bypass sweep with its own tests and it reads the releases API, which
-    this queue has nothing to say about.
+    this queue has nothing to say about. The one `git diff` a gated tick's
+    acceptance checklist reads (Issue #2335) answers `changed_files` — empty
+    by default, so no delivery is a manual wait unless a test says so.
     """
     fake = FakeGh("owner/repo")
-    monkeypatch.setattr(seam, "run_command", fake)
+    fake.changed_files: list[str] = []
+
+    def run(command, **kwargs):
+        if [str(part) for part in command][:2] == ["git", "diff"]:
+            return "\n".join(fake.changed_files)
+        return fake(command, **kwargs)
+
+    monkeypatch.setattr(seam, "run_command", run)
     monkeypatch.setattr(
         claim.milestone_bookkeeping, "milestone_reconcile_due",
         lambda *args, **kwargs: False,
@@ -1458,6 +1469,194 @@ def test_tick_claims_a_ready_issue_before_an_awaiting_merge_delivery(
     repo, issue, scene = _tick(monkeypatch, tmp_path)
     assert (repo, issue["number"]) == ("owner/repo", 2)
     assert scene is None
+
+
+def _gate_config(repo_dir):
+    """The host configuration with the human acceptance gate ON."""
+    return config_domain.RunnerConfig(
+        repo_dir=repo_dir, base_branch="main", human_review_gate=True,
+    )
+
+
+def _human_review_wait(fake, tmp_path, number, *,
+                       changed=("src/app.py",)):
+    """One unconfirmed opened-PR delivery the gate holds (Issue #2335).
+
+    The delivery's own worktree and run state exist (the gate only reads a
+    worktree this deployment holds), the PR head has green checks
+    (`_add_delivery`) and the delivered diff is the gate's own evidence —
+    a source change, so checklist column 2 keeps the intent item and the
+    delivery waits for a person.
+    """
+    _add_delivery(fake, number, PR_OPENED_LABEL)
+    _killed_run_worktree(tmp_path, number, run_id=f"{number:08d}")
+    fake.changed_files = list(changed)
+
+
+def test_tick_skips_a_human_acceptance_wait_for_an_interrupted_restart(
+    monkeypatch, tmp_path, caplog,
+):
+    """Issue #2335 acceptance 1: the same situation as the #1745 policy
+    wait, for the human acceptance gate. An unconfirmed `ai-pr-opened`
+    delivery used to be returned by the opened-PR scan on EVERY tick (the
+    #763 gate is only discovered at dispatch, after the tick is spent), so
+    an interrupted local run — the only other work there is — never got a
+    turn. The known manual wait is skipped in the scan, the restart scan
+    proceeds, and the waiting delivery is left exactly as it was: its
+    label, no confirmation and no review session."""
+    caplog.set_level("INFO")
+    fake = _tick_queue(monkeypatch)
+    _human_review_wait(fake, tmp_path, 1)
+    fake.add_issue(2, title="killed run", labels=(IN_PROGRESS_LABEL,))
+    _killed_run_worktree(tmp_path, 2, run_id="00000002")
+    repo, issue, scene = _tick(
+        monkeypatch, tmp_path, config=_gate_config(tmp_path),
+    )
+    assert (repo, issue["number"]) == ("owner/repo", 2)
+    assert scene is None
+    # The skip is journaled: a tick that passed over a delivery explains
+    # itself (the run's record), and the wait is never confirmed (Issue #2309).
+    assert "reason=scene_human_review_wait" in caplog.text
+    assert fake.issues[1]["labels"] == [PR_OPENED_LABEL]
+
+
+def test_tick_claims_ready_work_before_a_human_acceptance_wait(
+    monkeypatch, tmp_path,
+):
+    """Issue #2335 acceptance 2: with only the unconfirmed delivery and an
+    `ai-ready` Issue, the tick claims the new work — a merge only a person
+    can unblock never holds the queue."""
+    fake = _tick_queue(monkeypatch)
+    _human_review_wait(fake, tmp_path, 1)
+    fake.add_issue(3, title="unrelated work", labels=(READY_LABEL,))
+    repo, issue, scene = _tick(
+        monkeypatch, tmp_path, config=_gate_config(tmp_path),
+    )
+    assert (repo, issue["number"]) == ("owner/repo", 3)
+    assert scene is None
+
+
+def test_tick_publishes_a_lost_checklist_on_the_waiting_tick_once(
+    monkeypatch, tmp_path,
+):
+    """Issue #2336: the PR-open checklist write is a bypass, so a transient
+    failure there leaves the gate waiting for an artifact the Issue never
+    received. The waiting tick IS the scan skip (Issue #2335), so that is
+    where the repair has to happen: a complete read finds the checklist
+    absent and the one writer posts it — PR link and `ai-human-review`
+    instruction included — and the next healthy wait appends nothing."""
+    fake = _tick_queue(monkeypatch)
+    _human_review_wait(fake, tmp_path, 1)
+    fake.add_issue(2, title="killed run", labels=(IN_PROGRESS_LABEL,))
+    _killed_run_worktree(tmp_path, 2, run_id="00000002")
+
+    def checklists() -> list[str]:
+        return [
+            comment["body"] for comment in fake.issues[1]["comments"]
+            if human_review.CHECKLIST_MARKER in comment["body"]
+        ]
+
+    _tick(monkeypatch, tmp_path, config=_gate_config(tmp_path))
+    published = checklists()
+    assert len(published) == 1
+    assert "https://github.com/owner/repo/pull/1" in published[0]
+    assert HUMAN_REVIEW_LABEL in published[0]
+    # The next wait finds the checklist: nothing is appended and the wait
+    # is still never confirmed.
+    _tick(monkeypatch, tmp_path, config=_gate_config(tmp_path))
+    assert checklists() == published
+    assert fake.issues[1]["labels"] == [PR_OPENED_LABEL]
+
+
+def test_tick_reviews_the_wait_once_a_person_confirms(
+    monkeypatch, tmp_path,
+):
+    """Issue #2335 acceptance 3: the wait is a WAIT, not a kill — once a
+    person applies `ai-human-review` the same delivery is the oldest
+    resumable candidate again and the tick reviews it."""
+    fake = _tick_queue(monkeypatch)
+    _human_review_wait(fake, tmp_path, 1)
+    fake.issues[1]["labels"].append(HUMAN_REVIEW_LABEL)
+    repo, issue, scene = _tick(
+        monkeypatch, tmp_path, config=_gate_config(tmp_path),
+    )
+    assert (repo, issue["number"]) == ("owner/repo", 1)
+    assert scene.parsed.run_id == "00000001"
+
+
+def test_tick_reviews_a_green_docs_only_delivery_with_the_gate_on(
+    monkeypatch, tmp_path,
+):
+    """Issue #2335 acceptance 4: not every unlabeled PR is a wait. A green
+    docs-only delivery keeps checklist column 2 EMPTY, so no person owes a
+    confirmation and the scan still returns it."""
+    fake = _tick_queue(monkeypatch)
+    _human_review_wait(fake, tmp_path, 1, changed=("docs/workflow.mdx",))
+    repo, issue, _scene = _tick(
+        monkeypatch, tmp_path, config=_gate_config(tmp_path),
+    )
+    assert (repo, issue["number"]) == ("owner/repo", 1)
+
+
+def test_tick_reviews_a_wait_this_deployment_cannot_prove(
+    monkeypatch, tmp_path,
+):
+    """The skip needs a KNOWN wait: without this deployment's worktree the
+    scan cannot read the checklist, so the delivery keeps its turn and the
+    dispatch layer's gate decides. A missing worktree is never read as
+    "nobody is needed" — and skipping never confirms a delivery."""
+    fake = _tick_queue(monkeypatch)
+    _add_delivery(fake, 1, PR_OPENED_LABEL)
+    fake.changed_files = ["src/app.py"]
+    repo, issue, _scene = _tick(
+        monkeypatch, tmp_path, config=_gate_config(tmp_path),
+    )
+    assert (repo, issue["number"]) == ("owner/repo", 1)
+
+
+def test_tick_reviews_a_wait_whose_pr_read_fails(monkeypatch, tmp_path):
+    """An unreadable PR is not a KNOWN wait: the scan fails open, the
+    delivery keeps its turn and the dispatch layer's gate reads the same
+    facts again. A failed read must never hide a delivery."""
+    fake = _tick_queue(monkeypatch)
+    _human_review_wait(fake, tmp_path, 1)
+    fake.check_read_failure = "Resource not accessible by integration"
+    repo, issue, _scene = _tick(
+        monkeypatch, tmp_path, config=_gate_config(tmp_path),
+    )
+    assert (repo, issue["number"]) == ("owner/repo", 1)
+
+
+def test_tick_reviews_a_wait_whose_pr_left_the_opened_state(
+    monkeypatch, tmp_path,
+):
+    """A terminal PR is no wait either: the skip claims nothing about a
+    delivery it cannot see waiting, so the candidate reaches the ordinary
+    path exactly as it did before #2335."""
+    fake = _tick_queue(monkeypatch)
+    _human_review_wait(fake, tmp_path, 1)
+    fake.prs[1]["state"] = "CLOSED"
+    repo, issue, _scene = _tick(
+        monkeypatch, tmp_path, config=_gate_config(tmp_path),
+    )
+    assert (repo, issue["number"]) == ("owner/repo", 1)
+
+
+def test_tick_reviews_the_wait_with_the_human_review_gate_off(
+    monkeypatch, tmp_path,
+):
+    """The gate is off by default: with it off the delivery carries no
+    manual wait at all, so the scan reads no checklist and returns it
+    exactly as before (Issue #763)."""
+    fake = _tick_queue(monkeypatch)
+    _human_review_wait(fake, tmp_path, 1)
+    repo, issue, _scene = _tick(
+        monkeypatch, tmp_path,
+        config=config_domain.RunnerConfig(
+            repo_dir=tmp_path, base_branch="main",
+        ),
+    )
+    assert (repo, issue["number"]) == ("owner/repo", 1)
 
 
 def test_tick_resumes_an_orphaned_in_progress_issue_before_awaiting_merge(

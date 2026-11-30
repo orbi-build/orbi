@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from orbi import claim_race, language, run_state, scene, user_summary, waiting_checks
-from orbi import review_wait
+from orbi import human_review_gate, review_wait
 from orbi.blocked_comment import post_blocked_comment
 from orbi.delivery_labels import label_name_set
 from orbi import delivery_labels
@@ -65,7 +65,7 @@ def pick_resumable_delivery(
     repo_dir: Path | None = None, *, hooks: ResumeHooks,
     language_code: str, ready_label: str | None = None,
     status_url: str | None = None,
-    review_waiting: list[dict] | None = None,
+    review_waiting: list[dict] | None = None, config=None,
 ) -> tuple[dict, dict] | None:
     """Return the oldest FREE reviewable opened-PR delivery and its scene.
 
@@ -103,15 +103,15 @@ def pick_resumable_delivery(
 
     The candidate rules (held deliveries, the page size, oldest first,
     CI-pending skip) are the shared opened-PR ones documented on
-    `_pick_opened_pr_delivery`; `review_waiting` is the Issue #2305
-    out-list for the skipped candidates that only wait for their checks.
+    `_pick_opened_pr_delivery`; `review_waiting` is the Issue #2305 out-list
+    for check-only waits and `config` the host config the #2335 gate reads.
     """
     ready_label = delivery_labels.queue_label(ready_label)
     return _pick_opened_pr_delivery(
         repo, slot_dir, max_concurrency, repo_dir,
         search_labels=(delivery_labels.FIX_NEEDED_LABEL, delivery_labels.PR_OPENED_LABEL),
         hooks=hooks, language_code=language_code, ready_label=ready_label,
-        status_url=status_url, review_waiting=review_waiting,
+        status_url=status_url, review_waiting=review_waiting, config=config,
     )
 
 
@@ -158,7 +158,7 @@ def _pick_opened_pr_delivery(
     repo_dir: Path | None, *, search_labels: Sequence[str],
     hooks: ResumeHooks, language_code: str,
     ready_label: str | None = None, status_url: str | None = None,
-    review_waiting: list[dict] | None = None,
+    review_waiting: list[dict] | None = None, config=None,
 ) -> tuple[dict, dict] | None:
     """Scan ONE opened-PR label set for the oldest FREE resumable delivery.
 
@@ -337,6 +337,10 @@ def _pick_opened_pr_delivery(
                     reason=f"scene_{found_scene.value}",
                 )
                 continue
+        # Issue #2335: a known human wait must not take the tick (the restart
+        # and ready scans still run; the dispatch gate still enforces it).
+        if human_review_gate.skip(config, repo, issue, found):
+            continue
         # Issue #1473's CI-pending skip (a failure still returns it),
         # Issue #2305's wait report and Issue #2304's note in one call.
         if review_wait.skip_pending_candidate(

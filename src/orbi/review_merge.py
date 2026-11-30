@@ -39,6 +39,7 @@ from pathlib import Path
 from orbi import answer as answer_domain
 from orbi import base_absorb, base_branch_change
 from orbi import config as config_domain
+from orbi import human_review_gate
 from orbi import failure_report, merge_exec, pi_session, review_wait, run_state
 from orbi.blocked_comment import post_blocked_comment
 from orbi.checks import test_status
@@ -1019,35 +1020,28 @@ def _run_review_round(
     # a non-empty column 2, the wait clears the in-flight and queue labels
     # (the opened-PR anchor stays, so the resume scan keeps finding it) and
     # a tick costs no review round. An empty column 2 falls through, and so
-    # does a missing worktree (its recovery stays).
-    if config.human_review_gate and delivery_labels.HUMAN_REVIEW_LABEL not in labels:
-        gate_worktree = worktree_path(
-            config.repo_dir, source_repo, number, run_id,
+    # does a missing worktree (its recovery stays). The resume scan asks the
+    # SAME decision (`human_review_gate`) and skips the delivery, so this is
+    # the enforcement, not the common tick (#2335); that shared decision also
+    # reconciles the wait's checklist, which the PR-open write posted
+    # best-effort only (Issue #2336).
+    if human_review_gate.holds(
+        config, source_repo, number, run_id, labels, pr_url=pr_url,
+        title=title, test_status=test_status(checks),
+    ):
+        # The wait writes ONLY when it changes a label (Issue
+        # #2309): a stale in-flight or queue label is cleared and
+        # nothing is added, so a steady waiting tick writes no label.
+        if delivery_labels.IN_PROGRESS_LABEL in labels or ready_label in labels:
+            apply_label_patch(
+                number, repo=source_repo,
+                event=EVENT_HUMAN_REVIEW_WAITING,
+                ready_label=ready_label,
+            )
+        event(
+            "human_review_waiting", issue=number, pr=pr_url,
         )
-        # Issue #2336: the PR-open checklist write is a bypass, so a
-        # transient failure would leave this wait asking a person to confirm
-        # an artifact the Issue never received. The same writer reconciles
-        # it here: once, only when a complete read shows it absent (#2338).
-        if gate_worktree.is_dir() and run_id and (
-            merge_exec.publish_human_review_checklist(
-                gate_worktree, config, run_id=run_id, pr_url=pr_url,
-                repo=source_repo, issue=number, title=title,
-                test_status=test_status(checks),
-            )
-        ):
-            # The wait writes ONLY when it changes a label (Issue
-            # #2309): a stale in-flight or queue label is cleared and
-            # nothing is added, so a steady waiting tick writes no label.
-            if delivery_labels.IN_PROGRESS_LABEL in labels or ready_label in labels:
-                apply_label_patch(
-                    number, repo=source_repo,
-                    event=EVENT_HUMAN_REVIEW_WAITING,
-                    ready_label=ready_label,
-                )
-            event(
-                "human_review_waiting", issue=number, pr=pr_url,
-            )
-            return None
+        return None
     # The PR is in an opened-PR review state: run the
     # independent review of the frozen PR on the same run
     # `ai-pr-opened` awaits review; `ai-fix-needed`
