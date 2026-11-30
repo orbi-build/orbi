@@ -575,7 +575,14 @@ the opened-PR label stays as the resume anchor, the slot is released, and
 every later tick leaves the label set unchanged, writes no label and starts no
 review session. The wait does
 NOT consume the review-round budget and never touches
-`ai-fix-needed`. A person who confirms the checklist applies
+`ai-fix-needed`. Because that wait is KNOWN before the resume scan returns,
+the claim skips the delivery instead of spending the tick on it: the in-flight
+restart and fresh-claim scans still run, so one person's pending confirmation
+never denies another delivery its turn (Issue #2335). The wait is re-read from
+the delivery's CURRENT evidence on every scan, so a delivery whose column 2
+emptied when its checks passed (a green docs-only change, for example) is
+reviewed immediately — and being skipped is never a confirmation: only the
+label approves a delivery. A person who confirms the checklist applies
 `ai-human-review`, and the next tick reviews and merges the delivery
 exactly as it does today (the verdict binding and
 `--match-head-commit` are untouched).
