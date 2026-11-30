@@ -47,7 +47,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from orbi import issue_material, journal
-from orbi.claim import _repo_scan_keys
+from orbi.effective_config import resolve_repo_context
 from orbi.config import RunnerConfig
 from orbi.delivery_labels import label_names
 from orbi import delivery_labels
@@ -763,7 +763,7 @@ def _build_document(config: RunnerConfig, repo: str, run_id: str,
                 locale, count, size,
             )
             understanding.result()
-        milestone, dispatch_label = _repo_scan_keys(
+        milestone, dispatch_label, _policy = resolve_repo_context(
             config, repo, config.active_milestone,
         )
         try:
@@ -936,7 +936,7 @@ def _has_delivery_label(config: RunnerConfig, repo: str) -> bool:
     Every stage label counts, not just the queue entry the claim removes
     (Issue #2309): `ai-fix-needed`/`ai-blocked` tickets are deliveries too.
     """
-    _milestone, dispatch_label = _repo_scan_keys(
+    _milestone, dispatch_label, _policy = resolve_repo_context(
         config, repo, config.active_milestone,
     )
     labels = list(dict.fromkeys([

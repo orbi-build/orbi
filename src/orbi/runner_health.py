@@ -42,9 +42,8 @@ from orbi.health_state import (
     fresh_state, health_state_path, load_health_state, lock_path as _lock_path,
     save_health_state,
 )
-from orbi.repo_config import (
-    RepoConfigError, load_repo_policy, merged_repo_language,
-)
+from orbi.effective_config import resolve_repo_context
+from orbi.repo_config import merged_repo_language
 from orbi import scheduler
 from orbi.journal import RunIdFilter, event
 from orbi.progress import format_status_comment, run_marker
@@ -500,16 +499,14 @@ def queue_label(config: RunnerConfig, repo: str) -> str:
     """The repository's RESOLVED claim label — the queue entry (Issue #2309).
 
     The stale-pickup check counts QUEUED work, so it reads the label the
-    claim scans read. Fail-open like the claim scans: a malformed policy file
-    falls back to the host value.
+    claim scans read — through the ONE resolver (Issue #2396), never a second
+    copy of the precedence. Fail-open like the claim scans: a malformed
+    policy file falls back to the host value.
     """
-    try:
-        policy = load_repo_policy(config, repo)
-    except RepoConfigError:
-        policy = None
-    if policy is not None and policy.dispatch_label:
-        return policy.dispatch_label
-    return delivery_labels.queue_label(config.dispatch_label)
+    _milestone, dispatch_label, _policy = resolve_repo_context(
+        config, repo, config.active_milestone,
+    )
+    return dispatch_label
 
 
 def run_health_check(config: RunnerConfig, *, run_command) -> list[str]:

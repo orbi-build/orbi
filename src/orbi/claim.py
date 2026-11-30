@@ -44,9 +44,8 @@ from orbi.resume_scan import (
 from orbi import language, review_wait, user_summary
 from orbi.progress import run_marker
 from orbi.release import release_target_milestone
-from orbi.repo_config import (
-    RepoConfigError, RepoPolicy, load_repo_policy, merged_repo_language,
-)
+from orbi.effective_config import resolve_repo_context
+from orbi.repo_config import merged_repo_language
 
 
 # Ready scans: P0 urgent Issues are claimed before
@@ -786,7 +785,7 @@ def pick_next_delivery(
     for repo in repos:
         repo_language = (language.DEFAULT_LANGUAGE if config is None
                          else merged_repo_language(config, repo))
-        milestone, dispatch_label = _repo_scan_keys(
+        milestone, dispatch_label, _policy = resolve_repo_context(
             config, repo, active_milestone,
         )
         _run_preclaim_sweeps(
@@ -834,7 +833,9 @@ def pick_next_delivery(
     for repo in repos:
         repo_language = (language.DEFAULT_LANGUAGE if config is None
                          else merged_repo_language(config, repo))
-        _, dispatch_label = _repo_scan_keys(config, repo, active_milestone)
+        _, dispatch_label, _policy = resolve_repo_context(
+            config, repo, active_milestone,
+        )
         selected = pick_awaiting_merge_delivery(
             repo, slot_dir, max_concurrency,
             repo_dir=config.repo_dir if config is not None else None,
@@ -846,52 +847,6 @@ def pick_next_delivery(
             issue, scene = selected
             return repo, issue, scene
     return None
-
-
-def _repo_scan_keys(
-    config: RunnerConfig | None, repo: str, active_milestone: str | None,
-) -> tuple[str | None, str]:
-    """Resolve one source repo's scan keys from its policy.
-
-    Returns `(active_milestone, dispatch_label)`. The read is fail-open and
-    a malformed repository file is ignored here (host keys keep the scan
-    alive): the claim blocks the Issue with the readable reason instead of
-    silently claiming nothing.
-    """
-    milestone, dispatch_label, _policy = _repo_scan_context(
-        config, repo, active_milestone,
-    )
-    return milestone, dispatch_label
-
-
-def _repo_scan_context(
-    config: RunnerConfig | None, repo: str, active_milestone: str | None,
-) -> tuple[str | None, str, RepoPolicy | None]:
-    """Resolve one source repo's scan keys AND the policy they came from.
-
-    The idle path needs the policy itself to know whether `active_milestone`
-    is landed in the repository file or in the host config, so both are
-    returned from the same read instead of reading the file twice.
-    """
-    if config is None:
-        return active_milestone, delivery_labels.queue_label(), None
-    try:
-        policy = load_repo_policy(config, repo)
-    except RepoConfigError as exc:
-        event(
-            "repo_config_invalid", level=logging.ERROR,
-            repo=repo, reason=exc,
-        )
-        policy = None
-    if policy is None:
-        return active_milestone, delivery_labels.queue_label(), None
-    return (
-        policy.active_milestone
-        if policy.active_milestone is not None
-        else active_milestone,
-        delivery_labels.queue_label(policy.dispatch_label or getattr(config, 'dispatch_label', None)),
-        policy,
-    )
 
 
 def _live_held_deliveries(
@@ -928,7 +883,8 @@ def pick_ready_issue(
     the release + external-takeover fallbacks.
 
     `dispatch_label` and `active_milestone` are resolved from the
-    repository policy before the scan (see `_repo_scan_keys`), `held`
+    repository policy before the scan (see
+    `orbi.effective_config.resolve_repo_context`), `held`
     (the deliveries live co-runners work on) is passed through, and
     `timeout` bounds every scan's read and `raise_on_read_failure`
     decides what a failed read means to the caller: the claim fails open,
@@ -945,7 +901,7 @@ def pick_ready_issue(
     """
     if held is None:
         held = _live_held_deliveries(config)
-    milestone, dispatch_label = _repo_scan_keys(
+    milestone, dispatch_label, _policy = resolve_repo_context(
         config, repo, active_milestone,
     )
     if dispatch_label == delivery_labels.queue_label():
