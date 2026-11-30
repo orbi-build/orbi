@@ -665,8 +665,8 @@ journalctl --user -u orbi@1.service -u orbi@2.service | grep e07383c2
 | `delivery_branch_synced` | 本地交付分支已吸收远端分支已有的提交（Issue #2273） |
 | `delivery_branch_merge_conflict` | 远端已有的交付分支改动与本轮工作冲突，合并已回滚（Issue #2273） |
 | `delivery_branch_push_rejected` | 交付分支在本轮之外被改动，推送被拒绝（Issue #2273） |
-| `delivery_branch_deleted` | 已合并交付的远端 head 分支已删除 |
-| `delivery_branch_delete_failed` | 已合并交付的远端 head 分支删除失败（旁路；合并已经落地） |
+| `delivery_branch_deleted` | 交付的远端 head 分支已删除（合并清理，或 `cancel` 已确认的清理，Issue #2337） |
+| `delivery_branch_delete_failed` | 已合并交付的远端 head 分支删除失败（旁路；合并已经落地——`cancel` 被拒绝时改为失败的回答步骤，Issue #2337） |
 | `worktrees_exclude_added` | 一个 worktrees 路径已加入本地 git exclude |
 | `orbi_exclude_added` | 一个 `.orbi/` 运行时路径已加入本地 git exclude |
 | `runner_runtime_exclude_skipped` | 运行时 exclude 修复被跳过（已正确） |
