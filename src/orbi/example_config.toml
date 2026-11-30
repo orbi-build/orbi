@@ -79,8 +79,9 @@ engine_source_track = "release"
 # allow_stale_runner = false
 # Human acceptance gate. When true, every
 # delivery posts ONE acceptance checklist to the Issue when its PR opens:
-# column 1 = what the run already verified (the real test result and the
-# covered layer); column 2 = the machine-unverifiable minimum derived
+# column 1 = what the run already verified (the checks the PR head's
+# rollup concluded, with a link to the per-job results, and the changed-file
+# count only when the diff could be read); column 2 = the machine-unverifiable minimum derived
 # from the changed paths (business intent, UI visuals and copy, external
 # environment, missing-evidence items). While column 2 is non-empty the
 # review round short-circuits BEFORE any Pi session: `ai-in-progress` and

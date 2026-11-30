@@ -1176,6 +1176,12 @@ def test_e2e_human_review_column2_empty_posts_the_checklist_and_no_message(
     assert len(checklists) == 1
     # The empty column 2 is the target state: no human intervention needed.
     assert "no human intervention needed" in checklists[0]
+    # Issue #2339: the real checklist writer reports the checks the rollup
+    # named and the per-job link — never a code/interface test layer.
+    assert "observed: tests=SUCCESS" in checklists[0]
+    assert f"{PR_URL}/checks" in checklists[0]
+    assert "automated assertions cover" not in checklists[0]
+    assert "Changed files: 1" in checklists[0]
 
 
 def test_e2e_human_review_checklist_failure_is_a_bypass(
