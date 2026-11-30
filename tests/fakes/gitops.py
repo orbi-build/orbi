@@ -382,6 +382,12 @@ class FakeGit:
         key = _key(path)
         self.worktrees[key] = {"branch": branch, "head": sha}
         Path(key).mkdir(parents=True, exist_ok=True)
+        # Real git writes the linked worktree's `.git` pointer file; the
+        # worktree lifecycle reads it (Issue #2541).
+        (Path(key) / ".git").write_text(
+            f"gitdir: {self.repo_dir}/.git/worktrees/{Path(key).name}\n",
+            encoding="utf-8",
+        )
 
     def _reset(self, args: list[str], cwd) -> str:
         if len(args) != 2 or args[0] != "--hard" or cwd is None:
