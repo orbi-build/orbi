@@ -18,13 +18,15 @@ from orbi import config as config_domain
 
 PACKAGE_DIR = Path(__file__).resolve().parent.parent / "src" / "orbi"
 
-# The launchers moved out of `runner.py` by Issue #1262.
+# The launchers moved out of `runner.py` by Issue #1262; every session's
+# ONE launch entry point is here too (Issue #2391).
 LAUNCHERS = (
     "run_pi",
     "prepare_pi_agent_dir",
     "run_review",
     "run_ticket_agent",
     "pi_extension_env",
+    "launch_pi_session",
 )
 
 
