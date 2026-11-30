@@ -1,6 +1,8 @@
 import json
 import logging
+import math
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -131,6 +133,89 @@ def test_run_pi_steering_callback_filters_and_deduplicates(monkeypatch, tmp_path
     assert request.comment_ids == ("new",)
     assert "alice: correct this" in request.context
     assert captured["watch"].steering_check() is None
+
+
+def _steering_check_for(monkeypatch, tmp_path, comments):
+    """Start one run_pi session over `comments`; return its steering check."""
+    monkeypatch.setitem(
+        pi_session.__dict__, "issue_view", lambda *a, **k: _snapshot(comments),
+    )
+    monkeypatch.setitem(pi_session.__dict__, "changed_files", lambda *a, **k: [])
+    monkeypatch.setitem(
+        pi_session.__dict__, "activity_snapshot", lambda *a, **k: None,
+    )
+    captured = {}
+    monkeypatch.setitem(
+        pi_session.__dict__, "stream_pi",
+        lambda command, **kw: captured.update(kw) or "done",
+    )
+    issue = {"number": 2, "title": "title", "body": "body"}
+    assert pi_session.run_pi(
+        issue, RunContext("abc12345", 2, "branch", tmp_path, "owner/repo"),
+        _config(tmp_path),
+    ) == "done"
+    return captured["watch"].steering_check
+
+
+def _same_instant(epoch: float) -> dict[str, str]:
+    """One whole second spelled the ways a producer may spell it."""
+    moment = datetime.fromtimestamp(epoch, timezone.utc)
+    return {
+        "Z": moment.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "+00:00": moment.strftime("%Y-%m-%dT%H:%M:%S+00:00"),
+        "+08:00": moment.astimezone(timezone(timedelta(hours=8))).strftime(
+            "%Y-%m-%dT%H:%M:%S+08:00",
+        ),
+    }
+
+
+def _stamped_comments(forms: dict[str, str]) -> list[dict]:
+    return [
+        {"id": key, "createdAt": stamp, "author": {"login": "alice"},
+         "body": f"correction written as {key}"}
+        for key, stamp in forms.items()
+    ]
+
+
+def test_the_same_instant_in_any_offset_gets_the_same_steering_decision(
+    monkeypatch, tmp_path,
+):
+    """Issue #2398 acceptance 1: a comment stamped in the session's start
+    second is no post-start correction, whichever offset spells it.
+
+    Compared as strings, `…T08:00:00+08:00` sorts after `…T00:00:00Z` and
+    the same instant became a "new" correction while its `Z` spelling was
+    already seen — one instant, two decisions.
+    """
+    started = math.floor(time.time())
+    comments = _stamped_comments(_same_instant(started))
+    check = _steering_check_for(monkeypatch, tmp_path, comments)
+    assert check() is None
+
+
+def test_a_correction_after_the_start_second_steers_in_any_offset(
+    monkeypatch, tmp_path,
+):
+    """The other half of acceptance 1: a post-start comment is a correction
+    whatever offset it is written with."""
+    forms = _same_instant(math.floor(time.time()) + 5)
+    check = _steering_check_for(
+        monkeypatch, tmp_path, _stamped_comments(forms),
+    )
+    request = check()
+    assert request is not None
+    assert request.comment_ids == tuple(forms)
+
+
+def test_a_comment_without_a_usable_stamp_is_never_a_correction(
+    monkeypatch, tmp_path,
+):
+    """No stamp means no trustworthy "after the start" decision (Issue #2398):
+    the comment is decided as seen, never replayed as a correction."""
+    comments = [{"id": "nostamp", "author": {"login": "alice"},
+                 "body": "no timestamp"}]
+    check = _steering_check_for(monkeypatch, tmp_path, comments)
+    assert check() is None
 
 
 def test_run_pi_steering_permission_read_failure_leaves_comment_for_next_poll(

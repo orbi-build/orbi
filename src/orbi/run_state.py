@@ -21,11 +21,10 @@ import dataclasses
 import json
 import logging
 import os
-import time
 from enum import Enum
 from pathlib import Path
 
-from orbi import github, scene, terminal_stops
+from orbi import github, scene, terminal_stops, timestamps
 from orbi.delivery_scene import RunContext
 from orbi.comment_trust import trusted_comments
 from orbi.github import (
@@ -240,7 +239,7 @@ def write_run_state(ctx: RunContext) -> None:
         "repo": ctx.source_repo,
         "branch": ctx.branch,
         "worktree": str(ctx.worktree),
-        "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "created_at": timestamps.now(),
     }
     path = run_state_path(ctx.worktree)
     try:
