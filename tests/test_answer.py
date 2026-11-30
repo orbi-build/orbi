@@ -56,6 +56,15 @@ CRITERION = "A saved note keeps its tag after a reload"
 # GitHub's own sentence for a branch DELETE the token may not perform; the
 # fixture the ticket's boundary check injects (Issue #2337).
 DELETED_REFUSED = "HTTP 403: action refused (fixture)"
+# A 422 is GitHub's answer both for "Reference does not exist" (the branch is
+# gone, the cancel succeeded) and for a refusal to delete a protected branch
+# or one a ruleset restricts; only the wording tells them apart (Issue #2524).
+DELETE_REFUSALS = [
+    DELETED_REFUSED,
+    "gh: Cannot delete protected branch 'orbi/acme-app-issue-100' (HTTP 422)",
+    "gh: Cannot delete this branch; a repository ruleset restricts it "
+    "(HTTP 422)",
+]
 
 # The stop question a review deadlock or an external contribution asks: a
 # closed choice with the four actions, one of them naming the external PR.
@@ -327,8 +336,13 @@ def _interrupted(gh: FakeGh, cut: str):
     return run
 
 
-def _refused_branch_delete(gh: FakeGh, message: str = DELETED_REFUSED):
-    """The gh seam whose branch DELETE is refused by GitHub."""
+def _branch_delete_answer(gh: FakeGh, message: str = DELETED_REFUSED):
+    """The gh seam whose branch DELETE GitHub answers with `message`.
+
+    The answer is either a refusal (a 403, or a 422 for a protected branch
+    or a ruleset) or the "already gone" one (a 404, or a 422 saying
+    "Reference does not exist").
+    """
     def run(command, **kwargs):
         if _starts_with(command, ["gh", "api", "-X", "DELETE"]):
             raise subprocess.CalledProcessError(
@@ -397,21 +411,24 @@ def test_a_cancel_replay_after_its_pr_closed_deletes_the_branch(
     assert "https://github.com/acme/app/pull/9" in successes(gh)[0]
 
 
+@pytest.mark.parametrize("refusal", DELETE_REFUSALS)
 def test_a_denied_branch_delete_keeps_the_issue_open(
-    monkeypatch, tmp_path,
+    monkeypatch, tmp_path, refusal,
 ):
-    """Issue #2337: a known cleanup failure is never a success receipt.
+    """Issue #2337 / #2524: a known cleanup failure is never a success receipt.
 
     `delete_merged_delivery_branch` is deliberately best-effort (its merge
     already landed); a cancel closes the ticket on the strength of the same
     cleanup, so the denied DELETE is the failed step's receipt and the
-    Issue keeps its scan label for the operator to repair.
+    Issue keeps its scan label for the operator to repair. The 422 refusals
+    (protected branch, ruleset) are denials too: the branch is still there,
+    so the receipt reports the refusal, never a delete that did not happen.
     """
     gh = _gh(monkeypatch)
     gh.add_pr(9, head="orbi/acme-app-issue-100")
     stopped_ticket(gh, internal_choice())
     post(gh, action="cancel", value="cancel")
-    monkeypatch.setattr(seam, "run_command", _refused_branch_delete(gh))
+    monkeypatch.setattr(seam, "run_command", _branch_delete_answer(gh, refusal))
 
     tick(monkeypatch, tmp_path, gh)
 
@@ -424,7 +441,33 @@ def test_a_denied_branch_delete_keeps_the_issue_open(
     ]
     assert len(failures) == 1
     assert "delete the delivery branch" in failures[0]
-    assert DELETED_REFUSED in failures[0]
+    assert refusal in failures[0]
+
+
+@pytest.mark.parametrize("missing", [
+    "gh: Reference does not exist (HTTP 404)",
+    "gh: Reference does not exist (HTTP 422)",
+])
+def test_a_cancel_over_an_already_gone_branch_still_closes(
+    monkeypatch, tmp_path, missing,
+):
+    """Issue #2524: the "already gone" 404/422 stays the desired end state.
+
+    GitHub's own head-branch auto-delete can remove the ref first; that
+    delete did not happen here, but the ticket's cleanup is complete, so
+    the cancel closes with its one success receipt.
+    """
+    gh = _gh(monkeypatch)
+    gh.add_pr(9, head="orbi/acme-app-issue-100")
+    stopped_ticket(gh, internal_choice())
+    post(gh, action="cancel", value="cancel")
+    monkeypatch.setattr(seam, "run_command", _branch_delete_answer(gh, missing))
+
+    tick(monkeypatch, tmp_path, gh)
+
+    assert gh.issues[TICKET]["state"] == "closed"
+    assert "orbi/acme-app-issue-100" not in gh.deleted_branches
+    assert len(successes(gh)) == 1
 
 
 def test_the_same_cleanup_finishes_once_the_operator_repairs_access(
@@ -435,7 +478,7 @@ def test_the_same_cleanup_finishes_once_the_operator_repairs_access(
     gh.add_pr(9, head="orbi/acme-app-issue-100")
     stopped_ticket(gh, internal_choice())
     post(gh, action="cancel", value="cancel")
-    monkeypatch.setattr(seam, "run_command", _refused_branch_delete(gh))
+    monkeypatch.setattr(seam, "run_command", _branch_delete_answer(gh))
     tick(monkeypatch, tmp_path, gh)
 
     monkeypatch.setattr(seam, "run_command", gh)
