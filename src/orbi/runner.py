@@ -82,6 +82,13 @@ from orbi.delivery_scene import (
     body_markers,
     classify,
 )
+# The ONE effective-config fusion (Issue #2522): re-exported here because
+# this module is the dispatch's entry point, and the idle/release paths and
+# their tests read it as `runner.resolve_source_base_branch`.
+from orbi.effective_config import (
+    repository_base_branch,
+    resolve_source_base_branch,
+)
 from orbi.repo_config import (
     REPO_CONFIG_PATH,
     RepoConfigError,
@@ -90,7 +97,6 @@ from orbi.repo_config import (
     read_repo_config,
     read_repo_config_at,
     repo_config_audit,
-    resolve_policy,
 )
 from orbi.progress import (
     LiveProgressThrottle,
@@ -404,44 +410,15 @@ def _handle_stop(signum: int, frame: object) -> None:
     _stop_delivery(signum)
 
 
-def repository_base_branch(config: config_domain.RunnerConfig, source_repo: str) -> str:
-    """The fallback base branch of one source repo.
-
-    A repository config that omits `base_branch` falls back to its
-    `[[repositories]]` entry's `base_branch` when one matches the source
-    repo, else the host `base_branch`.
-    """
-    for repo in config.repositories:
-        if repo.get("github") == source_repo:
-            return repo["base_branch"]
-    return config.base_branch
-
-
-def resolve_source_base_branch(config: config_domain.RunnerConfig, source_repo: str,
-                               policy: RepoPolicy | None) -> config_domain.RunnerConfig:
-    """Fuse one source repo's base branch unconditionally: the
-    `[[repositories]]` entry fallback first, then the repository
-    policy's override when a policy file exists. Every consumer
-    (dev path AND the release state machine) reads `config.base_branch`
-    and must never re-derive it from the raw entry — the raw entry
-    skips the policy layer."""
-    fused = replace(
-        config,
-        base_branch=repository_base_branch(config, source_repo),
-    )
-    if policy is None:
-        return fused
-    return resolve_policy(fused, policy)
-
-
 def apply_repo_policy(config: config_domain.RunnerConfig, source_repo: str,
                       policy: RepoPolicy) -> config_domain.RunnerConfig:
-    """Resolve one repo's policy over the host fallback."""
-    fallback = replace(
-        config,
-        base_branch=repository_base_branch(config, source_repo),
-    )
-    return resolve_policy(fallback, policy)
+    """Resolve one repo's policy over the host fallback.
+
+    The same ONE fusion as `resolve_source_base_branch`, for a caller that
+    already holds a validated policy (never a second implementation of it —
+    Issue #2522).
+    """
+    return resolve_source_base_branch(config, source_repo, policy)
 
 
 def previous_repo_config_sha(number: int, source_repo: str) -> str | None:

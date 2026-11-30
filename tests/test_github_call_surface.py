@@ -13,7 +13,9 @@ take the callers' side of that contract:
 4. a Milestone that is only present CLOSED is not a ready target for
    draft, suggest and `/orbi milestone` alike;
 5. a 403 that merely SAYS "not found" is not a 404 anywhere, a status-only
-   404 is missing for all, and a ref delete answered 422 is already gone.
+   404 is missing for all, and a ref delete is already gone only when it
+   answers 404 or 422 "Reference does not exist" (#2524); the same 422 also
+   carries a protected-branch or ruleset refusal, which leaves the branch.
 
 Every fake sits at the ONE subprocess seam (`seam.run_command`) — the
 callers' real argv and the adapter's real parsing are exercised.
