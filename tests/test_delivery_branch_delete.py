@@ -199,6 +199,60 @@ def test_strict_delete_counts_an_already_missing_ref_as_success(
     ) is True
 
 
+# GitHub answers 422 for two different things: "Reference does not exist"
+# (the desired end state) and a refusal to delete a protected branch or one a
+# ruleset restricts (Issue #2524). These are gh's own sentences for the
+# refusal, which never means the branch is gone.
+PROTECTED_BRANCH_REFUSAL = (
+    "gh: Cannot delete protected branch 'orbi/o-r-issue-7' (HTTP 422)"
+)
+RULESET_REFUSAL = (
+    "gh: Cannot delete this branch; a repository ruleset restricts it "
+    "(HTTP 422)"
+)
+DELETE_REFUSALS = [PROTECTED_BRANCH_REFUSAL, RULESET_REFUSAL]
+
+
+@pytest.mark.parametrize("refusal", DELETE_REFUSALS)
+def test_strict_delete_raises_on_a_protected_branch_refusal(monkeypatch, refusal):
+    """Issue #2524: a 422 refusal is not "the reference is already gone".
+
+    A cancel closes its ticket on this cleanup, so a protected-branch or
+    ruleset refusal must raise (with GitHub's own sentence, which the failed
+    receipt carries) instead of reporting a delete that did not happen.
+    """
+    error = subprocess.CalledProcessError(1, ["gh", "api"], stderr=refusal)
+    monkeypatch.setattr(seam, "run_command", _raising(error))
+    with pytest.raises(subprocess.CalledProcessError) as raised:
+        branch_reclaim.require_delivery_branch_deleted(
+            "o/r", "orbi/o-r-issue-7",
+        )
+    assert refusal in str(raised.value.stderr)
+
+
+@pytest.mark.parametrize("refusal", DELETE_REFUSALS)
+def test_a_refused_422_delete_warns_and_still_merges(
+    monkeypatch, tmp_path, caplog, refusal,
+):
+    """Issue #2524: the merge cleanup warns, because the merge already landed.
+
+    The branch's real state is what the log reports: the refused 422 is a
+    delete FAILURE, never the "already deleted" success line.
+    """
+    fake, calls = _merge_fake(delete_error=subprocess.CalledProcessError(
+        1, ["gh", "api"], stderr=refusal,
+    ))
+    monkeypatch.setattr(seam, "run_command", fake)
+    with caplog.at_level(logging.INFO, logger=LOGGER_NAME):
+        pr = merge_exec.merge_gate(
+            tmp_path, _orbi_pr(), "main", repo_dir=tmp_path, source_repo="o/r", language_code="en",
+        )
+    assert pr["merged"] is True
+    assert _delete_calls(calls) != []
+    assert "delivery_branch_delete_failed" in caplog.text
+    assert "delivery_branch_deleted" not in caplog.text
+
+
 def test_strict_delete_raises_on_a_denied_delete(monkeypatch):
     """A cancel closes its ticket on this cleanup, so a refusal must raise."""
     error = subprocess.CalledProcessError(
