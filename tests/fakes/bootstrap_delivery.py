@@ -581,6 +581,11 @@ def fake_deliver_run(command, **kwargs):
         # (Issue #2423: one merge implementation for gate, review tick and
         # closeout).
         return FAKE_HEAD_TREE_SHA
+    if (command[:2] == ["git", "rev-parse"]
+            and command[2].startswith("refs/remotes/origin/")):
+        # The push leaf reads the head the delivery-branch fetch just wrote
+        # (Issue #2530).
+        return FAKE_HEAD_SHA
     if command[:3] == ["git", "merge", "origin/main"]:
         return ""
     if command[:3] == ["git", "merge", "--abort"]:

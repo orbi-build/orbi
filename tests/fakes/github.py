@@ -1248,6 +1248,28 @@ def install_broken_push(monkeypatch, *, stderr: str,
     install_rejected_push(monkeypatch, stderr=stderr, returncode=returncode)
 
 
+def install_push_hook(monkeypatch, hook) -> None:
+    """Run every network git command for real; call *hook(command)* before
+    each `git push` (Issue #2530).
+
+    A hook may raise to reject that push (the callable receives the push
+    argv), so a test can advance the remote branch between the closeout's
+    absorb and its push, or reject the one bounded retry, without stubbing
+    Git itself. The patch site lives in `tests/fakes/` (the boundary fake
+    contract), so an internal test file adds no new coupling.
+    """
+    from seam import seam
+
+    real = seam.run_git_network_command
+
+    def run(command, **kwargs):
+        if command[0] == "git" and command[1] == "push":
+            hook(command)
+        return real(command, **kwargs)
+
+    monkeypatch.setattr(seam, "run_git_network_command", run)
+
+
 def install_rejected_delivery_push(monkeypatch, *, stderr: str,
                                    returncode: int = 1) -> None:
     """Reject the delivery `git push` while every other Git command runs.

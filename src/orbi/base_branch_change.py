@@ -96,7 +96,8 @@ def adopt_configured_base(
     )
     head = run_command(["git", "rev-parse", "HEAD"], cwd=worktree)
     absorbed, _base_sha = delivery_push.absorb_origin_base(
-        worktree, configured_base_branch, branch, pr=number, head=head,
+        worktree, configured_base_branch, branch, repo_dir=repo_dir,
+        pr=number, head=head,
     )
     # This tick's own push joins the engine push history (Issue #833), so
     # the merge record never counts the base merge as an outside push.

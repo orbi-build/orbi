@@ -215,7 +215,7 @@ def merge_gate(worktree: Path, pr: dict, base_branch: str,
         try:
             absorbed_head, base_sha = delivery_push.absorb_origin_base(
                 worktree, base_branch, pr["head_ref"],
-                pr=pr["number"], head=pr["head_oid"],
+                repo_dir=repo_dir, pr=pr["number"], head=pr["head_oid"],
             )
         except delivery_push.BaseMergeConflict as exc:
             # The merge was rolled back (the absorb logs the conflict).

@@ -117,7 +117,7 @@ def absorb_red_behind_head(
         ))
     head, base_sha = delivery_push.absorb_origin_base(
         worktree, base_branch, pr["head_ref"],
-        pr=pr["number"], head=pr["head_oid"],
+        repo_dir=repo_dir, pr=pr["number"], head=pr["head_oid"],
     )
     # This tick's own push joins the engine push history (Issue #833), so
     # the merge record never counts the base merge as an outside commit.
