@@ -31,7 +31,6 @@ from orbi.failure import REASON_CODES, redact_local_paths
 from orbi import comment_format
 from orbi.github import issue_comments
 from orbi.runner_marker import runner_fingerprint  # noqa: F401
-from orbi import comment_format
 from orbi.journal import (
     LOGGER,
     RUN_ID_PATTERN,
