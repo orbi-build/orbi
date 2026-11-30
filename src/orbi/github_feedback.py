@@ -2,7 +2,7 @@
 
 Split out of `orbi.github` once that leaf crossed the 1,000-line cap. The
 `gh` reads and the auth identity helpers (`pr_view`, `pr_number`,
-`authenticated_github_login`, `strip_bot_suffix`) stay in `orbi.github`;
+`authenticated_github_login`, `normalize_login`) stay in `orbi.github`;
 this module imports them one way. `orbi.github` never imports this module
 back, so the adapter stays a leaf and the runtime import graph stays acyclic.
 The ONE delivery rollup read moved to `orbi.review_wait` (Issue #2305: it
@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from orbi.github import (
     authenticated_github_login,
-    strip_bot_suffix,
+    normalize_login,
 )
 from orbi.review_wait import pr_delivery_head_rollup
 
@@ -41,11 +41,11 @@ def _normalize_pr_feedback_item(item: dict) -> dict:
 
 def normalize_pr_feedback(items: list[dict]) -> list[dict]:
     """Normalize PR feedback and exclude the delivery identity."""
-    identity = strip_bot_suffix(authenticated_github_login())
+    identity = normalize_login(authenticated_github_login())
     normalized = [_normalize_pr_feedback_item(item) for item in items]
     return [
         item for item in normalized
-        if strip_bot_suffix(item["author"]["login"] or "") != identity
+        if normalize_login(item["author"]["login"] or "") != identity
     ]
 
 

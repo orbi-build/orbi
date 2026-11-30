@@ -78,8 +78,8 @@ from orbi.github import (
     authenticated_github_login,
     issue_comments,
     list_issues,
+    normalize_login,
     repository_permission,
-    strip_bot_suffix,
 )
 from orbi.journal import JOURNAL_EVENTS, event
 
@@ -111,30 +111,15 @@ def is_runner_comment(comment: object) -> bool:
     return isinstance(body, str) and RUNNER_COMMENT_MARKER in body
 
 
-# The App prefix gh puts on an author login. A real call against a ticket
-# this runner opened reads {"is_bot": true, "login": "app/orbi-build"} from
-# the issue view author field, while the SAME credential's comments and
-# auth status say "orbi-build" / "orbi-build[bot]": three shapes, one
-# account. Author comparisons normalize the shapes first (Issue #1927).
-API_LOGIN_PREFIX = "app/"
-
-
-def login_key(login: str) -> str:
-    """The comparable form of one GitHub account login."""
-    if login.startswith(API_LOGIN_PREFIX):
-        login = login[len(API_LOGIN_PREFIX):]
-    return strip_bot_suffix(login)
-
-
 def runner_login() -> str:
     """The comparable login of the account this Runner's credential is."""
-    return login_key(authenticated_github_login())
+    return normalize_login(authenticated_github_login())
 
 
 def author_login_key(comment: object) -> str | None:
     """The comparable login of a comment's author, or None."""
     login = comment_author_login(comment)
-    return login_key(login) if login else None
+    return normalize_login(login) if login else None
 
 
 def runner_receipt(comments: list[dict], receipt: str) -> bool:

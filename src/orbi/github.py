@@ -855,15 +855,25 @@ def authenticated_github_login() -> str:
     return active_account
 
 
-def strip_bot_suffix(login: str) -> str:
-    """Drop the optional ``[bot]`` suffix from an App login.
+# The App prefix gh puts on an Issue author login. A real call against a
+# ticket this runner opened reads {"is_bot": true, "login": "app/orbi-build"}
+# from the issue view author field, while the SAME credential's comments and
+# auth status say "orbi-build" / "orbi-build[bot]": three shapes, one account
+# (Issue #1927).
+API_LOGIN_PREFIX = "app/"
 
-    REST's ``user.login`` keeps the ``[bot]`` suffix the App credential
-    carries, while a GraphQL ``author.login`` (the PR conversation read,
-    ``pr_comments``) reports it without. Both shapes name the same App
-    credential, so the suffix is normalized away before comparison — the
-    Issue comments themselves arrive from the one REST read (Issue #2406).
+
+def normalize_login(login: str) -> str:
+    """The comparable form of one GitHub account login (Issues #1927, #2408).
+
+    GitHub names one App credential three ways: REST's ``user.login`` keeps
+    the ``[bot]`` suffix, a GraphQL ``author.login`` reports it without, and
+    the issue view author field carries the ``app/`` prefix. Every author
+    comparison (comment trust, clarify stop, claim race, PR feedback) reads
+    this ONE implementation, so all three shapes name the same account.
     """
+    if login.startswith(API_LOGIN_PREFIX):
+        login = login[len(API_LOGIN_PREFIX):]
     return login[:-5] if login.endswith("[bot]") else login
 
 

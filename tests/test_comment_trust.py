@@ -159,6 +159,20 @@ def test_a_collaborator_with_write_access_is_trusted(fake_gh):
     assert "a writer's note" in block
 
 
+def test_both_runner_login_spellings_are_the_runner_itself(permissions):
+    """app/<login> and <login>[bot] name the active credential (Issue #2408).
+
+    The issue view reports an App author as app/orbi-bot, a REST comment
+    login keeps the [bot] suffix, and the credential's own login has
+    neither: every spelling must pass the own-account fallback even though
+    GitHub reports no repository permission for it.
+    """
+    for login in ("app/orbi-bot", "orbi-bot[bot]", "orbi-bot"):
+        assert comment_trust.comment_is_trusted(
+            _comment("mine", login=login), repo=REPO,
+        ) is True
+
+
 def test_an_unknown_login_shares_the_404_no_access_answer(fake_gh):
     """Acceptance 3, the 404 leg: no access, and the comment is skipped."""
     fake_gh.add_issue(5)
