@@ -39,9 +39,9 @@ from orbi.github import (
     run_gh_read_command,
 )
 from orbi.journal import run_command
-from orbi.release_git import RELEASE_VERSION_FILE_OPTIONS
 from orbi.repo_config import RepoConfigError, RepoPolicy, read_repo_config
 from orbi.ticket_command import CommandSpec, TicketCommandError
+from orbi.version_file import detect_version_file
 
 
 _ACTIVE_MILESTONE_LINE_RE = re.compile(
@@ -231,26 +231,23 @@ def _read_release_ticket_template(repo: str, base_branch: str) -> str | None:
 
 
 def _detect_version_file(repo: str, base_branch: str) -> str | None:
-    """Detect the repository's version file from the base-branch tree."""
+    """The base tree's version file (Issue #2402); a read failure raises."""
+    endpoint = f"repos/{repo}/git/trees/{quote(base_branch, safe='')}"
     try:
-        raw = run_gh_read_command([
-            "gh", "api",
-            f"repos/{repo}/git/trees/{quote(base_branch, safe='')}",
-        ], timeout=30, failure_log_level=logging.DEBUG)
-        data = json.loads(raw)
-    except Exception:
-        return None
-    tree = data.get("tree") if isinstance(data, dict) else None
-    if not isinstance(tree, list):
-        return None
-    names = {
-        entry.get("path") for entry in tree
-        if isinstance(entry, dict) and isinstance(entry.get("path"), str)
-    }
-    for candidate in RELEASE_VERSION_FILE_OPTIONS:
-        if candidate != "none" and candidate in names:
-            return candidate
-    return None
+        data = json.loads(run_gh_read_command(
+            ["gh", "api", endpoint], timeout=30, failure_log_level=logging.DEBUG))
+        tree = data["tree"]
+        if not isinstance(tree, list):
+            raise TypeError("the tree listing is not a list")
+        names = [
+            entry.get("path") for entry in tree
+            if isinstance(entry, dict) and isinstance(entry.get("path"), str)
+        ]
+    except Exception as exc:
+        raise RuntimeError(
+            f"version_file_read_failed; fix=the GitHub read of {endpoint} "
+            f"failed ({exc}); retry the command") from exc
+    return detect_version_file(names)
 
 
 def _ensure_command_milestone(repo: str, version: str) -> None:

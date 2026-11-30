@@ -1248,7 +1248,10 @@ the three deterministic steps documented above.
   default `false`) the behavior is unchanged from before #856.
 - If the `/milestone` release-ticket step cannot resolve `version_file`, the
   notice gets the `version_file_unresolved` receipt naming the fix; set
-  `version_file` (or `"none"`) and reply again.
+  `version_file` (or `"none"`) and reply again. A failed GitHub read of the
+  base branch's tree (timeout, permission) is its own
+  `version_file_read_failed` receipt — retry the command; it is never reported
+  as a missing version file.
 
 ## Public surface
 

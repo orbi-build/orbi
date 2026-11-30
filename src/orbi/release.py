@@ -36,6 +36,7 @@ from orbi.github import (
 from orbi.gitops import is_ancestor
 from orbi.journal import event, run_command
 from orbi.release_git import RELEASE_VERSION_FILE_OPTIONS, RELEASE_VERSION_TAG_RE
+from orbi.version_file import detect_version_file
 
 if TYPE_CHECKING:
     # Annotation-only: this module imports `orbi.runner` never — the
@@ -112,14 +113,10 @@ def resolve_release_declaration(
     base_branch = config.base_branch
     version_file = overrides.get("version_file")
     if version_file is None:
-        root_entries = set(run_command(
+        root_entries = run_command(
             ["git", "ls-tree", "--name-only", release_commit], cwd=repo_dir,
-        ).splitlines())
-        version_file = next(
-            (candidate for candidate in RELEASE_VERSION_FILE_OPTIONS
-             if candidate != "none" and candidate in root_entries),
-            None,
-        )
+        ).splitlines()
+        version_file = detect_version_file(root_entries)
         if version_file is None:
             raise ValueError(
                 "release version file could not be detected in the frozen "
