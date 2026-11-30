@@ -29,7 +29,7 @@ from orbi.delivery_labels import label_name_set, label_patch
 from orbi import delivery_labels
 from orbi.journal import LOGGER, event, run_command, single_line
 from orbi.milestone_errors import MilestoneReconcileError, classify_milestone_error
-from orbi.progress import format_status_comment
+from orbi.comment_format import format_status_comment
 
 GH_READ_MAX_ATTEMPTS = 3
 GH_READ_BACKOFF_SECONDS = 1
@@ -736,37 +736,6 @@ def comment_issue(number: int, *, repo: str, body: str) -> str:
     return run_gh_write_command(command, already_applied=already_posted).strip()
 
 
-def issue_comment_rest_id(
-    number: int, *, repo: str, node_id: str,
-) -> int:
-    """Resolve a GraphQL Issue-comment node id to its REST numeric id.
-
-    ``gh issue view --json comments`` exposes GraphQL node ids, while the
-    REST PATCH route used by ``update_issue_comment`` requires ``id``.
-    """
-    raw = run_gh_read_command([
-        "gh", "api", f"repos/{repo}/issues/{number}/comments",
-        "--paginate", "--slurp",
-    ], timeout=30)
-    data = json.loads(raw)
-    pages = data if isinstance(data, list) else []
-    comments = (
-        [comment for page in pages if isinstance(page, list)
-         for comment in page if isinstance(comment, dict)]
-        if any(isinstance(page, list) for page in pages)
-        else [comment for comment in pages if isinstance(comment, dict)]
-    )
-    for comment in comments:
-        if comment.get("node_id") == node_id:
-            comment_id = comment.get("id")
-            if isinstance(comment_id, int) and not isinstance(comment_id, bool):
-                return comment_id
-            break
-    raise ValueError(
-        f"REST comment id not found for GraphQL node id {node_id!r}"
-    )
-
-
 def update_issue_comment(comment_id: int, *, repo: str, body: str) -> None:
     """Patch one Issue comment in place (Issue #825's repeat counter).
 
@@ -782,26 +751,48 @@ def update_issue_comment(comment_id: int, *, repo: str, body: str) -> None:
     ])
 
 
-def issue_comments(number: int, *, repo: str) -> list[dict]:
-    """Return the Issue's comment history (oldest first) from GitHub.
+def issue_comments(
+    number: int, *, repo: str,
+    command_runner: Callable[..., str] | None = None,
+) -> list[dict]:
+    """Return the Issue's whole comment history (oldest first).
 
-    ``gh issue view --json comments`` returns a top-level object with a
-    ``comments`` array; each comment carries its author, which is what
-    the trust decision reads (`orbi.comment_trust`, Issue #1806). The
-    ``authorAssociation`` field rides along: it is the viewer's view of
-    the author's membership and decides nothing.
+    The ONE comment read (Issue #2406): GitHub serves comments 30 per
+    REST page, so `--paginate` follows every page and `--slurp` wraps the
+    pages into one array of arrays that a single `json.loads` can read (a
+    bare `--paginate` concatenates several JSON arrays into one document
+    no parser accepts). Each REST record is normalized to the shape every
+    reader uses (`author`, `createdAt`, `authorAssociation`), so the
+    progress publisher, the trust scan and the steering poll read the
+    same complete list. `command_runner` is the publisher's existing gh
+    seam; everything else takes the shared read seam.
     """
     raw = run_gh_read_command([
-        "gh", "issue", "view", str(number), "--repo", repo,
-        "--json", "comments",
-    ], timeout=30)
-    data = json.loads(raw)
-    if not isinstance(data, dict):
-        raise ValueError("issue view must be a JSON object")
-    comments = data.get("comments")
-    if not isinstance(comments, list):
-        raise ValueError("issue comments must be a JSON array")
-    return comments
+        "gh", "api", f"repos/{repo}/issues/{number}/comments",
+        "--paginate", "--slurp",
+    ], timeout=30, command_runner=command_runner)
+    return [
+        _issue_comment(comment)
+        for comment in parse_paginated_issue_array(raw)
+    ]
+
+
+def _issue_comment(comment: dict) -> dict:
+    """Normalize one REST Issue comment to the shared reader shape.
+
+    REST names the author `user` and the stamps `created_at`/
+    `author_association`; every reader was written against the GraphQL
+    names (`author`, `createdAt`, `authorAssociation`). The REST fields
+    stay on the record, and an already-GraphQL-shaped record is kept as
+    it is.
+    """
+    normalized = dict(comment)
+    normalized.setdefault("author", comment.get("user"))
+    normalized.setdefault("createdAt", comment.get("created_at"))
+    normalized.setdefault(
+        "authorAssociation", comment.get("author_association"),
+    )
+    return normalized
 
 
 def pr_comments(number: int, *, repo: str) -> list[dict]:

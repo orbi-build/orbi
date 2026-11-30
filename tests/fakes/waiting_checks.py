@@ -17,7 +17,8 @@ from tests.fakes.progress import progress_comment_body
 
 
 def _comments_payload(comments) -> str:
-    return json.dumps(list(comments))
+    # The ONE paginated Issue-comment read (Issue #2406).
+    return json.dumps([list(comments)])
 
 
 def bind_gh(monkeypatch, *, comments=(), head: str | None = None,
@@ -43,6 +44,8 @@ def bind_gh(monkeypatch, *, comments=(), head: str | None = None,
 
     def fake_read(command, **kwargs):
         calls.append(command)
+        if "/comments" in command[2]:
+            return _comments_payload(comments)
         return json.dumps({} if head is None else {"headRefOid": head})
 
     monkeypatch.setattr(seam, "run_command", fake_run_command)
@@ -89,9 +92,10 @@ def bind_pending_delivery(monkeypatch, *, run_id: str,
         if command[1] == "api":
             api_calls.append(command)
             if "--method" not in command:
-                return json.dumps([{
+                # The one paginated Issue-comment read (Issue #2406).
+                return json.dumps([[{
                     "id": 7, "body": progress_comment_body(run_id),
-                }])
+                }]])
             return ""
         raise AssertionError(f"unexpected command: {command}")
 

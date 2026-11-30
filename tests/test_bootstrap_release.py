@@ -4841,8 +4841,8 @@ def test_reconcile_release_epics_closes_verified_epic_with_audit(monkeypatch):
         if without_include(command) == ["gh", "api", "repos/o/r/issues/21"]:
             return json.dumps({"number": 21, "state": "closed",
                                 "labels": [{"name": "ai-merged"}]})
-        if command == ["gh", "issue", "view", "20", "--repo", "o/r", "--json", "comments"]:
-            return json.dumps({"comments": []})
+        if without_include(command) == ["gh", "api", "repos/o/r/issues/20/comments", "--paginate", "--slurp"]:
+            return json.dumps([[]])
         if command == ["gh", "issue", "close", "20", "--repo", "o/r"]:
             return ""
         raise AssertionError(command)
@@ -4878,8 +4878,8 @@ def test_reconcile_release_epics_posts_the_audit_in_the_bound_language(monkeypat
         if without_include(command) == ["gh", "api", "repos/o/r/issues/21"]:
             return json.dumps({"number": 21, "state": "closed",
                                 "labels": [{"name": "ai-merged"}]})
-        if command == ["gh", "issue", "view", "20", "--repo", "o/r", "--json", "comments"]:
-            return json.dumps({"comments": []})
+        if without_include(command) == ["gh", "api", "repos/o/r/issues/20/comments", "--paginate", "--slurp"]:
+            return json.dumps([[]])
         if command == ["gh", "issue", "close", "20", "--repo", "o/r"]:
             return ""
         raise AssertionError(command)
@@ -5091,9 +5091,8 @@ def test_close_release_milestone_binds_the_language_to_the_epic_audit(monkeypatc
         if without_include(command) == ["gh", "api", "repos/o/r/issues/21"]:
             return json.dumps({"number": 21, "state": "closed",
                                 "labels": [{"name": "ai-merged"}]})
-        if command == ["gh", "issue", "view", "20", "--repo", "o/r",
-                       "--json", "comments"]:
-            return json.dumps({"comments": []})
+        if without_include(command) == ["gh", "api", "repos/o/r/issues/20/comments", "--paginate", "--slurp"]:
+            return json.dumps([[]])
         if command == ["gh", "issue", "close", "20", "--repo", "o/r"]:
             return ""
         if command[-1:] == ["state=closed"]:
@@ -5141,15 +5140,15 @@ def test_reconcile_release_epics_keeps_blocked_and_avoids_duplicate_audit(monkey
             return json.dumps({"number": 30, "body": "## Children\n- #31",
                                "labels": [{"name": "ai-epic"}],
                                "blockedBy": {"nodes": []}})
-        if command == ["gh", "issue", "view", "30", "--repo", "o/r", "--json", "comments"]:
-            return json.dumps({"comments": []})
+        if without_include(command) == ["gh", "api", "repos/o/r/issues/30/comments", "--paginate", "--slurp"]:
+            return json.dumps([[]])
         if without_include(command) == ["gh", "api", "repos/o/r/issues/30/sub_issues?per_page=100", "--paginate", "--slurp"]:
             return json.dumps([[{"number": 31, "repository": {"full_name": "o/r"}, "state": "closed"}]])
         if without_include(command) == ["gh", "api", "repos/o/r/issues/31"]:
             return json.dumps({"number": 31, "state": "closed",
                                "labels": [{"name": "ai-merged"}]})
-        if command[:4] == ["gh", "issue", "view", "34"]:
-            return json.dumps({"comments": [{"body": audit}]})
+        if without_include(command) == ["gh", "api", "repos/o/r/issues/34/comments", "--paginate", "--slurp"]:
+            return json.dumps([[{"body": audit}]])
         if tuple(command) in {
             ("gh", "issue", "close", "30", "--repo", "o/r"),
             ("gh", "issue", "close", "34", "--repo", "o/r"),
@@ -5194,6 +5193,9 @@ def _release_epic_sweep_fake(children, items, comments=None):
             }]])
         if command[1] == "api":
             target = command[2]
+            if target.endswith("/comments"):
+                # The ONE paginated Issue-comment read (Issue #2406).
+                return json.dumps([state["comments"]])
             if target == "repos/o/r/issues/20/sub_issues?per_page=100":
                 return json.dumps([children])
             return json.dumps(items[int(target.rsplit("/", 1)[1])])

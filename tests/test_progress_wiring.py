@@ -79,7 +79,7 @@ def make_fake_gh(monkeypatch, comments=None, in_progress=False):
         if command[:2] == ["gh", "api"]:
             if "--method" not in command:
                 # Plain GET of the comment list.
-                return json.dumps(comments or [])
+                return json.dumps([comments or []])
             method = command[command.index("--method") + 1]
             if method == "POST":
                 body = command[command.index("--field") + 1]
@@ -300,7 +300,7 @@ def test_plan_ready_milestone_posts_once_per_run(tmp_path):
     def fake_run_command(command, **kwargs):
         if "--method" not in command:
             # The dedup reads the Issue's comments (what was posted so far).
-            return json.dumps(comments)
+            return json.dumps([comments])
         body = command[command.index("--field") + 1].removeprefix("body=")
         posted.append(body)
         comments.append({"id": len(comments) + 1, "body": body})
@@ -756,7 +756,11 @@ def test_process_issue_repeated_recoverable_failure_updates_one_comment(
         if command[:2] == ["gh", "api"]:
             endpoint = command[2]
             if "--method" not in command:
-                return json.dumps([dict(c) for c in comments])
+                return json.dumps([[
+                    {"id": c["id"], "body": c["body"],
+                     "user": {"login": "orbi-bot[bot]"}}
+                    for c in comments
+                ]])
             method = command[command.index("--method") + 1]
             if method == "PUT":
                 # Issue #2369: the claim's whole-set replacement.
@@ -856,7 +860,11 @@ def _stateful_comments(monkeypatch):
         if command[0] == "gh" and command[1] == "api":
             endpoint = command[2]
             if "--method" not in command:
-                return json.dumps([dict(c) for c in comments])
+                return json.dumps([[
+                    {"id": c["id"], "body": c["body"],
+                     "user": {"login": "orbi-bot[bot]"}}
+                    for c in comments
+                ]])
             method = command[command.index("--method") + 1]
             if method == "PUT":
                 # Issue #2369: the claim's whole-set replacement.
@@ -1049,7 +1057,11 @@ def test_process_issue_resumes_update_one_started_comment(monkeypatch, tmp_path)
         if command[0] == "gh" and command[1] == "api":
             endpoint = command[2]
             if "--method" not in command:
-                return json.dumps([dict(c) for c in comments])
+                return json.dumps([[
+                    {"id": c["id"], "body": c["body"],
+                     "user": {"login": "orbi-bot[bot]"}}
+                    for c in comments
+                ]])
             method = command[command.index("--method") + 1]
             if method == "PUT":
                 # Issue #2369: the claim's whole-set replacement.
@@ -1351,7 +1363,7 @@ def make_failing_gh(monkeypatch, is_failing, comments=None):
             )
         if command[:2] == ["gh", "api"]:
             if "--method" not in command:
-                return json.dumps(comments or [])
+                return json.dumps([comments or []])
             method = command[command.index("--method") + 1]
             if method == "POST":
                 body = command[command.index("--field") + 1]
@@ -1945,8 +1957,6 @@ def _run_review_and_merge(monkeypatch, tmp_path, *, verdict,
             # runs — its real-git evidence lives in test_review_merge.
             return "local-head"
         if command[:2] == ["gh", "api"]:
-            if "--method" not in command:
-                return json.dumps([])
             method = command[command.index("--method") + 1]
             if method == "POST":
                 body = command[command.index("--field") + 1]
@@ -2305,7 +2315,7 @@ def _wait_delivery_fake_gh(monkeypatch, *, pr_state, labels, comments,
                 1, command, stderr="gh: Not Found (HTTP 404)",
             )
         if "--method" not in command:
-            return json.dumps([existing])
+            return json.dumps([[*comments, existing]])
         method = command[command.index("--method") + 1]
         if method == "POST":
             body = command[command.index("--field") + 1]
@@ -2657,7 +2667,7 @@ def _make_takeover_gh(monkeypatch, monkeypatched, tmp_path, *, pr_state="OPEN",
             })
         if command[:2] == ["gh", "api"]:
             if "--method" not in command:
-                return json.dumps([])
+                return json.dumps([[]])
             method = command[command.index("--method") + 1]
             if method == "POST":
                 body = command[command.index("--field") + 1]
@@ -3071,7 +3081,7 @@ def test_process_issue_notifications_carry_the_configured_status_link(
     def fake_milestone_gh(command, **kwargs):
         if "--method" not in command:
             # The plan-ready dedup reads the comment list before posting.
-            return json.dumps([])
+            return json.dumps([[]])
         milestone_posts.append(command[command.index("--field") + 1][5:])
         return json.dumps({"id": 88})
 

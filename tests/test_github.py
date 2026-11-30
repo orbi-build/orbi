@@ -511,18 +511,37 @@ def test_comment_issue_wraps_the_body_in_the_status_format(monkeypatch):
     assert "hello" in command[7]
 
 
-def test_issue_comments_validates_the_response_shape(monkeypatch):
-    monkeypatch.setattr(seam, "run_command", lambda c, **k: (
-        '{"comments": [{"author": {"login": "x"}}]}'))
+def test_issue_comments_reads_the_paginated_rest_shape(monkeypatch):
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        return (
+            '[[{"id": 1, "user": {"login": "x"}, "created_at": "t1", '
+            '"author_association": "MEMBER", "body": "one"}], '
+            '[{"id": 2, "user": {"login": "y"}, "created_at": "t2", '
+            '"author_association": "NONE", "body": "two"}]]'
+        )
+
+    monkeypatch.setattr(seam, "run_command", fake_run)
     comments = github.issue_comments(4, repo="o/r")
-    assert comments == [{"author": {"login": "x"}}]
+    # Every REST page, oldest first, with the REST names normalized to the
+    # shape every reader uses (Issue #2406).
+    assert [comment["body"] for comment in comments] == ["one", "two"]
+    assert comments[0]["author"] == {"login": "x"}
+    assert comments[0]["createdAt"] == "t1"
+    assert comments[0]["authorAssociation"] == "MEMBER"
+    assert calls == [[
+        "gh", "api", "repos/o/r/issues/4/comments",
+        "--paginate", "--slurp", "--include",
+    ]]
 
     monkeypatch.setattr(seam, "run_command", lambda c, **k: '"str"')
-    with pytest.raises(ValueError, match="JSON object"):
+    with pytest.raises(ValueError, match="array of arrays"):
         github.issue_comments(4, repo="o/r")
 
-    monkeypatch.setattr(seam, "run_command", lambda c, **k: '{"comments": 1}')
-    with pytest.raises(ValueError, match="JSON array"):
+    monkeypatch.setattr(seam, "run_command", lambda c, **k: "[[1]]")
+    with pytest.raises(ValueError, match="non-object"):
         github.issue_comments(4, repo="o/r")
 
 

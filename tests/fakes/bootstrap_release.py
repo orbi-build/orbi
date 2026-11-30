@@ -596,16 +596,24 @@ def make_release_process_env(monkeypatch, *, body=RELEASE_DECLARATION_BODY,
                        "--method", "PATCH", "-f", "state=closed"]:
             return json.dumps({"number": 5, "title": "v0.3.0",
                                "state": "closed", "open_issues": 0})
-        if command[:2] == ["gh", "api"] and "/comments" in command[2]:
+        if command[0] == "gh" and command[1] == "api" and "/comments" in command[2]:
             # The run's ONE progress comment (Issue #2270): the real
             # publisher lists, creates and PATCHes it, so a test can read
             # the body the run actually publishes. The run id is pinned to
             # a1b2c3d4 above, so the comment it already owns is known.
             if "--method" not in command:
-                return json.dumps([{
-                    "id": 4242,
-                    "body": "<!-- orbi:run=a1b2c3d4 -->\n\n**Orbi progress**",
-                }])
+                # The ONE paginated Issue-comment read (Issue #2406): the
+                # run's progress comment plus the persisted-wait history.
+                return json.dumps([[
+                    {
+                        "id": 4242,
+                        "body": (
+                            "<!-- orbi:run=a1b2c3d4 -->\n\n"
+                            "**Orbi progress**"
+                        ),
+                    },
+                    *(trusted_comments or []),
+                ]])
             if "POST" in command:
                 return json.dumps({"id": 4242, "body": "created"})
             return ""

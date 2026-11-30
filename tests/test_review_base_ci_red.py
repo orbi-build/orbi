@@ -351,7 +351,13 @@ class FakeGh:
             self.issues[int(path.split("/")[-2])]["labels"] = labels
             return json.dumps([{"name": name} for name in labels])
         if path.endswith("/comments") and not method:
-            return json.dumps(self.progress.get(int(path.split("/")[-2]), []))
+            # The ONE paginated Issue-comment read (Issue #2406): the
+            # Issue's own timeline plus the run's progress comments.
+            number = int(path.split("/")[-2])
+            return json.dumps([[
+                *self.issues[number]["comments"],
+                *self.progress.get(number, []),
+            ]])
         if path.endswith("/comments") and method == "POST":
             number = int(path.split("/")[-2])
             body = next(

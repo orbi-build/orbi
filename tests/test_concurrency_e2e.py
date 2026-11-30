@@ -327,13 +327,15 @@ elif args[:1] == ["api"]:
                 save()
                 print(json.dumps({"id": cid, "body": body}))
         else:
-            print(json.dumps([
+            # The ONE paginated Issue-comment read (Issue #2406): every
+            # page is one array, so the comment list is wrapped once.
+            print(json.dumps([[
                 {"id": c.get("id", i + 1), "body": c["body"],
                  "author": c.get("author", {"login": "orbi-build[bot]"}),
                  "authorAssociation": c.get("authorAssociation", "OWNER")}
                 for i, c in enumerate(state["comments"])
                 if c["issue"] == num
-            ]))
+            ]]))
 else:
     raise SystemExit(f"unexpected gh command: {args}")
 """

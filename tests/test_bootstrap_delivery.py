@@ -3918,22 +3918,24 @@ def test_delivery_step_runs_one_review_per_tick(
         if command[:2] == ["gh", "pr"] and command[2] == "view":
             calls["pr"] += 1
             return json.dumps({"state": "OPEN", "statusCheckRollup": []})
+        if (command[0] == "gh" and command[1] == "api"
+                and "/comments" in command[2]
+                and "--method" not in command):
+            return json.dumps([[
+                {
+                    "body": (
+                        "<!-- orbi:run=a1b2c3d4 -->\n"
+                        + scene.render(scene.Scene(
+                            run_id="a1b2c3d4", base_branch="main",
+                            base_sha="abc123def456", pr_url=PR_URL,
+                        ))
+                        + f"\nOrbi opened PR: {PR_URL}"
+                    ),
+                    "authorAssociation": "OWNER",
+                    "author": {"login": "maintainer"},
+                },
+            ]])
         if command[:2] == ["gh", "issue"] and command[2] == "view":
-            if command[-1] == "comments":
-                return json.dumps({"comments": [
-                    {
-                        "body": (
-                            "<!-- orbi:run=a1b2c3d4 -->\n"
-                            + scene.render(scene.Scene(
-                                run_id="a1b2c3d4", base_branch="main",
-                                base_sha="abc123def456", pr_url=PR_URL,
-                            ))
-                            + f"\nOrbi opened PR: {PR_URL}"
-                        ),
-                        "authorAssociation": "OWNER",
-                        "author": {"login": "maintainer"},
-                    },
-                ]})
             calls["labels"] += 1
             return json.dumps({"labels": [{"name": "ai-pr-opened"}]})
         if command == ["git", "branch", "--show-current"]:
@@ -4063,22 +4065,24 @@ def test_delivery_step_auto_merges_on_clean_review(
         if command[:2] == ["gh", "pr"] and command[2] == "view":
             pr_calls["n"] += 1
             return json.dumps({"state": "OPEN"})
+        if (command[0] == "gh" and command[1] == "api"
+                and "/comments" in command[2]
+                and "--method" not in command):
+            return json.dumps([[
+                {
+                    "body": (
+                        "<!-- orbi:run=a1b2c3d4 -->\n"
+                        + scene.render(scene.Scene(
+                            run_id="a1b2c3d4", base_branch="main",
+                            base_sha="abc123def456", pr_url=PR_URL,
+                        ))
+                        + f"\nOrbi opened PR: {PR_URL}"
+                    ),
+                    "authorAssociation": "OWNER",
+                    "author": {"login": "maintainer"},
+                },
+            ]])
         if command[:2] == ["gh", "issue"] and command[2] == "view":
-            if command[-1] == "comments":
-                return json.dumps({"comments": [
-                    {
-                        "body": (
-                            "<!-- orbi:run=a1b2c3d4 -->\n"
-                            + scene.render(scene.Scene(
-                                run_id="a1b2c3d4", base_branch="main",
-                                base_sha="abc123def456", pr_url=PR_URL,
-                            ))
-                            + f"\nOrbi opened PR: {PR_URL}"
-                        ),
-                        "authorAssociation": "OWNER",
-                        "author": {"login": "maintainer"},
-                    },
-                ]})
             return json.dumps({"labels": [{"name": "ai-pr-opened"}]})
         if command == ["git", "branch", "--show-current"]:
             return "orbi/owner-repo-issue-39"
@@ -4122,22 +4126,24 @@ def test_delivery_step_passes_p0_priority_to_the_review(
     def fake_run(command, **kwargs):
         if command[:2] == ["gh", "pr"] and command[2] == "view":
             return json.dumps({"state": "OPEN"})
+        if (command[0] == "gh" and command[1] == "api"
+                and "/comments" in command[2]
+                and "--method" not in command):
+            return json.dumps([[
+                {
+                    "body": (
+                        "<!-- orbi:run=a1b2c3d4 -->\n"
+                        + scene.render(scene.Scene(
+                            run_id="a1b2c3d4", base_branch="main",
+                            base_sha="abc123def456", pr_url=PR_URL,
+                        ))
+                        + f"\nOrbi opened PR: {PR_URL}"
+                    ),
+                    "authorAssociation": "OWNER",
+                    "author": {"login": "maintainer"},
+                },
+            ]])
         if command[:2] == ["gh", "issue"] and command[2] == "view":
-            if command[-1] == "comments":
-                return json.dumps({"comments": [
-                    {
-                        "body": (
-                            "<!-- orbi:run=a1b2c3d4 -->\n"
-                            + scene.render(scene.Scene(
-                                run_id="a1b2c3d4", base_branch="main",
-                                base_sha="abc123def456", pr_url=PR_URL,
-                            ))
-                            + f"\nOrbi opened PR: {PR_URL}"
-                        ),
-                        "authorAssociation": "OWNER",
-                        "author": {"login": "maintainer"},
-                    },
-                ]})
             return json.dumps({"labels": [
                 {"name": "ai-awaiting-merge"}, {"name": "p0"},
             ]})
@@ -4206,23 +4212,14 @@ def test_delivery_step_marks_blocked_when_review_fails(
     def fake_run(command, **kwargs):
         if command[:2] == ["gh", "pr"]:
             return json.dumps({"state": "OPEN"})
-        if command[:2] == ["gh", "api"]:
-            api_calls.append(command)
-            if "--method" not in command:
-                # The run's live progress comment exists.
-                return json.dumps([existing])
-            method = command[command.index("--method") + 1]
-            if method == "POST":
-                body = command[command.index("--field") + 1]
-                return json.dumps({"id": 78, "body": body[len("body="):],
-                                   "url": "https://x/78"})
-            return ""
-        if command[-1] == "comments":
+        if (command[0] == "gh" and command[1] == "api"
+                and "/comments" in command[2]
+                and "--method" not in command):
             # No trusted `Orbi opened PR:` comment: the scene
             # cannot be recovered. The trusted review-round comments
             # still count for the blocked scene's round field (review
             # round 2, PR #42).
-            return json.dumps({"comments": [
+            return json.dumps([[
                 {"body": "public comment", "authorAssociation": "NONE",
                  "author": {"login": "drive-by"}},
                 {
@@ -4241,7 +4238,16 @@ def test_delivery_step_marks_blocked_when_review_fails(
                     "authorAssociation": "OWNER",
                     "author": {"login": "maintainer"},
                 },
-            ]})
+                existing,
+            ]])
+        if command[:2] == ["gh", "api"]:
+            api_calls.append(command)
+            method = command[command.index("--method") + 1]
+            if method == "POST":
+                body = command[command.index("--field") + 1]
+                return json.dumps({"id": 78, "body": body[len("body="):],
+                                   "url": "https://x/78"})
+            return ""
         return json.dumps({"labels": [{"name": "ai-pr-opened"}]})
 
     monkeypatch.setattr(seam, "run_command", fake_run)
@@ -4330,24 +4336,24 @@ def test_delivery_step_marks_blocked_when_review_fails_while_fix_needed(
     def fake_run(command, **kwargs):
         if command[:2] == ["gh", "pr"]:
             return json.dumps({"state": "OPEN"})
+        if (command[0] == "gh" and command[1] == "api"
+                and "/comments" in command[2]
+                and "--method" not in command):
+            # No trusted `Orbi opened PR:` comment: the scene
+            # cannot be recovered, so the review fails fast.
+            return json.dumps([[
+                {"body": "public comment", "authorAssociation": "NONE",
+                 "author": {"login": "drive-by"}},
+                existing,
+            ]])
         if command[:2] == ["gh", "api"]:
             api_calls.append(command)
-            if "--method" not in command:
-                # The run's live progress comment exists.
-                return json.dumps([existing])
             method = command[command.index("--method") + 1]
             if method == "POST":
                 body = command[command.index("--field") + 1]
                 return json.dumps({"id": 78, "body": body[len("body="):],
                                    "url": "https://x/78"})
             return ""
-        if command[-1] == "comments":
-            # No trusted `Orbi opened PR:` comment: the scene
-            # cannot be recovered, so the review fails fast.
-            return json.dumps({"comments": [
-                {"body": "public comment", "authorAssociation": "NONE",
-                 "author": {"login": "drive-by"}},
-            ]})
         # The delivery is in the `ai-fix-needed` state (awaiting the
         # next review session).
         return json.dumps({"labels": [{"name": "ai-fix-needed"}]})
@@ -4432,21 +4438,12 @@ def test_delivery_step_worktree_missing_stays_fix_needed(
                 pr_comments.append(command[-1])
                 return ""
             return json.dumps({"state": "OPEN"})
-        if command[:2] == ["gh", "api"]:
-            api_calls.append(command)
-            if "--method" not in command:
-                # The run's live progress comment exists.
-                return json.dumps([existing])
-            method = command[command.index("--method") + 1]
-            if method == "POST":
-                body = command[command.index("--field") + 1]
-                return json.dumps({"id": 78, "body": body[len("body="):],
-                                   "url": "https://x/78"})
-            return ""
-        if command[-1] == "comments":
+        if (command[0] == "gh" and command[1] == "api"
+                and "/comments" in command[2]
+                and "--method" not in command):
             # The trusted scene derives run_id=a1b2c3d4; the derived
             # worktree does not exist under tmp_path.
-            return json.dumps({"comments": [
+            return json.dumps([[
                 {
                     "body": (
                         "<!-- orbi:run=a1b2c3d4 -->\n"
@@ -4459,7 +4456,16 @@ def test_delivery_step_worktree_missing_stays_fix_needed(
                     "authorAssociation": "OWNER",
                     "author": {"login": "maintainer"},
                 },
-            ]})
+                existing,
+            ]])
+        if command[:2] == ["gh", "api"]:
+            api_calls.append(command)
+            method = command[command.index("--method") + 1]
+            if method == "POST":
+                body = command[command.index("--field") + 1]
+                return json.dumps({"id": 78, "body": body[len("body="):],
+                                   "url": "https://x/78"})
+            return ""
         if command[-1] == "labels":
             return json.dumps({"labels": [{"name": "ai-pr-opened"}]})
         raise AssertionError(f"unexpected command: {command}")
@@ -4583,18 +4589,10 @@ def test_delivery_step_worktree_missing_while_fix_needed_keeps_label(
             if command[2] == "comment":
                 return ""
             return json.dumps({"state": "OPEN"})
-        if command[:2] == ["gh", "api"]:
-            api_calls.append(command)
-            if "--method" not in command:
-                return json.dumps([existing])
-            method = command[command.index("--method") + 1]
-            if method == "POST":
-                body = command[command.index("--field") + 1]
-                return json.dumps({"id": 78, "body": body[len("body="):],
-                                   "url": "https://x/78"})
-            return ""
-        if command[-1] == "comments":
-            return json.dumps({"comments": [
+        if (command[0] == "gh" and command[1] == "api"
+                and "/comments" in command[2]
+                and "--method" not in command):
+            return json.dumps([[
                 {
                     "body": (
                         "<!-- orbi:run=a1b2c3d4 -->\n"
@@ -4607,7 +4605,16 @@ def test_delivery_step_worktree_missing_while_fix_needed_keeps_label(
                     "authorAssociation": "OWNER",
                     "author": {"login": "maintainer"},
                 },
-            ]})
+                existing,
+            ]])
+        if command[:2] == ["gh", "api"]:
+            api_calls.append(command)
+            method = command[command.index("--method") + 1]
+            if method == "POST":
+                body = command[command.index("--field") + 1]
+                return json.dumps({"id": 78, "body": body[len("body="):],
+                                   "url": "https://x/78"})
+            return ""
         # The delivery is in the `ai-fix-needed` state (awaiting the
         # next review session).
         return json.dumps({"labels": [{"name": "ai-fix-needed"}]})
@@ -4678,6 +4685,23 @@ def test_delivery_step_runs_review_when_fix_needed(
                     "author": {"login": "maintainer"},
                 },
             ]})
+        if (command[0] == "gh" and command[1] == "api" and "/comments" in command[2]
+                and "--method" not in command):
+            # The ONE paginated comment read (Issue #2406).
+            return json.dumps([[
+                {
+                    "body": (
+                        "<!-- orbi:run=a1b2c3d4 -->\n"
+                        + scene.render(scene.Scene(
+                            run_id="a1b2c3d4", base_branch="main",
+                            base_sha="abc123def456", pr_url=PR_URL,
+                        ))
+                        + f"\nOrbi opened PR: {PR_URL}"
+                    ),
+                    "authorAssociation": "OWNER",
+                    "author": {"login": "maintainer"},
+                },
+            ]])
         if command[0:2] == ["gh", "api"]:
             # Issue #2369: the repair's whole-set label replacement.
             label_writes.append(command)
@@ -4743,33 +4767,37 @@ def test_delivery_step_marks_blocked_when_pr_closed_unmerged(
         ),
     }
 
+    review_rounds = [
+        {
+            "body": (
+                "<!-- orbi:run=a1b2c3d4 -->\n"
+                "Orbi review round 1 for PR #46: clean"
+            ),
+            "authorAssociation": "OWNER",
+            "author": {"login": "maintainer"},
+        },
+        {
+            "body": (
+                "<!-- orbi:run=a1b2c3d4 -->\n"
+                "Orbi review round 2 for PR #46: findings"
+            ),
+            "authorAssociation": "OWNER",
+            "author": {"login": "maintainer"},
+        },
+    ]
+
     def fake_run(command, **kwargs):
         if command[:2] == ["gh", "pr"]:
             return json.dumps({"state": "CLOSED"})
+        if (command[0] == "gh" and command[1] == "api" and "/comments" in command[2]
+                and "--method" not in command):
+            # The ONE paginated comment read (Issue #2406).
+            return json.dumps([[*review_rounds, existing]])
         if command[:2] == ["gh", "issue"]:
             # The blocked scene derives the role from the delivery label
             # and the round from the trusted review-round comments
             # (review round 2, PR #42): no more hardcoded fix/0.
-            if command[-1] == "labels":
-                return json.dumps({"labels": [{"name": "ai-fix-needed"}]})
-            return json.dumps({"comments": [
-                {
-                    "body": (
-                        "<!-- orbi:run=a1b2c3d4 -->\n"
-                        "Orbi review round 1 for PR #46: clean"
-                    ),
-                    "authorAssociation": "OWNER",
-                    "author": {"login": "maintainer"},
-                },
-                {
-                    "body": (
-                        "<!-- orbi:run=a1b2c3d4 -->\n"
-                        "Orbi review round 2 for PR #46: findings"
-                    ),
-                    "authorAssociation": "OWNER",
-                    "author": {"login": "maintainer"},
-                },
-            ]})
+            return json.dumps({"labels": [{"name": "ai-fix-needed"}]})
         api_calls.append(command)
         if "--method" not in command:
             # The run's live progress comment exists.
@@ -4938,9 +4966,11 @@ def test_delivery_step_review_failure_without_bound_run_id(
     def fake_run(command, **kwargs):
         if command[:2] == ["gh", "pr"] and command[2] == "view":
             return json.dumps({"state": "OPEN"})
+        if (command[0] == "gh" and command[1] == "api"
+                and "/comments" in command[2]
+                and "--method" not in command):
+            return json.dumps([[]])
         if command[:2] == ["gh", "issue"] and command[2] == "view":
-            if command[-1] == "comments":
-                return json.dumps({"comments": []})
             return json.dumps({"labels": [{"name": "ai-pr-opened"}]})
         raise AssertionError(f"unexpected command: {command}")
 
@@ -4989,20 +5019,22 @@ def test_delivery_step_repairs_in_progress_label_and_logs_ci(
                      "conclusion": "SKIPPED"},
                 ],
             })
+        if (command[0] == "gh" and command[1] == "api"
+                and "/comments" in command[2]
+                and "--method" not in command):
+            return json.dumps([[{
+                "body": (
+                    "<!-- orbi:run=a1b2c3d4 -->\n"
+                    + scene.render(scene.Scene(
+                        run_id="a1b2c3d4", base_branch="main",
+                        base_sha="abc123def456", pr_url=PR_URL,
+                    ))
+                    + f"\nOrbi opened PR: {PR_URL}"
+                ),
+                "authorAssociation": "OWNER",
+                "author": {"login": "maintainer"},
+            }]])
         if command[:2] == ["gh", "issue"] and command[2] == "view":
-            if command[-1] == "comments":
-                return json.dumps({"comments": [{
-                    "body": (
-                        "<!-- orbi:run=a1b2c3d4 -->\n"
-                        + scene.render(scene.Scene(
-                            run_id="a1b2c3d4", base_branch="main",
-                            base_sha="abc123def456", pr_url=PR_URL,
-                        ))
-                        + f"\nOrbi opened PR: {PR_URL}"
-                    ),
-                    "authorAssociation": "OWNER",
-                    "author": {"login": "maintainer"},
-                }]})
             return json.dumps({"labels": [{"name": "ai-in-progress"}]})
         return ""
 
@@ -5052,20 +5084,22 @@ def test_delivery_step_defers_a_temporary_label_repair_error(
         shape = " ".join(str(part) for part in command)
         if shape.startswith("gh pr view "):
             return json.dumps({"state": "OPEN", "statusCheckRollup": []})
+        if (command[0] == "gh" and command[1] == "api" and "/comments" in command[2]
+                and "--method" not in command):
+            # The ONE paginated comment read (Issue #2406).
+            return json.dumps([[{
+                "body": (
+                    "<!-- orbi:run=a1b2c3d4 -->\n"
+                    + scene.render(scene.Scene(
+                        run_id="a1b2c3d4", base_branch="main",
+                        base_sha="abc123def456", pr_url=PR_URL,
+                    ))
+                    + f"\nOrbi opened PR: {PR_URL}"
+                ),
+                "authorAssociation": "OWNER",
+                "author": {"login": "maintainer"},
+            }]])
         if shape.startswith("gh issue view "):
-            if command[-1] == "comments":
-                return json.dumps({"comments": [{
-                    "body": (
-                        "<!-- orbi:run=a1b2c3d4 -->\n"
-                        + scene.render(scene.Scene(
-                            run_id="a1b2c3d4", base_branch="main",
-                            base_sha="abc123def456", pr_url=PR_URL,
-                        ))
-                        + f"\nOrbi opened PR: {PR_URL}"
-                    ),
-                    "authorAssociation": "OWNER",
-                    "author": {"login": "maintainer"},
-                }]})
             return json.dumps({
                 "labels": [{"name": name} for name in state["labels"]],
             })
@@ -5579,8 +5613,10 @@ def _executing_review_round_env(monkeypatch, tmp_path, *, scene_round=2):
     }]
 
     def fake_run(command, **kwargs):
-        if command[-1] == "comments":
-            return json.dumps({"comments": store})
+        if (command[0] == "gh" and command[1] == "api"
+                and "/comments" in command[2]
+                and "--method" not in command):
+            return json.dumps([store])
         if command[-1] == "labels":
             return json.dumps({"labels": [{"name": "ai-pr-opened"}]})
         if command == ["git", "branch", "--show-current"]:
@@ -6762,22 +6798,24 @@ def test_delivery_step_never_closes_triage_issue_after_review(
     def fake_run(command, **kwargs):
         if command[:2] == ["gh", "pr"] and command[2] == "view":
             return json.dumps({"state": "OPEN"})
+        if (command[0] == "gh" and command[1] == "api"
+                and "/comments" in command[2]
+                and "--method" not in command):
+            return json.dumps([[
+                {
+                    "body": (
+                        "<!-- orbi:run=a1b2c3d4 -->\n"
+                        + scene.render(scene.Scene(
+                            run_id="a1b2c3d4", base_branch="main",
+                            base_sha="abc123def456", pr_url=PR_URL,
+                        ))
+                        + f"\nOrbi opened PR: {PR_URL}"
+                    ),
+                    "authorAssociation": "OWNER",
+                    "author": {"login": "maintainer"},
+                },
+            ]])
         if command[:2] == ["gh", "issue"] and command[2] == "view":
-            if command[-1] == "comments":
-                return json.dumps({"comments": [
-                    {
-                        "body": (
-                            "<!-- orbi:run=a1b2c3d4 -->\n"
-                            + scene.render(scene.Scene(
-                                run_id="a1b2c3d4", base_branch="main",
-                                base_sha="abc123def456", pr_url=PR_URL,
-                            ))
-                            + f"\nOrbi opened PR: {PR_URL}"
-                        ),
-                        "authorAssociation": "OWNER",
-                        "author": {"login": "maintainer"},
-                    },
-                ]})
             return json.dumps({"labels": [{"name": "ai-pr-opened"}]})
         if command[:3] == ["gh", "issue", "close"]:
             closes.append(command)

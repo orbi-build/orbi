@@ -22,7 +22,6 @@ comment
   - pr_url=u
   
   </details>
-command ["gh", "issue", "view", "4", "--repo", "owner/repo", "--json", "comments"]
 merge_gate: [{"base": "main", "head": "h1", "issue": 4, "language": "en", "pr": 4, "repo_dir": "<worktree>", "run_id": "a1b2c3d4"}]
 journal:
   INFO review pr=4 round=1 verdict=pass blockers=0 majors=0

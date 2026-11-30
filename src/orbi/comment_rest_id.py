@@ -9,8 +9,8 @@ numeric `id` field (an `gh api` read) is that id already.
 One rule, one owner: the base-CI red recovery (`base_ci_red`), the
 check-permission recovery (`check_permission`) and the failure reporter
 (`failure_report`) all read the id from here, so the pattern lives in this
-module only. `github.issue_comment_rest_id` stays the neighbouring rule
-that resolves a GraphQL node id to a REST id with an API read.
+module only. Issue comments arrive with their numeric REST id from the one
+paginated read (`github.issue_comments`, Issue #2406); no node-id read exists.
 """
 from __future__ import annotations
 
