@@ -37,7 +37,7 @@ from enum import Enum
 from pathlib import Path
 
 from orbi import answer as answer_domain
-from orbi import base_absorb, base_branch_change
+from orbi import base_absorb, base_branch_change, delivery_push
 from orbi import config as config_domain
 from orbi import human_review_gate
 from orbi import failure_report, merge_exec, pi_session, review_wait, run_state
@@ -315,7 +315,7 @@ def _round_preflight_phase(work: _Round) -> bool:
                 worktree, pr, work.base_branch, repo_dir=config.repo_dir,
                 review_round=work.round,
             )
-        except base_absorb.BaseMergeConflict as exc:
+        except delivery_push.BaseMergeConflict as exc:
             # Rolled back, unpushed, no session: the #877 text would lie.
             _round_gate_failure_phase(work, str(exc), ci_failure=False)
             return True

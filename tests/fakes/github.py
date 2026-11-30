@@ -1248,6 +1248,30 @@ def install_broken_push(monkeypatch, *, stderr: str,
     install_rejected_push(monkeypatch, stderr=stderr, returncode=returncode)
 
 
+def install_rejected_delivery_push(monkeypatch, *, stderr: str,
+                                   returncode: int = 1) -> None:
+    """Reject the delivery `git push` while every other Git command runs.
+
+    `install_rejected_push` raises for EVERY network command (the closeout
+    pushes straight after its absorbs). The merge gate fetches and merges
+    the base BEFORE its push, so its rejection needs the rest of that
+    sequence intact (Issue #2401): only `git push` raises, the fetch and
+    the read-backs still run for real.
+    """
+    from seam import seam
+
+    real = seam.run_git_network_command
+
+    def run(command, **kwargs):
+        if command[0] == "git" and command[1] == "push":
+            raise subprocess.CalledProcessError(
+                returncode, command, stderr=stderr,
+            )
+        return real(command, **kwargs)
+
+    monkeypatch.setattr(seam, "run_git_network_command", run)
+
+
 
 
 def command_repo(command: list[str]) -> str | None:

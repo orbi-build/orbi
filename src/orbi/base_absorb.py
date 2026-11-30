@@ -1,39 +1,34 @@
-"""Merge the latest base into a delivery branch (Issues #877, #1626, #2423,
-#2480).
+"""Decide when the review tick absorbs the base into a delivery branch
+(Issues #877, #1626, #2423, #2401, #2480).
 
 A delivery branch sits behind `origin/<base>` whenever the base moved after
-its head was pushed, and the engine merges that base in with ONE plain
-`git merge` plus a plain push — never a force push, never a resolved
-conflict. The callers are:
+its head was pushed. The merge itself, its rollback and the push are ONE
+path — `orbi.delivery_push` (Issue #2401) — because every caller that
+absorbs a base must classify a rejected push and journal a conflict the same
+way. What lives here is only the review tick's DECISION: which red or
+check-less head may be absorbed BEFORE its session runs
+(`absorb_red_behind_head`, Issues #2423 and #2480).
 
-- the merge gate, after a clean review verdict (Issue #1626);
-- the review tick, BEFORE its session, when the head's checks are red (or,
-  from the second round on, the repository reports no check at all) and the
-  head is merely behind (`absorb_red_behind_head`, Issues #2423 and #2480):
-  a red check cannot pass review, and a check-less head whose review keeps
-  reporting a base-only failure has no other absorb either, so nothing else
-  would ever pick the base fix up — the delivery repeated the same result on
-  the same old head until it stopped;
-- the closeout's pre-push absorb (`orbi.delivery_push`), which shares the
-  merge primitive and differs only in its failure contract (it lets the PR
-  open on the agent's head).
+A red check cannot pass review, and a check-less head whose review keeps
+reporting a base-only failure has no other absorb either, so nothing else
+would ever pick the base fix up — the delivery repeated the same result on
+the same old head until it stopped.
 
-One operation, one entry point: this module owns the merge, the rollback and
-the push. It imports no `orbi.review_merge` and no `orbi.merge_exec`
-(Article 3.3) — the exception type each caller classifies stays with it.
+This module imports no `orbi.review_merge` and no `orbi.merge_exec`
+(Article 3.3); it imports no `runner` (CONSTITUTION Article 3.3) and calls
+no `subprocess` directly (Article 3.4).
 """
 from __future__ import annotations
 
-import logging
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from orbi import gitops, run_state
+from orbi import delivery_push, run_state
 from orbi.checks import classify_checks
 from orbi.github import pr_view
 from orbi.gitops import fetch_base_ref
-from orbi.journal import event, run_command, run_git_network_command
+from orbi.journal import event, run_command
 
 
 @dataclass(frozen=True)
@@ -53,81 +48,6 @@ class Absorbed:
     conflicting: bool = False
     failed: tuple[str, ...] = ()
     base_tip: str | None = None
-
-
-class BaseMergeConflict(RuntimeError):
-    """The base merge conflicted; it was aborted and the head is unchanged.
-
-    The rollback and the `base_merge_conflict` journal line already
-    happened. The branch and base SHA travel on the exception so the
-    caller's message can name them without a second guess.
-    """
-
-    def __init__(self, base_branch: str, base_sha: str) -> None:
-        super().__init__(
-            f"cannot absorb origin/{base_branch} ({base_sha}); "
-            "resolve the merge conflict and retry"
-        )
-        self.base_branch = base_branch
-        self.base_sha = base_sha
-
-
-def merge_origin_base(worktree: Path, base_branch: str, *,
-                      base_sha: str | None = None, **fields) -> str:
-    """Plain-merge `origin/<base>` into the worktree head; return that head.
-
-    `fields` ride the journal line (`pr`, `head`, `branch`). A conflict
-    rolls the worktree back to the exact commit it had with
-    `git merge --abort`, logs `base_merge_conflict` and raises
-    `BaseMergeConflict`; no conflict is ever resolved here.
-    """
-    try:
-        run_command(["git", "merge", f"origin/{base_branch}"], cwd=worktree)
-    except subprocess.CalledProcessError as exc:
-        run_command(["git", "merge", "--abort"], cwd=worktree)
-        conflict_sha = base_sha or run_command(
-            ["git", "rev-parse", f"origin/{base_branch}"], cwd=worktree,
-        )
-        event(
-            "base_merge_conflict", level=logging.ERROR,
-            base_branch=base_branch, base_sha=conflict_sha,
-            returncode=exc.returncode,
-            output=((exc.stderr or "") + (exc.stdout or "")).strip(),
-            **fields,
-        )
-        raise BaseMergeConflict(base_branch, conflict_sha) from None
-    return run_command(["git", "rev-parse", "HEAD"], cwd=worktree)
-
-
-def absorb_origin_base(worktree: Path, base_branch: str, head_ref: str, *,
-                       pr: int, head: str) -> tuple[str, str]:
-    """Merge the latest base into the head and push it.
-
-    Returns `(absorbed head, base SHA)`. The push is a plain
-    `git push origin HEAD:<head_ref>` (never a force push) and the remote
-    head is read back, so a push that did not land is a loud failure
-    instead of a silent defer.
-    """
-    base_sha = run_command(
-        ["git", "rev-parse", f"origin/{base_branch}"], cwd=worktree,
-    )
-    merged = merge_origin_base(
-        worktree, base_branch, base_sha=base_sha, pr=pr, head=head,
-    )
-    run_git_network_command(
-        ["git", "push", "origin", f"HEAD:{head_ref}"], cwd=worktree,
-    )
-    remote_head = gitops.remote_branch_head(head_ref, cwd=worktree)
-    if remote_head != merged:
-        raise RuntimeError(
-            f"remote head {remote_head} does not match absorbed head "
-            f"{merged} after push origin {head_ref}"
-        )
-    event(
-        "base_absorbed", base_branch=base_branch, base_sha=base_sha,
-        pr=pr, old_head=head, head=merged,
-    )
-    return merged, base_sha
 
 
 def absorb_red_behind_head(
@@ -164,8 +84,8 @@ def absorb_red_behind_head(
     returns a record with no absorbed head, and the caller decides from the
     answer: with a base tip the head contains, the failing names are the
     base-branch-red comparison's input (Issue #2442); without one it reviews
-    as it always did. `BaseMergeConflict` propagates: the merge was rolled
-    back and nothing was pushed.
+    as it always did. `delivery_push.BaseMergeConflict` propagates: the
+    merge was rolled back and nothing was pushed.
     """
     try:
         state = pr_view(
@@ -195,7 +115,7 @@ def absorb_red_behind_head(
         return Absorbed(failed=failed_names, base_tip=run_command(
             ["git", "rev-parse", f"origin/{base_branch}"], cwd=worktree,
         ))
-    head, base_sha = absorb_origin_base(
+    head, base_sha = delivery_push.absorb_origin_base(
         worktree, base_branch, pr["head_ref"],
         pr=pr["number"], head=pr["head_oid"],
     )
