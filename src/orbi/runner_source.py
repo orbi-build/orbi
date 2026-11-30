@@ -31,7 +31,7 @@ import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from orbi import engine_source
+from orbi import engine_source, version_string
 from orbi.journal import event, quote_value
 
 if TYPE_CHECKING:
@@ -64,15 +64,14 @@ def _parse_release_version(value: str) -> tuple[int, ...] | None:
     """Parse a ``vX.Y.Z`` release version into a comparable tuple.
 
     Returns None for anything else (the comparison then cannot prove
-    freshness and the gate fails — never guesses).
+    freshness and the gate fails — never guesses). ``orbi.version_string``
+    parses the string; this caller accepts any number of numeric parts with
+    an optional ``v``/``V`` prefix and no pre-release or build.
     """
-    text = value.strip()
-    if text[:1] in ("v", "V"):
-        text = text[1:]
-    parts = text.split(".")
-    if not text or not all(part.isdigit() for part in parts):
+    parsed = version_string.parse(value.strip())
+    if parsed is None or parsed.pre_release is not None or parsed.build is not None:
         return None
-    return tuple(int(part) for part in parts)
+    return parsed.parts
 
 
 def _orbi_distribution_version() -> str:

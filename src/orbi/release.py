@@ -23,7 +23,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from orbi import checks, failure, gh_response
+from orbi import checks, failure, gh_response, version_string
 from orbi import delivery_labels
 from orbi.github import (
     commit_check_runs,
@@ -35,7 +35,7 @@ from orbi.github import (
 )
 from orbi.gitops import is_ancestor
 from orbi.journal import event, run_command
-from orbi.release_git import RELEASE_VERSION_FILE_OPTIONS, RELEASE_VERSION_TAG_RE
+from orbi.release_git import RELEASE_VERSION_FILE_OPTIONS
 from orbi.version_file import detect_version_file
 
 if TYPE_CHECKING:
@@ -98,7 +98,7 @@ def resolve_release_declaration(
             f"title {milestone_title!r}; rename the Milestone or correct "
             "the `- version:` override"
         )
-    if RELEASE_VERSION_TAG_RE.fullmatch(version) is None:
+    if version_string.release_tag_version(version) is None:
         raise ValueError(
             f"release version {version!r} must be a v-prefixed numeric tag "
             "(for example `v0.5.8`); rename the Milestone or correct the "

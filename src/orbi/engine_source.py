@@ -35,7 +35,7 @@ import re
 from pathlib import Path
 from typing import Callable
 
-from orbi import scheduler
+from orbi import scheduler, version_string
 from orbi.journal import event, quote_value
 
 # One git fetch inside one sync; the unit's ExecStartPre timeout (90 s)
@@ -51,10 +51,6 @@ _SHA_PATTERN = re.compile(r"[0-9a-fA-F]{40}")
 # A conservative subset of git-check-ref-format: one path-style ref name
 # with no whitespace, no glob/range magic and no leading/trailing junk.
 _REF_NAME_PATTERN = re.compile(r"[A-Za-z0-9._/-]+")
-_SEMVER_TAG_PATTERN = re.compile(
-    r"^v?(?P<major>0|[1-9]\d*)\.(?P<minor>0|[1-9]\d*)\.(?P<patch>0|[1-9]\d*)"
-    r"(?:-(?P<pre>[0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$"
-)
 
 
 class EngineSourceError(RuntimeError):
@@ -127,14 +123,17 @@ def split_track(track: str) -> tuple[str, str | None]:
 
 def parse_semver_tag(tag: str) -> tuple[tuple[int, int, int], bool] | None:
     """Parse one ``vX.Y.Z[-pre][+build]`` tag into ((major, minor, patch),
-    is_pre_release); None when the tag is not a semver version."""
-    match = _SEMVER_TAG_PATTERN.match(tag)
-    if match is None:
+    is_pre_release); None when the tag is not a semver version. This is the
+    caller's accept policy over ``orbi.version_string`` parts: an optional
+    lowercase ``v`` plus exactly three zero-free numeric parts, with the
+    pre-release reported rather than judged.
+    """
+    parsed = version_string.parse(tag)
+    if parsed is None or parsed.prefix not in ("", "v"):
         return None
-    version = (
-        int(match["major"]), int(match["minor"]), int(match["patch"]),
-    )
-    return version, match["pre"] is not None
+    if len(parsed.numbers) != 3 or parsed.has_leading_zero:
+        return None
+    return parsed.parts, parsed.pre_release is not None
 
 
 def is_official_release_tag(tag: str) -> bool:
