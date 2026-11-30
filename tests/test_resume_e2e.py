@@ -188,14 +188,18 @@ def install_fake_gh(monkeypatch, comments: list[str],
                     served_comments: list[dict] | None = None,
                     pr: dict | None = None,
                     labels: list[str] | None = None,
-                    rollup: list | None = None) -> None:
+                    rollup: list | None = None,
+                    fail_checklist_posts: int = 0) -> None:
     """Answer the runner's ``gh`` calls; capture comments and label edits.
 
     ``gh pr list`` answers with the local HEAD as ``headRefOid`` and a PR
     body carrying the marker of the run id embedded in the task branch.
     ``gh pr view`` answers the merge gate (state/mergeable/headRefOid =
     local HEAD) and, once ``pr["merged"]`` is set, the confirm_merged
-    shape (MERGED + mergeCommit = the merged head). ``gh pr merge``
+    shape (MERGED + mergeCommit = the merged head). ``fail_checklist_posts``
+    makes that many human-review checklist writes fail transiently
+    (Issue #2336: the PR stays open, only the artifact is lost).
+    ``gh pr merge``
     lands the head on origin/main like real GitHub (a merge commit in a
     throwaway clone when the base advanced in the meantime). ``gh issue
     view --json comments`` returns the captured comment history in the
@@ -224,9 +228,14 @@ def install_fake_gh(monkeypatch, comments: list[str],
     real_run = runner.run_command
 
     def fake_run(command, **kwargs):
+        nonlocal fail_checklist_posts
         if command[:1] == ["gh"]:
             if command[1] == "issue":
                 if command[2] == "comment":
+                    if (fail_checklist_posts
+                            and human_review.CHECKLIST_MARKER in command[-1]):
+                        fail_checklist_posts -= 1
+                        raise RuntimeError("temporary comment outage")
                     comment_ids.append(len(comments) + 1)
                     engine_comment_ids.add(len(comments) + 1)
                     comments.append(command[-1])
@@ -1186,7 +1195,9 @@ def test_e2e_human_review_checklist_failure_is_a_bypass(
     def boom(*args, **kwargs):
         raise RuntimeError("github down")
 
-    monkeypatch.setattr(merge_exec, "human_review_checklist", boom)
+    monkeypatch.setattr(
+        merge_exec, "publish_human_review_checklist", boom,
+    )
     result = runner.process_issue(issue(), config, REPO)
     assert result.url == PR_URL
     assert not [
@@ -1194,3 +1205,64 @@ def test_e2e_human_review_checklist_failure_is_a_bypass(
         if human_review.CHECKLIST_MARKER in body
     ]
     assert "progress_comment_failed" in caplog.text
+
+
+def test_e2e_lost_checklist_is_reconciled_once_by_the_waiting_tick(
+    clone, tmp_path, monkeypatch, caplog,
+):
+    """Issue #2336: the PR-open checklist write is a bypass, so a transient
+    failure must not leave a human gate waiting for an artifact the Issue
+    never received. The first waiting tick reconciles from a complete read
+    and publishes the one readable checklist (PR link + `ai-human-review`
+    instruction); the next wait appends nothing, starts no session, applies
+    the human label and consumes no review round."""
+    comments: list[str] = []
+    edits: list[list[str]] = []
+    labels = ["ai-pr-opened"]
+    pr = {"state": "OPEN", "merged": False}
+    install_fake_pi(monkeypatch, tmp_path, FAKE_PI)
+    install_fake_gh(
+        monkeypatch, comments, edits, pr=pr, labels=labels,
+        fail_checklist_posts=1,
+    )
+    caplog.set_level("INFO")
+    config = dataclasses.replace(
+        config_for(clone, tmp_path), human_review_gate=True,
+    )
+
+    result = runner.process_issue(issue(), config, REPO)
+    assert result.url == PR_URL
+    run_id = runner.current_run_id()
+    # The PR opened; only the checklist write was lost, and it was logged.
+    assert any("Orbi opened PR:" in body for body in comments)
+    assert not [
+        body for body in comments
+        if human_review.CHECKLIST_MARKER in body
+    ]
+    assert "human_review_checklist_failed" in caplog.text
+
+    runner.delivery_step(result.url, issue(), config, REPO)
+    checklists = [
+        body for body in comments
+        if human_review.CHECKLIST_MARKER in body
+    ]
+    assert len(checklists) == 1
+    assert PR_URL in checklists[0]
+    assert "ai-human-review" in checklists[0]
+
+    # The next wait finds the checklist: no duplicate, no session, no
+    # label write, no review round.
+    edits_before = list(edits)
+    runner.delivery_step(result.url, issue(), config, REPO)
+    assert [
+        body for body in comments
+        if human_review.CHECKLIST_MARKER in body
+    ] == checklists
+    assert set(labels) == {"ai-pr-opened"}
+    assert edits == edits_before
+    assert pr["merged"] is False
+    worktree = worktree_for(clone, run_id)
+    assert "merged main" not in (worktree / "impl.py").read_text(
+        encoding="utf-8",
+    )
+    assert not [body for body in comments if "Orbi review round " in body]

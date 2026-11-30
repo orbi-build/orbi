@@ -38,7 +38,7 @@ MOVED_NAMES = (
     "_sync_base_checkout_locked",
     "delivered_changed_files",
     "_delivery_checklist",
-    "human_review_checklist",
+    "publish_human_review_checklist",
 )
 
 # The moved names the review loop catches (it imports them, so they stay

@@ -45,6 +45,7 @@ from orbi.journal import (
     run_command,
     run_git_network_command,
 )
+from orbi.progress import run_marker
 # The refusal type stays importable from here: `orbi.review_merge` catches
 # it as `merge_exec.MergeBlockedByIssueLabel` (the exception TYPE is the
 # contract of Issue #906, never the message text).
@@ -562,10 +563,9 @@ def _sync_base_checkout_locked(repo_dir: Path, base_branch: str) -> None:
 def delivered_changed_files(worktree: Path, base: str) -> list[str] | None:
     """The paths the delivered commits changed against the frozen base.
 
-    The checklist's classification input. A git failure
-    returns None — unknown evidence is MISSING evidence, and the
-    checklist treats missing evidence as a column-2 item so the gate
-    holds (the safe direction: only real evidence can pass it).
+    The checklist's classification input. A git failure returns None —
+    unknown evidence is MISSING evidence, and the checklist treats it as
+    a column-2 item so the gate holds (only real evidence can pass it).
     """
     try:
         raw = run_command(
@@ -584,14 +584,11 @@ def delivered_changed_files(worktree: Path, base: str) -> list[str] | None:
 def _delivery_checklist(
     worktree: Path, config: config_domain.RunnerConfig, *, test_status: str | None,
 ) -> dict:
-    """Build the human acceptance checklist ONCE from delivery evidence.
+    """Build the human acceptance checklist from delivery evidence.
 
-    Evidence is the delivery worktree's committed diff against the frozen
-    base plus the caller's PR head CI status (Issue #1613). The PR-open
-    render and the gate's wait decision read this one build, so column 2
-    is decided once; `base_sha` is present on the run that posts it, and a
-    resumed re-derivation falls back to the configured base branch.
-    Missing evidence lands IN column 2 (the gate holds).
+    Evidence is the worktree's committed diff against the frozen base
+    (resumed: the configured base branch) and the caller's PR head CI
+    status (Issue #1613); missing evidence is a column-2 item.
     """
     base = config.base_sha or config.base_branch
     return human_review.build_checklist(
@@ -601,24 +598,36 @@ def _delivery_checklist(
     )
 
 
-def human_review_checklist(
-    worktree: Path, config: config_domain.RunnerConfig, *, run_id: str, pr_url: str,
-    test_status: str | None, title: str | None = None, issue: int | None = None,
-) -> tuple[str, bool]:
-    """Render the checklist comment and whether a person must confirm.
+def publish_human_review_checklist(
+    worktree: Path, config: config_domain.RunnerConfig, *, run_id: str,
+    pr_url: str, repo: str, issue: int, test_status: str | None,
+    title: str | None = None,
+) -> bool:
+    """Put this run's acceptance checklist on the Issue, exactly once.
 
-    `needs_person` is "column 2 is non-empty" (the gate's own decision);
-    the caller sends its "waiting for your review" message next to the
-    checklist it posts — once per delivery, when the PR opens.
+    The ONE checklist writer: the PR-open tick and the gate's wait. The
+    write is a bypass (Issue #763), so the artifact IS its success
+    signal — a COMPLETE read of the Issue's comments decides: absent
+    posts it once (PR link and `ai-human-review` instruction in the
+    body), present appends nothing, a failed read journals
+    `human_review_checklist_failed` and posts nothing (never a duplicate
+    on an unknown outcome, #2338; the #2336 repair). Returns whether a
+    person must confirm, unchanged by a failed write.
     """
-    checklist = _delivery_checklist(
-        worktree, config, test_status=test_status,
+    checklist = _delivery_checklist(worktree, config, test_status=test_status)
+    body = human_review.render_checklist_comment(
+        run_id=run_id, pr_url=pr_url, language_code=language.of(config),
+        checklist=checklist, status_url=config.status_url, issue=issue,
+        title=title,
     )
-    return (
-        human_review.render_checklist_comment(
-            run_id=run_id, pr_url=pr_url,
-            language_code=language.of(config), checklist=checklist,
-            status_url=config.status_url, issue=issue, title=title,
-        ),
-        bool(checklist["column2"]),
-    )
+    marker = run_marker(run_id)
+    try:
+        bodies = [str(c.get("body") or "") for c in github.issue_comments(
+            issue, repo=repo)]
+        if not any(marker in posted and human_review.CHECKLIST_MARKER in posted
+                   for posted in bodies):
+            github.comment_issue(issue, repo=repo, body=body)
+    except Exception as exc:
+        event("human_review_checklist_failed", level=logging.WARNING,
+              issue=issue, pr=pr_url, reason=str(exc))
+    return bool(checklist["column2"])

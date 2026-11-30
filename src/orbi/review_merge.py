@@ -1018,15 +1018,23 @@ def _run_review_round(
     # any review session: with the gate on, no `ai-human-review` label and
     # a non-empty column 2, the wait clears the in-flight and queue labels
     # (the opened-PR anchor stays, so the resume scan keeps finding it) and
-    # a tick costs one label read — never a review round. An empty column 2
-    # falls through, and so does a missing worktree (its recovery stays).
+    # a tick costs no review round. An empty column 2 falls through, and so
+    # does a missing worktree (its recovery stays).
     if config.human_review_gate and delivery_labels.HUMAN_REVIEW_LABEL not in labels:
         gate_worktree = worktree_path(
             config.repo_dir, source_repo, number, run_id,
         )
-        if gate_worktree.is_dir() and merge_exec._delivery_checklist(
-            gate_worktree, config, test_status=test_status(checks),
-        )["column2"]:
+        # Issue #2336: the PR-open checklist write is a bypass, so a
+        # transient failure would leave this wait asking a person to confirm
+        # an artifact the Issue never received. The same writer reconciles
+        # it here: once, only when a complete read shows it absent (#2338).
+        if gate_worktree.is_dir() and run_id and (
+            merge_exec.publish_human_review_checklist(
+                gate_worktree, config, run_id=run_id, pr_url=pr_url,
+                repo=source_repo, issue=number, title=title,
+                test_status=test_status(checks),
+            )
+        ):
             # The wait writes ONLY when it changes a label (Issue
             # #2309): a stale in-flight or queue label is cleared and
             # nothing is added, so a steady waiting tick writes no label.
