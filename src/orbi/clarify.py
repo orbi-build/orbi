@@ -109,7 +109,7 @@ from orbi.clarify_stop import (
 )
 from orbi.ticket_criteria import TICKET_CHECK_CRITERIA
 from orbi import delivery_labels
-from orbi.github import comment_issue, edit_issue
+from orbi.github import apply_label_patch, comment_issue
 from orbi.journal import event
 from orbi.pi_session import run_ticket_agent
 from orbi.progress import run_marker
@@ -524,9 +524,10 @@ def stop(issue: dict, verdict: ClarifyVerdict, run_id: str, *,
         comment_url = comment_issue(
             issue["number"], repo=source_repo, body=body,
         )
-        edit_issue(
+        apply_label_patch(
             issue["number"], repo=source_repo,
-            add=delivery_labels.NEEDS_DETAIL_LABEL, remove=ready_label,
+            event=delivery_labels.EVENT_NEEDS_DETAIL,
+            ready_label=ready_label,
         )
     except Exception as exc:
         event(
@@ -667,9 +668,10 @@ def enforce(issue: dict, config: RunnerConfig, source_repo: str,
         # delivered: delivering an unchanged, already-rejected ticket
         # would be the worse outcome.
         try:
-            edit_issue(
+            apply_label_patch(
                 issue["number"], repo=source_repo,
-                add=delivery_labels.NEEDS_DETAIL_LABEL, remove=ready_label,
+                event=delivery_labels.EVENT_NEEDS_DETAIL,
+                ready_label=ready_label,
             )
         except Exception as exc:
             event(

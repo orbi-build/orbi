@@ -265,6 +265,29 @@ def test_the_recovery_swaps_the_labels_and_the_delivery_resumes(
     assert "checks_permission_recovered" in caplog.text
 
 
+def test_the_recovery_ends_on_fix_needed_alone(
+    monkeypatch, caplog, bind_run_id,
+):
+    """Issue #2395 acceptance 1: the recovery clears ai-blocked and every
+    stale stage, ending on exactly ai-fix-needed in ONE write."""
+    gh = _scene(monkeypatch)
+    bind_run_id("a1b2c3d4")
+    runner.delivery_step(PR_URL, _issue(), _config(), REPO)
+    gh.issues[ISSUE_NUMBER]["labels"].append("ai-in-progress")
+    gh.set_check_read_failure(False)
+    caplog.set_level("INFO")
+    before = len(gh.commands)
+
+    assert check_permission.recover(REPO) == [ISSUE_NUMBER]
+    assert gh.issues[ISSUE_NUMBER]["labels"] == [FIX_NEEDED_LABEL]
+    writes = [
+        command for command in gh.commands[before:]
+        if command[0:4] == ["gh", "api", "--method", "PUT"]
+        and command[4].endswith(f"/issues/{ISSUE_NUMBER}/labels")
+    ]
+    assert len(writes) == 1
+
+
 def test_the_scan_leaves_an_untouched_block_alone(monkeypatch):
     """A block already marked resumed authorizes nothing: the scan only
     acts while the record is waiting."""

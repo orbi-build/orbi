@@ -1027,6 +1027,26 @@ def test_the_scan_recovers_a_green_base_without_a_human(monkeypatch):
     assert base_ci_red.parse(_block_comment(gh)["body"]).state == "resuming"
 
 
+def test_the_scan_recovery_ends_on_fix_needed_alone(monkeypatch):
+    """Issue #2395 acceptance 1: a recovered base ends on exactly
+    ai-fix-needed, clearing ai-blocked and every stale stage in ONE write."""
+    gh = _scan_gh(
+        monkeypatch, labels=("ai-blocked", "ai-in-progress", "ai-pr-opened"),
+        base_runs=[
+            {"id": 1, "name": CHECK, "status": "completed",
+             "conclusion": "success", "html_url": "", "output": {}},
+        ],
+    )
+    assert base_ci_fix.recover(REPO, language_code="en") == [1825]
+    assert gh.issues[1825]["labels"] == ["ai-fix-needed"]
+    writes = [
+        command for command in gh.commands
+        if command[0:4] == ["gh", "api", "--method", "PUT"]
+        and command[4].endswith("/issues/1825/labels")
+    ]
+    assert len(writes) == 1
+
+
 def test_the_scan_recovers_a_check_name_that_closes_the_comment(
         monkeypatch):
     """Recovery is driven by the record read back from the block.

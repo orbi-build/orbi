@@ -732,11 +732,13 @@ def _record_writes(monkeypatch):
     def fake_comment(number, *, repo, body):
         comments.append((number, repo, body))
 
-    def fake_edit(number, *, repo, add=None, remove=None):
-        edits.append((number, repo, add, remove))
+    def fake_patch(number, *, repo, event, ready_label=None):
+        edits.append((
+            number, repo, delivery_labels.NEEDS_DETAIL_LABEL, ready_label,
+        ))
 
     monkeypatch.setattr(seam, "comment_issue", fake_comment)
-    monkeypatch.setattr(seam, "edit_issue", fake_edit)
+    monkeypatch.setattr(seam, "apply_label_patch", fake_patch)
     return comments, edits
 
 
@@ -792,7 +794,9 @@ def test_author_mention_mentions_any_login():
     assert clarify._author_mention({"author": {"login": "  "}}) == ""
 
 
-@pytest.mark.parametrize("failing_write", ["comment_issue", "edit_issue"])
+@pytest.mark.parametrize(
+    "failing_write", ["comment_issue", "apply_label_patch"],
+)
 def test_enforce_fails_open_when_a_write_fails(
     monkeypatch, caplog, failing_write,
 ):
@@ -2695,6 +2699,34 @@ def _verdict(answer: dict):
     return clarify.parse_verdict(answer)
 
 
+def test_the_stop_ends_on_needs_detail_alone(monkeypatch):
+    """Issue #2395 acceptance 1: a thin-ticket stop clears the claim label
+    and every stale stage in ONE write, ending on ai-needs-detail."""
+    gh = _github(monkeypatch)
+    gh.issues[SPLIT_PARENT]["labels"] = [
+        delivery_labels.READY_LABEL,
+        delivery_labels.IN_PROGRESS_LABEL,
+        delivery_labels.PR_OPENED_LABEL,
+    ]
+    stub_judgment(monkeypatch, clarify.ClarifyVerdict(
+        passed=False, missing=("observable_result",),
+    ))
+
+    assert clarify.enforce(
+        _claim_payload(gh), config_domain.RunnerConfig(), REPO, RUN_ID,
+    ) is False
+
+    assert gh.issues[SPLIT_PARENT]["labels"] == [
+        delivery_labels.NEEDS_DETAIL_LABEL,
+    ]
+    writes = [
+        command for command in gh.commands
+        if command[0:4] == ["gh", "api", "--method", "PUT"]
+        and command[4].endswith(f"/issues/{SPLIT_PARENT}/labels")
+    ]
+    assert len(writes) == 1
+
+
 def test_a_usable_split_proposal_creates_and_queues_its_children(
     monkeypatch, caplog,
 ):
@@ -2741,6 +2773,28 @@ def test_a_usable_split_proposal_creates_and_queues_its_children(
     picked = claim.pick_ready_issue(REPO)
     assert picked is not None
     assert picked["number"] != SPLIT_PARENT
+
+
+def test_the_split_parent_ends_on_epic_alone(monkeypatch):
+    """Issue #2395 acceptance 1: a split parent leaves every stale stage
+    and takes ai-epic in ONE whole-set write."""
+    gh = _github(monkeypatch)
+    gh.issues[SPLIT_PARENT]["labels"] = [
+        delivery_labels.READY_LABEL, delivery_labels.IN_PROGRESS_LABEL,
+    ]
+    stub_judgment(monkeypatch, _verdict(SPLIT_ANSWER))
+
+    assert clarify.enforce(
+        _claim_payload(gh), config_domain.RunnerConfig(), REPO, RUN_ID,
+    ) is False
+
+    assert gh.issues[SPLIT_PARENT]["labels"] == [delivery_labels.EPIC_LABEL]
+    writes = [
+        command for command in gh.commands
+        if command[0:4] == ["gh", "api", "--method", "PUT"]
+        and command[4].endswith(f"/issues/{SPLIT_PARENT}/labels")
+    ]
+    assert len(writes) == 1
 
 
 def test_an_interrupted_split_apply_is_finished_without_a_duplicate(
@@ -2801,7 +2855,10 @@ def _second_child(command) -> bool:
 
 def _epic_label_write(command) -> bool:
     """The parent's `ai-epic` label write, after every child exists."""
-    return {"gh", "issue", "edit", "ai-epic"} <= set(command)
+    return (
+        command[0:4] == ["gh", "api", "--method", "PUT"]
+        and f"labels[]={delivery_labels.EPIC_LABEL}" in command
+    )
 
 
 @pytest.mark.parametrize("refused", [_second_child, _epic_label_write])

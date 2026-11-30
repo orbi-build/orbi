@@ -71,6 +71,17 @@ class FakeMilestoneGh:
                 "state": "open",
             })
             return "{}"
+        if (
+            command[:4] == ["gh", "api", "--method", "PUT"]
+            and re.fullmatch(r"repos/[^/]+/[^/]+/issues/(\d+)/labels",
+                             command[4])
+        ):
+            labels = [
+                part.split("=", 1)[1] for part in command
+                if part.startswith("labels[]=")
+            ]
+            self.armed.append((int(command[4].split("/")[-2]), labels[-1]))
+            return json.dumps([{"name": name} for name in labels])
         if command[:4] == ["gh", "api", "--method", "PUT"]:
             content = next(item for item in command if item.startswith("content="))
             if self.fail_policy_put:
@@ -80,6 +91,8 @@ class FakeMilestoneGh:
             ).decode()
             self.policy_puts.append(self.policy_text)
             return "{}"
+        if command[:3] == ["gh", "issue", "view"] and command[-1] == "labels":
+            return json.dumps({"labels": []})
         if command[:3] == ["gh", "issue", "list"]:
             if "in:body" in _search_of(command):
                 return json.dumps(list(self.notices))
