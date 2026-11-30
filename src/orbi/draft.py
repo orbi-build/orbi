@@ -41,7 +41,7 @@ from orbi import (
     journal, model_catalog, provider_balance, split_command,
 )
 from orbi.acceptance_section import appended_body, write_body
-from orbi.claim import _repo_scan_keys
+from orbi.effective_config import resolve_repo_context
 from orbi.config import RunnerConfig
 from orbi.delivery_labels import label_names
 from orbi import delivery_labels
@@ -921,7 +921,7 @@ def create_issues(
 
 def policy_keys(config: RunnerConfig, repo: str) -> tuple[str, str | None]:
     """The repository's dispatch label and open Milestone."""
-    milestone, label = _repo_scan_keys(
+    milestone, label, _policy = resolve_repo_context(
         config, repo, config.active_milestone,
     )
     return delivery_labels.queue_label(label), _open_milestone(repo, milestone)

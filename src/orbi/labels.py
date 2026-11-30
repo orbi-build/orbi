@@ -14,11 +14,11 @@ start (`install(load_default())`), and every later question (`active()`)
 is a lookup in the same table.
 
 The one overridable role is the queue. Precedence, per repository:
-`.github/orbi.toml` `dispatch_label` > host `orbi.toml`
-`dispatch_label` > the `queue` entry here (the config merge in
-`repo_config.resolve_policy` already applies the first two to one
-`dispatch_label`). Every other role is engine data and changes only
-with an engine release.
+`.github/orbi.toml` `dispatch_label` > the `queue` entry here. The host
+`orbi.toml` does not read `dispatch_label` (`docs/configuration.mdx`), so
+the repository policy is the only override, and the config merge in
+`repo_config.resolve_policy` applies it to one `dispatch_label`. Every
+other role is engine data and changes only with an engine release.
 
 Validation is fail-fast: a missing file, malformed TOML, an unknown role,
 a duplicated role, a duplicated label name, a missing queue role, an

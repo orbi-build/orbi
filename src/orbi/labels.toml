@@ -8,9 +8,9 @@
 # `role` — the key the engine asks for — and every role appears exactly
 # once, with exactly one `queue` role. Changing a name here changes the
 # engine's behavior with no code change; the file therefore changes only
-# with an engine release. The one overridable role is the queue: a
-# repository's `.github/orbi.toml` `dispatch_label` or the host
-# `orbi.toml` `dispatch_label` wins over the `queue` entry below.
+# with an engine release. The one overridable role is the queue: the
+# `dispatch_label` in a repository's `.github/orbi.toml` wins over the
+# `queue` entry below (the host `orbi.toml` does not read that key).
 #
 # `orbi setup --config orbi.toml` aligns every configured source repo with
 # this file declaratively: a missing label is created and a drifted label is

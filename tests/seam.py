@@ -29,6 +29,7 @@ import orbi.answer as answer
 import orbi.comment_trust as comment_trust
 import orbi.delivery_push as delivery_push
 import orbi.draft as draft
+import orbi.effective_config as effective_config
 import orbi.draft_author as draft_author
 import orbi.draft_marker as draft_marker
 import orbi.suggest as suggest
@@ -96,7 +97,7 @@ _MODULES = (
     repo_config, clarify, claim_race, comment_trust, requeue, question,
     split_apply,
     draft, draft_marker, draft_author, branch_reclaim, failure_report,
-    suggest, cli,
+    effective_config, suggest, cli,
     blocked_comment, stop_comment,
     base_absorb, base_branch_change, base_ci_red, base_ci_fix,
     cli_commands, cli_doctor,

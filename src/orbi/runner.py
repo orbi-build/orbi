@@ -87,6 +87,7 @@ from orbi.delivery_scene import (
 # their tests read it as `runner.resolve_source_base_branch`.
 from orbi.effective_config import (
     repository_base_branch,
+    resolve_repo_context,
     resolve_source_base_branch,
 )
 from orbi.repo_config import (
@@ -1800,7 +1801,7 @@ def _preflight(config: config_domain.RunnerConfig) -> None:
     # host value (or only the first source repository) can still leave a fresh
     # claim silently scoped to a title that does not exist.
     for repo in config.source_repos:
-        milestone, label = claim._repo_scan_keys(config, repo, config.active_milestone)
+        milestone, label, _ = resolve_repo_context(config, repo, config.active_milestone)
         milestone_bookkeeping.validate_active_milestone(repo, milestone, label)
     # Editable CLI install refresh: BEFORE any slot or
     # claim the tool env's editable metadata must match the checkout's
@@ -1935,7 +1936,7 @@ def log_ready_outside_milestone(
         return False
     outside_by_repo: list[tuple[str, str, int]] = []
     for repo in repos:
-        milestone, dispatch_label = claim._repo_scan_keys(
+        milestone, dispatch_label, _policy = resolve_repo_context(
             config, repo, active_milestone,
         )
         try:
@@ -2078,7 +2079,7 @@ def main(argv: list[str] | None = None) -> int:
                 # decision notice. A thrown `gh` call or a renamed Milestone
                 # must not turn an idle tick into a non-zero exit.
                 idle_repo = config.source_repos[0]
-                effective_milestone, dispatch_label, repo_policy = claim._repo_scan_context(
+                effective_milestone, dispatch_label, repo_policy = resolve_repo_context(
                     config, idle_repo, config.active_milestone,
                 )
                 if effective_milestone is not None:

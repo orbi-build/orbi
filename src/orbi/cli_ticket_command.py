@@ -30,7 +30,7 @@ import sys
 # module names no command module, so a command can never be missing from
 # the terminal spelling because an import somewhere else changed.
 from orbi import ticket_command, ticket_command_registry
-from orbi.claim import _repo_scan_keys
+from orbi.effective_config import resolve_repo_context
 from orbi.github import authenticated_github_login
 from orbi.repo_config import merged_repo_language
 
@@ -58,7 +58,7 @@ def command_ticket_command(config, args, parser) -> int:
     """Run one registered ticket command on one Issue (Issue #1930)."""
     spec = ticket_command_registry.command_by_name(args.ticket_command)
     repo = args.repo
-    milestone, dispatch_label = _repo_scan_keys(
+    milestone, dispatch_label, _policy = resolve_repo_context(
         config, repo, config.active_milestone,
     )
     outcome = ticket_command.execute_command(

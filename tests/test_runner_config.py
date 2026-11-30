@@ -71,7 +71,12 @@ def test_validate_execution_source_repos_rejects_multiple_checkouts():
 
 
 def test_runner_config_keys_are_documented_and_shipped():
-    """The reference and setup example must cover every user-facing field."""
+    """The reference and setup example must cover every user-facing field.
+
+    The one exception is `dispatch_label`: it is documented as
+    repository-only (`docs/configuration.mdx`), so the host example never
+    offers it (Issue #2396).
+    """
     derived = {
         "base_sha", "config_path", "pi_provider_key_finding",
         "pi_providers_data", "repositories", "repo_context_files", "run_id",
@@ -93,7 +98,10 @@ def test_runner_config_keys_are_documented_and_shipped():
         / "src" / "orbi" / "example_config.toml"
     ).read_text(encoding="utf-8")
     shipped = set(re.findall(r"^\s*#?\s*([a-z_]+)\s*=", example, re.MULTILINE))
-    assert shipped == runner_keys
+    # Issue #2396: `dispatch_label` is repository-only (docs/configuration.mdx),
+    # so the host example must NOT offer it — it is documented, never shipped.
+    assert shipped == runner_keys - {"dispatch_label"}
+    assert "dispatch_label" in documented
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
