@@ -843,9 +843,9 @@ def _record_writes(monkeypatch):
 
     monkeypatch.setattr(seam, "comment_issue", comment)
     monkeypatch.setattr(
-        seam, "edit_issue",
-        lambda number, *, repo, add=None, remove=None: edits.append(
-            (number, repo, add, remove)),
+        seam, "apply_label_patch",
+        lambda number, *, repo, event, ready_label=None: edits.append(
+            (number, repo, NEEDS_DETAIL_LABEL, ready_label)),
     )
     # The clarify stop reads the Issue timeline before it writes; no
     # comments here (Issue #2253).
@@ -944,7 +944,7 @@ def test_clarify_stop_sends_nothing_when_the_write_fails(monkeypatch):
         def boom(*args, **kwargs):
             raise RuntimeError("gh write failed")
 
-        monkeypatch.setattr(seam, "edit_issue", boom)
+        monkeypatch.setattr(seam, "apply_label_patch", boom)
         assert clarify.enforce(
             {"number": 7, "title": "Thin ticket"}, config_for(),
             "o/r", RUN_ID,

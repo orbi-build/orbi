@@ -53,7 +53,7 @@ from orbi import delivery_labels
 from orbi.delivery_scene import RunContext
 from orbi.draft import draft_repo_view
 from orbi.github import (
-    list_issues, list_pull_requests, milestone_by_title,
+    apply_label_patch, list_issues, list_pull_requests, milestone_by_title,
 )
 from orbi.journal import event, run_command
 from orbi.pi_command import (
@@ -852,13 +852,10 @@ def _interactive(config: RunnerConfig, repo: str, document: dict,
         if ask(prompt).strip().lower() not in _CONFIRM_YES:
             continue
         if item["kind"] == "existing":
-            command = [
-                "gh", "issue", "edit", str(item["issue"]), "--repo", repo,
-                "--add-label", dispatch_label,
-            ]
+            apply_label_patch(item["issue"], repo=repo, event=delivery_labels.EVENT_QUEUE, ready_label=dispatch_label)
             if milestone_arg is not None:
-                command += ["--milestone", milestone_arg]
-            run_command(command)
+                run_command(["gh", "issue", "edit", str(item["issue"]),
+                             "--repo", repo, "--milestone", milestone_arg])
             event(
                 "suggest_created", repo=repo, action="labeled",
                 issue=item["issue"], label=dispatch_label,

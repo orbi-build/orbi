@@ -22,9 +22,9 @@ def release_stage_labels() -> tuple[str, ...]:
             delivery_labels.BLOCKED_LABEL, delivery_labels.AWAITING_MERGE_LABEL)
 from orbi.gitops import acquire_base_sync_lock
 from orbi.github import (
-    close_issue, close_milestone, create_issue, list_issues, list_milestones,
-    milestone_open_issues, parse_paginated_issue_array, run_gh_read_command,
-    run_gh_write_command,
+    apply_label_patch, close_issue, close_milestone, create_issue, list_issues,
+    list_milestones, milestone_open_issues, parse_paginated_issue_array,
+    run_gh_read_command,
 )
 from orbi.journal import LOGGER, event, run_command, single_line
 from orbi.milestone_errors import MilestoneReconcileError, classify_milestone_error
@@ -136,10 +136,10 @@ def arm_release_ticket(
     number = issues[0].get("number")
     if not isinstance(number, int):
         raise RuntimeError(f"release ticket has invalid issue number: {number!r}")
-    run_gh_write_command([
-        "gh", "issue", "edit", str(number), "--repo", repo,
-        "--add-label", dispatch_label,
-    ], timeout=30, command_runner=run_command)
+    apply_label_patch(
+        number, repo=repo, event=delivery_labels.EVENT_QUEUE,
+        ready_label=dispatch_label,
+    )
     event(
         "release_ticket_armed", issue=f"#{number}",
         milestone=active_milestone,

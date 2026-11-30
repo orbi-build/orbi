@@ -69,7 +69,7 @@ from orbi.pi_activity import (
     format_run_scene,
     sanitize,
 )
-from orbi.delivery_labels import EVENT_CLAIM, EVENT_FIX_NEEDED, EVENT_HUMAN_REVIEW_WAITING, EVENT_REQUEUE, EVENT_RELEASE_WAITING, EVENT_MERGED, EVENT_PR_OPENED, is_resumable, label_name_set, label_patch, needs_human_intervention
+from orbi.delivery_labels import EVENT_CLAIM, EVENT_CLOSED_WITHOUT_PR, EVENT_FIX_NEEDED, EVENT_HUMAN_REVIEW_WAITING, EVENT_REQUEUE, EVENT_RELEASE_WAITING, EVENT_MERGED, EVENT_PR_OPENED, is_resumable, label_name_set, label_patch, needs_human_intervention
 from orbi import delivery_labels
 from orbi import human_review
 from orbi import labels as label_data
@@ -221,7 +221,6 @@ from orbi.github import (
     close_milestone,
     commit_check_runs,
     comment_issue,
-    edit_issue,
     epic_issue_with_blockers,
     has_in_progress_label,
     issue_comments,
@@ -978,9 +977,12 @@ def process_ticket_only(issue: dict, config: config_domain.RunnerConfig, source_
             ) + f"\n\n{output}"),
         )
         close_issue(int(number), repo=source_repo)
-        # It never enters the PR/review states: the claim label is cleared
-        # directly (no `ai-merged` terminal — the Issue is closed).
-        edit_issue(number, repo=source_repo, remove=delivery_labels.IN_PROGRESS_LABEL)
+        # It never enters the PR/review states: every delivery stage is
+        # cleared through the one transition table (no `ai-merged`
+        # terminal — the Issue is closed).
+        apply_label_patch(
+            number, repo=source_repo, event=EVENT_CLOSED_WITHOUT_PR,
+        )
         publish(
             action=lambda: publisher.milestone(language.text(
                 language.of(config), "runner.ticket_only_milestone",

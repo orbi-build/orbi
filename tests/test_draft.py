@@ -830,12 +830,12 @@ def test_create_makes_three_issues_one_edge_and_labels_last(
     assert gh.issues[created[0]]["blocked_by"] == []
     for number in created:
         assert gh.issues[number]["labels"] == [READY_LABEL]
-    commands = [" ".join(c) for c in recorder.issues_commands()]
+    commands = [" ".join(c) for c in recorder.commands]
     for number in created:
         label_at = next(
             index for index, command in enumerate(commands)
             if command.startswith(
-                f"gh issue edit {number} --repo {REPO} --add-label",
+                f"gh api --method PUT repos/{REPO}/issues/{number}/labels",
             )
         )
         create_at = next(
@@ -857,7 +857,7 @@ def test_create_makes_three_issues_one_edge_and_labels_last(
     label_at = next(
         index for index, command in enumerate(commands)
         if command.startswith(
-            f"gh issue edit {third} --repo {REPO} --add-label",
+            f"gh api --method PUT repos/{REPO}/issues/{third}/labels",
         )
     )
     assert edge_at < label_at
@@ -1034,6 +1034,46 @@ def test_create_with_issue_appends_once_and_queues_the_ticket(
     assert gh.issues[7]["labels"] == [READY_LABEL]
     assert json.loads(run_create(config, payload)[1])["created"] == [7]
     assert gh.issues[7]["body"] == body_after_first
+
+
+def test_create_with_issue_clears_the_stop_in_one_write(config, recorder, gh):
+    """Issue #2395 acceptance 1: queueing a re-drafted ticket and clearing
+    its stale needs-detail stop is ONE whole-set label write."""
+    gh.add_issue(7, title="Existing", body="## Request\n\nAdd tags.",
+                 labels=(NEEDS_DETAIL_LABEL,))
+    payload = {"key": KEY, "issue": 7, "issues": [TWO_ISSUES[0]]}
+
+    code, out, err = run_create(config, payload)
+
+    assert code == 0, err
+    assert gh.issues[7]["labels"] == [READY_LABEL]
+    writes = [
+        command for command in recorder.commands
+        if command[0:4] == ["gh", "api", "--method", "PUT"]
+        and command[4].endswith("/issues/7/labels")
+    ]
+    assert len(writes) == 1
+
+
+def test_create_with_issue_clears_the_stop_beside_a_stale_stage(
+    config, recorder, gh,
+):
+    """Issue #2395 acceptance 1: a ticket already in flight keeps exactly
+    its one stage label; the stale stop label goes in the same write."""
+    gh.add_issue(7, title="Existing", body="## Request\n\nAdd tags.",
+                 labels=(IN_PROGRESS_LABEL, NEEDS_DETAIL_LABEL))
+    payload = {"key": KEY, "issue": 7, "issues": [TWO_ISSUES[0]]}
+
+    code, out, err = run_create(config, payload)
+
+    assert code == 0, err
+    assert gh.issues[7]["labels"] == [IN_PROGRESS_LABEL]
+    writes = [
+        command for command in recorder.commands
+        if command[0:4] == ["gh", "api", "--method", "PUT"]
+        and command[4].endswith("/issues/7/labels")
+    ]
+    assert len(writes) == 1
 
 
 def test_create_with_issue_and_several_issues_builds_the_split(

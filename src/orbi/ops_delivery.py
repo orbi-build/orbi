@@ -30,7 +30,7 @@ from orbi import config as config_domain
 from orbi import language, runner_health
 from orbi import delivery_labels
 from orbi.delivery_scene import RunContext
-from orbi.github import close_issue, edit_issue
+from orbi.github import apply_label_patch, close_issue
 from orbi.journal import LOGGER, event, issue_context
 from orbi.pi_activity import format_end_scene
 from orbi.pi_process import ROLE_IMPLEMENT
@@ -83,8 +83,9 @@ def deliver_pure_ops(
     if head != base_sha or dirty:
         return False
     close_issue(ctx.issue, repo=ctx.source_repo)
-    edit_issue(
-        ctx.issue, repo=ctx.source_repo, remove=delivery_labels.IN_PROGRESS_LABEL,
+    apply_label_patch(
+        ctx.issue, repo=ctx.source_repo,
+        event=delivery_labels.EVENT_CLOSED_WITHOUT_PR,
     )
     # Pure ops actions take no PR ceremony; the terminal transition mirrors
     # the content path — the claim label is removed, the Issue is closed, the

@@ -35,9 +35,11 @@ from orbi import (
 )
 from orbi.config import RunnerConfig
 from orbi.delivery_labels import (
-    BLOCKED_LABEL, FIX_NEEDED_LABEL, PR_OPENED_LABEL, READY_LABEL,
+    BLOCKED_LABEL, FIX_NEEDED_LABEL, IN_PROGRESS_LABEL, PR_OPENED_LABEL,
+    READY_LABEL,
 )
 from orbi.delivery_scene import RunContext
+from orbi.gitops import task_branch
 from orbi.resume_scan import ResumeHooks
 from seam import seam
 
@@ -563,7 +565,9 @@ def test_the_unblock_is_one_whole_set_label_write(monkeypatch, tmp_path):
     that left the Issue with no delivery label at all). Labels that are
     not delivery states (bug, p0) survive either way."""
     gh = _gh(monkeypatch)
-    stopped_ticket(gh, labels=(BLOCKED_LABEL, "bug", "p0"))
+    stopped_ticket(gh, labels=(
+        BLOCKED_LABEL, IN_PROGRESS_LABEL, PR_OPENED_LABEL, "bug", "p0",
+    ))
     post(gh, value="Add the assumption")
 
     tick(monkeypatch, tmp_path, gh)
@@ -582,6 +586,27 @@ def test_the_unblock_is_one_whole_set_label_write(monkeypatch, tmp_path):
         and any(part in ("--add-label", "--remove-label") for part in command)
     ]
     assert len(successes(gh)) == 1
+
+
+def test_an_unblock_with_an_open_pr_ends_on_fix_needed_alone(
+    monkeypatch, tmp_path,
+):
+    """Issue #2395 acceptance 1: a blocked answered ticket with an open PR
+    resumes at exactly ai-fix-needed, clearing every stale stage."""
+    gh = _gh(monkeypatch)
+    gh.add_pr(7, head=task_branch(REPO, TICKET))
+    stopped_ticket(gh, labels=(BLOCKED_LABEL, IN_PROGRESS_LABEL))
+    post(gh, value="Add the assumption")
+
+    tick(monkeypatch, tmp_path, gh)
+
+    assert labels(gh) == [FIX_NEEDED_LABEL]
+    writes = [
+        command for command in gh.commands
+        if command[0:4] == ["gh", "api", "--method", "PUT"]
+        and command[4].endswith(f"/issues/{TICKET}/labels")
+    ]
+    assert len(writes) == 1
 
 
 def test_a_confirm_yes_appends_the_questions_criterion(

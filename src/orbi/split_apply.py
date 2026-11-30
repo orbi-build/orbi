@@ -39,8 +39,8 @@ from orbi.delivery_labels import label_names
 from orbi import delivery_labels
 from orbi.github import (
     ISSUE_TIMEOUT_SECONDS,
+    apply_label_patch,
     create_issue,
-    edit_issue,
     issue_view,
     list_issues,
     run_gh_write_command,
@@ -455,7 +455,10 @@ def process_child(
     if not delivery_labels.LIFECYCLE_STATES & set(label_names(state)):
         run_step(
             "add the dispatch label",
-            lambda: edit_issue(number, repo=repo, add=dispatch_label),
+            lambda: apply_label_patch(
+                number, repo=repo, event=delivery_labels.EVENT_READY,
+                ready_label=dispatch_label,
+            ),
         )
 
 
@@ -507,13 +510,13 @@ def apply_proposal(
             dispatch_label=dispatch_label,
         )
         children.append((int(state["number"]), item.text))
-    add = None if delivery_labels.EPIC_LABEL in parent_labels else delivery_labels.EPIC_LABEL
-    remove = dispatch_label if dispatch_label in parent_labels else None
-    if add is not None or remove is not None:
-        run_step(
-            "mark the parent ai-epic",
-            lambda: edit_issue(parent, repo=repo, add=add, remove=remove),
-        )
+    run_step(
+        "mark the parent ai-epic",
+        lambda: apply_label_patch(
+            parent, repo=repo, event=delivery_labels.EVENT_EPIC,
+            ready_label=dispatch_label,
+        ),
+    )
     return children
 
 

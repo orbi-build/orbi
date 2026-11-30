@@ -36,7 +36,7 @@ from __future__ import annotations
 from orbi import clarify, language
 from orbi.delivery_labels import label_names
 from orbi import delivery_labels
-from orbi.github import comment_issue, edit_issue, issue_view
+from orbi.github import apply_label_patch, comment_issue, issue_view
 # The child-ticket engine moved to its own module (Issue #2207) because this one
 # sits at its recorded size ceiling (tools/size_ratchet.py); its names stay
 # importable HERE, where `orbi.draft` and the tests read them from.
@@ -150,7 +150,10 @@ def _split_apply(
     # here is not wrapped in a step receipt — the split itself succeeded,
     # and a "failed" receipt beside the success would read as a second run.
     if delivery_labels.NEEDS_DETAIL_LABEL in label_names(issue):
-        edit_issue(issue_number, repo=repo, remove=delivery_labels.NEEDS_DETAIL_LABEL)
+        apply_label_patch(
+            issue_number, repo=repo,
+            event=delivery_labels.EVENT_CLEAR_NEEDS_DETAIL,
+        )
 
 
 SPLIT_COMMAND = CommandSpec(

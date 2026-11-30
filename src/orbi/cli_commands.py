@@ -30,7 +30,7 @@ from orbi import (
 from orbi import delivery_labels
 from orbi.cli_doctor import doctor_report
 from orbi.cli_ticket_command import command_ticket_command
-from orbi.github import create_issue
+from orbi.github import apply_label_patch, create_issue
 from orbi.milestone_command import MilestoneSetError, milestone_set
 from orbi.runner import freeze_base, run_command
 from orbi.session_command import command_session
@@ -94,10 +94,10 @@ def dispatch_issue(repo: str, title: str, body: str, *,
     label = delivery_labels.queue_label(label)
     number = create_issue(repo, title=title, body=body or DEFAULT_ISSUE_BODY,
                           milestone=milestone)
-    run_command([
-        "gh", "issue", "edit", str(number), "--repo", repo,
-        "--add-label", label,
-    ])
+    apply_label_patch(
+        number, repo=repo, event=delivery_labels.EVENT_QUEUE,
+        ready_label=label,
+    )
     return f"https://github.com/{repo}/issues/{number}"
 
 def install_units_command(config: config_domain.RunnerConfig, installed_dir: Path | None) -> str:

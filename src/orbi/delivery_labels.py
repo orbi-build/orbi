@@ -4,7 +4,7 @@
 The single source of truth for the delivery label states, the event ->
 label patch transition rules, and the pickup/resume/human-intervention
 decisions. GitHub Issues/labels are the only state store; the GitHub
-adapter (`orbi.github.edit_issue`) reads and applies the patches.
+adapter (`orbi.github.apply_label_patch`) reads and applies the patches.
 
 The module is pure: every function is a deterministic function of its
 inputs, with no I/O. The same current labels and event always produce
@@ -96,6 +96,21 @@ EVENT_HUMAN_REVIEW_WAITING = "human_review_waiting"
 EVENT_REQUEUE = "requeue"
 EVENT_BLOCKED = "blocked"
 EVENT_AWAITING_MERGE = "awaiting_merge"
+# Queue a ticket only while nothing has started (draft, amend, suggest).
+EVENT_QUEUE = "queue"
+# Queue it and clear a stale thin-ticket stop in the same write.
+EVENT_READY = "ready"
+# Clear the scan label after the success receipt (amend, split).
+EVENT_CLEAR_NEEDS_DETAIL = "clear_needs_detail"
+# The thin-ticket stop: needs-detail alone.
+EVENT_NEEDS_DETAIL = "needs_detail"
+# The two recoveries from ai-blocked, ending on the PR or queue stage.
+EVENT_UNBLOCK_FIX_NEEDED = "unblock_fix_needed"
+EVENT_UNBLOCK_QUEUE = "unblock_queue"
+# A split parent becomes an Epic without any delivery stage.
+EVENT_EPIC = "epic"
+# A delivery that closes its Issue without a PR leaves no stage label.
+EVENT_CLOSED_WITHOUT_PR = "closed_without_pr"
 
 
 def _delivery_state_labels(table) -> tuple[str, ...]:
@@ -108,29 +123,23 @@ def label_patch(event: str, current_labels,
                 ready_label: str | None = None) -> tuple[list[str], list[str]]:
     """Return the (to_add, to_remove) label patch for one event.
 
-    A pure function of the event and the current labels (the same inputs
-    always produce the same deterministic, idempotent patch).
+    A pure, deterministic function of the event and the Issue's real
+    labels. `ready_label` is the repository's RESOLVED queue entry.
 
-    `ready_label` is the repository's RESOLVED queue entry (`dispatch_label`
-    from the repository file over the host config, default: the queue role
-    in `labels.toml`). It means "queued, work has not started" (Issue
-    #2309): the claim REMOVES it and every non-terminal stage event after
-    it removes it too, so an old-rule claim converges without migration.
-
-    - claim: add in-progress; remove the queue label and a stale
-      fix-needed / needs-detail (a resumed fix round, the thin-ticket gate
-      once the author re-readied the ticket).
-    - pr_opened: add the opened-PR state, remove in-progress, fix-needed
-      and the queue label. A TERMINAL Issue changes nothing on fix_needed:
-      the delivery is over or waits for a human, and a stale label would
-      resume an automatic fix nobody asked for (Issue #1786).
-    - human_review_waiting: add NOTHING, clear in-progress and the queue
-      label; the opened-PR anchor stays (the resume scan needs it).
-    - requeue / release_waiting: add the queue label back (the ticket is
-      queued again) and clear the in-flight/opened-PR labels.
-    - merged / blocked / awaiting_merge: the terminals — the resolved
-      queue label and every delivery state go, so the terminal label ends
-      ALONE (Issues #1526, #1775).
+    - claim / pr_opened / fix_needed / human_review_waiting /
+      release_waiting / requeue / merged / blocked / awaiting_merge keep
+      their documented transitions (Issues #1526, #1775, #1786, #2309).
+    - queue: add the queue label ONLY while no other lifecycle stage is
+      present, so a started ticket is never queued twice.
+    - ready: queue an idle ticket and clear a stale needs-detail stop in
+      the same write; a started ticket only loses the stale stop.
+    - clear_needs_detail: remove only the scan label, the last step after
+      a success receipt.
+    - needs_detail: the thin-ticket stop, ending needs-detail ALONE.
+    - unblock_fix_needed / unblock_queue: recover from ai-blocked (and any
+      other stale stage) onto exactly the PR or ready stage.
+    - epic: a split parent leaves every delivery stage and takes ai-epic.
+    - closed_without_pr: a closed delivery leaves no stage label at all.
 
     An unknown event raises `ValueError` (fail fast — never a guessed patch).
     """
@@ -144,91 +153,71 @@ def label_patch(event: str, current_labels,
     awaiting_merge = table.name("awaiting_merge")
     needs_detail = table.name("needs_detail")
     current = set(current_labels)
+    states = set(table.lifecycle_states())
+    states.discard(table.name("queue"))
+    states.add(queue)
+    ordered = (*_delivery_state_labels(table), awaiting_merge,
+               table.name("merged"), blocked, queue, needs_detail)
+
+    def cleared(*, keep: tuple[str, ...] = ()) -> list[str]:
+        """Every lifecycle label not in `keep`, in one stable order."""
+        return [label for label in ordered
+                if label in current and label not in keep]
+
     if event == EVENT_CLAIM:
-        # The thin-ticket gate's needs-detail label is not a lifecycle
-        # state: a re-readied ticket is claimed normally, so the stop
-        # label goes with the claim or the ticket is delivered while every
-        # status surface still says a human must supply detail (#1379).
-        to_remove = [
+        return ([in_progress], [
             label for label in (fix_needed, needs_detail, queue)
-            if label in current
-        ]
-        return ([in_progress], to_remove)
+            if label in current])
     if event == EVENT_PR_OPENED:
         return ([pr_opened], [
             label for label in (in_progress, fix_needed, queue)
             if label in current])
     if event == EVENT_FIX_NEEDED:
+        # An automatic path never resumes a person's terminal block.
         if merged in current or blocked in current:
             return ([], [])
-        to_remove = [
+        return ([fix_needed], [
             label for label in (in_progress, pr_opened, awaiting_merge, queue)
-            if label in current
-        ]
-        return ([fix_needed], to_remove)
+            if label in current])
     if event == EVENT_RELEASE_WAITING:
-        return ([queue], [in_progress])
+        return ([queue], [in_progress] if in_progress in current else [])
     if event == EVENT_HUMAN_REVIEW_WAITING:
-        # The human acceptance gate holds the delivery: the stale
-        # in-flight label and the queue label are cleared and NOTHING is
-        # added (Issue #2309) — a waiting ticket is not queued, so the
-        # ready scan must not see it. The opened-PR state anchor (pr-opened
-        # / fix-needed) STAYS: the resume scan finds waiting deliveries
-        # through it, so each next tick costs one label read and no Pi
-        # session; removing the anchor would drop the Issue into the
-        # fresh-claim queue for a full re-implement. Never EVENT_FIX_NEEDED
-        # (that would burn the review-round budget).
-        return ([], [
-            label for label in (in_progress, queue) if label in current
-        ])
+        # Nothing is added: a waiting ticket is not queued, while the
+        # opened-PR anchor stays for the resume scan (Issue #2309).
+        return ([], [label for label in (in_progress, queue)
+                      if label in current])
     if event == EVENT_REQUEUE:
-        # The external takeover delivery ended without a merge
-        # (the contributor withdrew the PR, or a maintainer closed it) —
-        # the Issue returns to the ready queue and the next claim redoes
-        # the fix internally. Every delivery-state label is cleared so the
-        # Issue is queued alone.
-        to_remove = [
-            label for label in _delivery_state_labels(table)
-            if label in current
-        ]
-        return ([queue], to_remove)
+        return ([queue], [label for label in _delivery_state_labels(table)
+                          if label in current])
     if event == EVENT_MERGED:
-        to_remove = [
-            label for label in (*_delivery_state_labels(table), awaiting_merge)
-            if label in current
-        ]
-        # The queue label is the queue entry, not a delivery state: a
-        # merged terminal must clear it too, or the merged Issue still
-        # reads as "still queued" (Issue #1526). The terminal state is
-        # merged ALONE. Existing merged Issues are not backfilled.
-        if queue in current:
-            to_remove.append(queue)
-        return ([merged], to_remove)
+        return ([merged], cleared(keep=(merged,)))
     if event == EVENT_BLOCKED:
-        # A handoff writes its terminal label before its required Issue
-        # comment. If that later write fails, classified failure reporting
-        # must still be able to replace the partial handoff rather than leave
-        # two lifecycle states on the Issue.
-        to_remove = [
-            label for label in (*_delivery_state_labels(table), awaiting_merge)
-            if label in current
-        ]
-        # The queue label is the queue entry, not a delivery state: a
-        # blocked terminal must clear it too, or the pickup scan
-        # re-claims the already-terminal Issue every tick (the #14
-        # in-progress add/remove loop, 2026-09-17). The terminal state is
-        # BLOCKED ALONE.
-        if queue in current:
-            to_remove.append(queue)
-        return ([blocked], to_remove)
+        return ([blocked], cleared(keep=(blocked,)))
     if event == EVENT_AWAITING_MERGE:
-        to_remove = [
-            label for label in _delivery_state_labels(table)
-            if label in current
-        ]
-        if queue in current:
-            to_remove.append(queue)
-        return ([awaiting_merge], to_remove)
+        return ([awaiting_merge], cleared(keep=(awaiting_merge,)))
+    if event == EVENT_QUEUE:
+        if current & (states - {queue}):
+            return ([], [])
+        return ([queue], [])
+    if event == EVENT_READY:
+        stale = [needs_detail] if needs_detail in current else []
+        started = current & (states - {queue})
+        if started:
+            return ([], stale + ([queue] if queue in current else []))
+        return ([queue], stale)
+    if event == EVENT_CLEAR_NEEDS_DETAIL:
+        return ([], [needs_detail] if needs_detail in current else [])
+    if event == EVENT_NEEDS_DETAIL:
+        return ([needs_detail], cleared(keep=(needs_detail,)))
+    if event == EVENT_UNBLOCK_FIX_NEEDED:
+        return ([fix_needed], cleared(keep=(fix_needed,)))
+    if event == EVENT_UNBLOCK_QUEUE:
+        return ([queue], cleared(keep=(queue,)))
+    if event == EVENT_EPIC:
+        # The scan label is the receipt's retry marker: it goes LAST.
+        return ([table.name("epic")], cleared(keep=(needs_detail,)))
+    if event == EVENT_CLOSED_WITHOUT_PR:
+        return ([], cleared())
     raise ValueError(f"unknown delivery event: {event!r}")
 
 

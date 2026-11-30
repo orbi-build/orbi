@@ -31,8 +31,8 @@ from orbi.base_ci_red import (
 )
 from orbi import delivery_labels
 from orbi.github import (
-    branch_head_sha, comment_issue, commit_check_runs, create_issue,
-    issue_comments, pr_view, swap_issue_labels,
+    apply_label_patch, branch_head_sha, comment_issue, commit_check_runs,
+    create_issue, issue_comments, pr_view,
 )
 from orbi.journal import LOGGER, event
 from orbi.pi_activity import parse_iso_utc
@@ -315,11 +315,11 @@ def recover(repo: str, *, language_code: str,
             )
             continue
         if _base_is_green(repo, record, base_head):
-            # ONE whole-set write (Issue #2426): the unblock cannot
-            # apply its removal and lose its add.
-            swap_issue_labels(
-                number, repo=repo, add=[delivery_labels.FIX_NEEDED_LABEL],
-                remove=[delivery_labels.BLOCKED_LABEL],
+            # ONE whole-set write through the one transition table: the
+            # unblock ends on ai-fix-needed alone (Issue #2395).
+            apply_label_patch(
+                number, repo=repo,
+                event=delivery_labels.EVENT_UNBLOCK_FIX_NEEDED,
             )
             edit_state(repo, number, comment, STATE_RESUMING,
                         language_code=language_code)

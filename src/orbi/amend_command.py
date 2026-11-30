@@ -55,7 +55,7 @@ from orbi.acceptance_section import (
 )
 from orbi.delivery_labels import has_delivery_state, label_names
 from orbi import delivery_labels
-from orbi.github import comment_issue, edit_issue, issue_view
+from orbi.github import apply_label_patch, comment_issue, issue_view
 from orbi.ticket_command import (
     CommandSpec,
     TicketCommandError,
@@ -174,8 +174,10 @@ def _criteria_apply(
                 current_labels):
             run_step(
                 "add the dispatch label",
-                lambda: edit_issue(
-                    issue_number, repo=repo, add=dispatch_label,
+                lambda: apply_label_patch(
+                    issue_number, repo=repo,
+                    event=delivery_labels.EVENT_QUEUE,
+                    ready_label=dispatch_label,
                 ),
             )
         # The receipt write is NOT wrapped: it IS the success reply, and a
@@ -194,7 +196,10 @@ def _criteria_apply(
     # here is not wrapped in a step receipt — the append itself succeeded,
     # and a "failed" receipt beside the success would read as a second run.
     if delivery_labels.NEEDS_DETAIL_LABEL in label_names(issue):
-        edit_issue(issue_number, repo=repo, remove=delivery_labels.NEEDS_DETAIL_LABEL)
+        apply_label_patch(
+            issue_number, repo=repo,
+            event=delivery_labels.EVENT_CLEAR_NEEDS_DETAIL,
+        )
 
 
 AMEND_COMMAND = CommandSpec(

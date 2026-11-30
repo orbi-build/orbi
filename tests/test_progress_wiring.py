@@ -941,7 +941,6 @@ def test_recoverable_401_posts_one_classified_comment(monkeypatch, tmp_path):
         "repos/owner.invalid/repo/issues/18/labels",
         "-f", "labels[]=ai-in-progress", "--include",
     ]]
-    assert runner.edit_issue.call_args_list == []
 
 
 def test_recoverable_401_next_tick_patches_the_same_comment(
@@ -1173,7 +1172,6 @@ def test_process_issue_keeps_the_claim_when_the_journal_proves_the_request(
         "repos/owner.invalid/repo/issues/18/labels",
         "-f", "labels[]=ai-in-progress", "--include",
     ]]
-    assert runner.edit_issue.call_args_list == []
     state = json.loads(
         (worktree / ".orbi" / "run-state.json").read_text(),
     )

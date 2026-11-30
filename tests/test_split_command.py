@@ -1067,8 +1067,10 @@ def test_a_failed_label_removal_finishes_next_tick_without_a_second_receipt(
     reply(gh)
     monkeypatch.setattr(seam, "run_command", fail_on(
         gh, lambda command: (
-            command[1] == "issue" and command[2] == "edit"
-            and str(PARENT) in command and NEEDS_DETAIL_LABEL in command
+            command[0:4] == ["gh", "api", "--method", "PUT"]
+            and str(PARENT) in command[4]
+            and f"labels[]={EPIC_LABEL}" in command
+            and f"labels[]={NEEDS_DETAIL_LABEL}" not in command
         ),
     ))
 

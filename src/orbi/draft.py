@@ -42,7 +42,7 @@ from orbi import (
 from orbi.acceptance_section import appended_body, write_body
 from orbi.claim import _repo_scan_keys
 from orbi.config import RunnerConfig
-from orbi.delivery_labels import has_delivery_state, label_names
+from orbi.delivery_labels import label_names
 from orbi import delivery_labels
 from orbi.delivery_scene import RunContext
 from orbi.draft_document import (
@@ -74,7 +74,7 @@ from orbi.draft_prompt import (
 )
 from orbi.failure import failure_detail
 from orbi.github import (
-    edit_issue, issue_view, list_issues, milestone_by_title,
+    apply_label_patch, issue_view, list_issues, milestone_by_title,
 )
 from orbi.journal import LOGGER, event, run_command
 from orbi.pi_command import (
@@ -960,11 +960,12 @@ def _append_to_issue(
     # and queues the ticket ONLY while nothing has started (Issue #2309):
     # the claim removes the dispatch label, so its absence no longer means
     # "not yet dispatched" — a stage label means the ticket is in flight.
-    labels = _labels(issue)
-    if dispatch_label not in labels and not has_delivery_state(labels):
-        edit_issue(target, repo=repo, add=dispatch_label)
-    if delivery_labels.NEEDS_DETAIL_LABEL in labels:
-        edit_issue(target, repo=repo, remove=delivery_labels.NEEDS_DETAIL_LABEL)
+    # ONE whole-set write: adding the queue label and clearing a stale
+    # needs-detail stop cannot be split (Issue #2395).
+    apply_label_patch(
+        target, repo=repo, event=delivery_labels.EVENT_READY,
+        ready_label=dispatch_label,
+    )
     return target
 
 
@@ -972,10 +973,12 @@ def _close_the_parent(
     repo: str, parent: int, *, parent_issue: dict, dispatch_label: str,
 ) -> None:
     """Label the parent `ai-epic` and release it, the way split does."""
-    labels = _labels(parent_issue)
-    add = None if delivery_labels.EPIC_LABEL in labels else delivery_labels.EPIC_LABEL
-    remove = dispatch_label if dispatch_label in labels else None
-    if add is not None or remove is not None:
-        edit_issue(parent, repo=repo, add=add, remove=remove)
-    if delivery_labels.NEEDS_DETAIL_LABEL in labels:
-        edit_issue(parent, repo=repo, remove=delivery_labels.NEEDS_DETAIL_LABEL)
+    apply_label_patch(
+        parent, repo=repo, event=delivery_labels.EVENT_EPIC,
+        ready_label=dispatch_label,
+    )
+    if delivery_labels.NEEDS_DETAIL_LABEL in _labels(parent_issue):
+        apply_label_patch(
+            parent, repo=repo,
+            event=delivery_labels.EVENT_CLEAR_NEEDS_DETAIL,
+        )
