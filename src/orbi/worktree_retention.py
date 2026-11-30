@@ -14,19 +14,20 @@ Two host-only settings and the terminal cleanup they control (Issue #2175):
   job, so a retained scene of an Issue left open in `ai-blocked` is never
   reclaimed automatically.
 
-The claim-time half of the lifecycle lives here too: a re-queued
-Issue whose previous attempt left its task worktree behind (the stable
-branch still checked out, never pushed, no PR) is reclaimed before the
-fresh worktree is created (Issue #2441).
+The worktree itself is listed, created and removed by `gitops` (Issue
+#2397): this module only decides WHEN a scene is kept or removed, and it
+removes one through `gitops.remove_worktree` — never through a GLOBAL
+`git worktree prune`, which would rewrite the registry every other
+worktree of the repository shares.
 
 The module is a sibling of `runner` (CONSTITUTION Article 3): it owns one
 domain, imports the `journal` seam and never imports `runner`.
 """
 import math
-import shutil
 from pathlib import Path
 
 from orbi.delivery_scene import RunContext
+from orbi.gitops import remove_worktree
 from orbi.journal import LOGGER, event, run_command
 
 WORKTREE_RETAIN_HOURS = 168
@@ -89,47 +90,6 @@ def load_keep_failed_worktrees(data: dict) -> bool:
     return value
 
 
-def reclaim_leftover_worktree(repo_dir: Path, branch: str) -> bool:
-    """Remove every leftover worktree still holding *branch* (Issue #2441).
-
-    A re-queued Issue whose previous run left its task worktree behind
-    (the stable branch checked out, never pushed, no PR) is a FRESH
-    claim: the delivery must start on a worktree from the current base,
-    while `git worktree add` refuses a branch checked out elsewhere. Every
-    stale scene is removed — a continuation on the branch registers a
-    second one with `--force` — and then its unpushed local branch, so
-    the caller can create the branch from the frozen base. Returns True
-    when a leftover was removed, False when the branch is not checked out.
-
-    The open-PR/remote-branch scene never reaches this helper (the caller
-    continues on that branch); a failure removing a leftover raises, so
-    the claim fails with the real command error.
-    """
-    listing = run_command(
-        ["git", "worktree", "list", "--porcelain"], cwd=repo_dir,
-    )
-    wanted = f"branch refs/heads/{branch}"
-    leftovers = [
-        Path(block.splitlines()[0].removeprefix("worktree "))
-        for block in listing.split("\n\n")
-        if wanted in block.splitlines()
-    ]
-    for leftover in leftovers:
-        run_command(
-            ["git", "worktree", "remove", "--force", str(leftover)],
-            cwd=repo_dir,
-        )
-        event(
-            "leftover_worktree_reclaimed", branch=branch,
-            worktree=str(leftover),
-        )
-    if not leftovers:
-        return False
-    # Only once every holder is gone can git delete the branch.
-    run_command(["git", "branch", "-D", branch], cwd=repo_dir)
-    return True
-
-
 def cleanup_task_worktree(ctx: RunContext, repo_dir: Path, *,
                          keep: bool = False) -> None:
     """Remove (or, with `keep`, retain) a terminally failed scene.
@@ -145,8 +105,10 @@ def cleanup_task_worktree(ctx: RunContext, repo_dir: Path, *,
     uncommitted changes — and the reclamation pass removes it once the
     Issue is closed and `worktree_retain_hours` has passed.
 
-    Without `keep` (the pre-#2175 behavior) the worktree is removed and
-    git's metadata pruned. A failure is logged as
+    Without `keep` (the pre-#2175 behavior) the worktree is removed with
+    its own registration (`gitops.remove_worktree`, `git worktree remove
+    --force`); no global prune runs, so a worktree another process is
+    creating at that moment keeps its entry. A failure is logged as
     `worktree_cleanup_failed` — never swallowed, never re-raised (the
     tick already handled the delivery failure).
     """
@@ -157,9 +119,7 @@ def cleanup_task_worktree(ctx: RunContext, repo_dir: Path, *,
                 run_id=ctx.run_id, branch=ctx.branch,
             )
             return
-        if ctx.worktree.is_dir():
-            shutil.rmtree(ctx.worktree)
-        run_command(["git", "worktree", "prune"], cwd=repo_dir)
+        remove_worktree(repo_dir, ctx.worktree)
         event(
             "worktree_cleaned", issue=ctx.issue, run_id=ctx.run_id,
             worktree=ctx.worktree,

@@ -77,7 +77,7 @@ from orbi.failure import failure_detail
 from orbi.github import (
     apply_label_patch, issue_view, list_issues, milestone_by_title,
 )
-from orbi.journal import LOGGER, event, run_command
+from orbi.journal import LOGGER, event
 from orbi.pi_command import (
     IMPLEMENT_EXCLUDED_SKILLS,
     ROLE_SUGGEST,
@@ -177,28 +177,22 @@ def add_draft_view(repo_dir: Path, base_branch: str, run_id: str) -> Path:
     killed draft left at the same path.
     """
     gitops.fetch_base_ref(repo_dir, base_branch)
-    path = draft_view_path(repo_dir, run_id)
-    run_command(
-        ["git", "worktree", "add", "--detach", "--force", str(path),
-         f"origin/{base_branch}"],
-        cwd=repo_dir,
+    return gitops.add_detached_worktree(
+        repo_dir, draft_view_path(repo_dir, run_id),
+        f"origin/{base_branch}",
     )
-    return path
 
 
 def remove_draft_view(repo_dir: Path, path: Path) -> None:
     """Remove a draft's view; a view already gone is nothing to remove.
 
-    No `git worktree prune` here: the next view is created with
-    `--force`, which re-creates over the `prunable` registration a killed
-    draft left behind, while a prune would touch the one `worktrees/`
-    registry a delivery running at the same time is writing to.
+    `gitops.remove_worktree` removes that ONE registration. No `git
+    worktree prune` here: the next view is created with `--force`, which
+    re-creates over the `prunable` registration a killed draft left
+    behind, while a prune would touch the one `worktrees/` registry a
+    delivery running at the same time is writing to (Issue #2397).
     """
-    if not Path(path).is_dir():
-        return
-    run_command(
-        ["git", "worktree", "remove", "--force", str(path)], cwd=repo_dir,
-    )
+    gitops.remove_worktree(repo_dir, path)
 
 
 @contextmanager

@@ -387,3 +387,154 @@ def test_fetch_base_ref_runs_the_fetch_in_the_requested_cwd(
     gitops.fetch_base_ref(tmp_path, "main", cwd=worktree)
     assert commands[-1][0] == ["git", "fetch", "origin", "main"]
     assert commands[-1][1]["cwd"] == worktree
+
+
+# --- Issue #2397: one module lists, creates and removes task worktrees ------
+#
+# `git worktree list --porcelain` was parsed in `gitops`, in the tick-start
+# reclamation and again at claim time, and worktrees were removed with `rmtree`
+# + a GLOBAL `git worktree prune` in `worktree_retention`. Prune rewrites the
+# one `worktrees/` registry every worktree of the repository shares, so it can
+# drop the entry of a worktree another process is creating at that moment. The
+# parser and the removal now live here, once.
+
+PORCELAIN = (
+    "worktree /repo\n"
+    "HEAD aaaa\n"
+    "branch refs/heads/main\n"
+    "\n"
+    "worktree /repo/.worktrees/orbi-o-r-issue-4-deadbeef\n"
+    "HEAD bbbb\n"
+    "branch refs/heads/orbi/o-r-issue-4\n"
+    "\n"
+    "worktree /repo/.orbi/draft-view/a1b2c3d4\n"
+    "HEAD cccc\n"
+    "detached\n"
+    "\n"
+    "worktree /repo/.worktrees/gone\n"
+    "HEAD dddd\n"
+    "detached\n"
+    "prunable gitdir file points to non-existent location\n"
+)
+
+
+def test_parse_worktree_list_reads_every_entry_path_and_branch():
+    """The one parser: path plus checked-out branch (None when detached).
+
+    The SHAPE is asserted against real git output (verified on git 2.43:
+    one blank-line separated block per worktree, `worktree <path>` opening
+    it, `branch refs/heads/<name>` for a checked-out branch, `detached`
+    otherwise, `prunable <reason>` for a registration whose directory is
+    gone — the last two carry no `branch` line).
+    """
+    entries = gitops.parse_worktree_list(PORCELAIN)
+    assert [entry.path for entry in entries] == [
+        Path("/repo"),
+        Path("/repo/.worktrees/orbi-o-r-issue-4-deadbeef"),
+        Path("/repo/.orbi/draft-view/a1b2c3d4"),
+        Path("/repo/.worktrees/gone"),
+    ]
+    assert [entry.branch for entry in entries] == [
+        "main", "orbi/o-r-issue-4", None, None,
+    ]
+    # A repository with no registered worktree prints nothing.
+    assert gitops.parse_worktree_list("") == []
+    assert gitops.parse_worktree_list("\n") == []
+
+
+def _command_fake(monkeypatch, answer=lambda command: ""):
+    """Record the git argv at the one seam and answer through `answer`."""
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append((command, kwargs))
+        return answer(command)
+
+    monkeypatch.setattr(seam, "run_command", run)
+    return calls
+
+
+def test_list_worktrees_asks_git_once_and_parses_the_porcelain(monkeypatch):
+    calls = _command_fake(monkeypatch, lambda command: PORCELAIN)
+    entries = gitops.list_worktrees(Path("/repo"))
+    assert calls == [
+        (["git", "worktree", "list", "--porcelain"], {"cwd": Path("/repo")}),
+    ]
+    assert [entry.path for entry in entries] == [
+        entry.path for entry in gitops.parse_worktree_list(PORCELAIN)
+    ]
+
+
+def test_remove_worktree_removes_one_registered_worktree_and_never_prunes(
+    monkeypatch, tmp_path,
+):
+    """`git worktree remove --force` cleans THIS registration; no prune."""
+    path = tmp_path / "w"
+    calls = _command_fake(monkeypatch, lambda command: (
+        f"worktree {path}\nHEAD abc\nbranch refs/heads/x\n"
+        if command == ["git", "worktree", "list", "--porcelain"] else ""
+    ))
+    gitops.remove_worktree(tmp_path, path)
+    assert [command for command, _kwargs in calls] == [
+        ["git", "worktree", "list", "--porcelain"],
+        ["git", "worktree", "remove", "--force", str(path)],
+    ]
+    assert not any("prune" in command for command, _kwargs in calls)
+
+
+def test_remove_worktree_removes_the_directory_git_does_not_know(
+    monkeypatch, tmp_path,
+):
+    """A scene whose registration is already gone is only directories."""
+    scene = tmp_path / "scene"
+    (scene / "candidate.py").parent.mkdir(parents=True)
+    (scene / "candidate.py").write_text("wip\n", encoding="utf-8")
+    calls = _command_fake(monkeypatch)
+    gitops.remove_worktree(tmp_path, scene)
+    assert not scene.exists()
+    # Only the registration read ran: no git removal for an unknown path.
+    assert [command for command, _kwargs in calls] == [
+        ["git", "worktree", "list", "--porcelain"],
+    ]
+
+
+def test_remove_worktree_is_a_noop_for_a_scene_that_is_gone(
+    monkeypatch, tmp_path,
+):
+    """Neither registered nor present: nothing to remove, no error."""
+    calls = _command_fake(monkeypatch)
+    gitops.remove_worktree(tmp_path, tmp_path / "never-existed")
+    assert [command for command, _kwargs in calls] == [
+        ["git", "worktree", "list", "--porcelain"],
+    ]
+
+
+def test_add_detached_worktree_is_the_draft_views_one_add(monkeypatch,
+                                                         tmp_path):
+    calls = _command_fake(monkeypatch)
+    path = tmp_path / ".orbi" / "draft-view" / "a1b2c3d4"
+    assert gitops.add_detached_worktree(tmp_path, path, "origin/main") == path
+    assert calls == [(
+        ["git", "worktree", "add", "--detach", "--force", str(path),
+         "origin/main"],
+        {"cwd": tmp_path},
+    )]
+
+
+def test_worktree_commands_live_only_in_gitops_and_never_prune():
+    """Acceptance 3: `git worktree add/remove/list` run only in `gitops`.
+
+    No module of the engine runs `git worktree prune`: the global prune
+    rewrites the shared registry of every worktree of the repository (the
+    `draft` path documents the damage), so the delivery path must never
+    issue it. Sibling modules still *describe* the rule in prose.
+    """
+    source_dir = Path(gitops.__file__).parent
+    command_owners = sorted(
+        path.name for path in source_dir.glob("*.py")
+        if '"git", "worktree"' in path.read_text(encoding="utf-8")
+    )
+    assert command_owners == ["gitops.py"]
+    for path in sorted(source_dir.glob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        assert '"worktree", "prune"' not in text, path.name

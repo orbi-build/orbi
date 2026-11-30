@@ -6492,10 +6492,23 @@ def test_deliver_pr_still_fails_on_agent_leftovers_alongside_runner_state(
         runner.deliver_pr(RunContext(run_id=FAKE_RUN_ID, issue=4, branch=DELIVER_BRANCH, worktree=tmp_path, source_repo="o/r"), "main", "9" * 40, issue_title="t", repo_dir=tmp_path, language_code="en")
 
 
-def test_cleanup_task_worktree_removes_the_scene_and_prunes(tmp_path):
+def test_cleanup_task_worktree_removes_the_scene_without_a_global_prune(
+    monkeypatch, tmp_path,
+):
+    """Issue #2397: the scene goes with `git worktree remove --force` — one
+    registration, its own — and the delivery path never runs the global
+    `git worktree prune` that can drop another run's fresh registration."""
     repo, wt = _make_linked_worktree(tmp_path)
     (wt / ".orbi").mkdir(parents=True)
     (wt / ".pi-session").mkdir(parents=True)
+    commands = []
+    real_run_command = runner.run_command
+
+    def run(command, **kwargs):
+        commands.append(list(command))
+        return real_run_command(command, **kwargs)
+
+    monkeypatch.setattr(seam, "run_command", run)
     runner.cleanup_task_worktree(RunContext(run_id="abc12345", issue=4, branch="orbi/issue", worktree=wt, source_repo="owner/repo"), repo, keep=False)
     assert not wt.exists()
     listing = subprocess.run(
@@ -6503,20 +6516,23 @@ def test_cleanup_task_worktree_removes_the_scene_and_prunes(tmp_path):
         capture_output=True, text=True, check=True,
     ).stdout
     assert str(wt) not in listing
+    assert not any("prune" in command for command in commands)
 
 
 def test_cleanup_task_worktree_logs_failure_and_keeps_the_scene(
     monkeypatch, tmp_path, caplog,
 ):
-    wt = tmp_path / "wt"
-    wt.mkdir()
+    repo, wt = _make_linked_worktree(tmp_path)
+    real_run_command = runner.run_command
 
-    def boom(*args, **kwargs):
-        raise OSError("disk full")
+    def boom(command, **kwargs):
+        if command == ["git", "worktree", "remove", "--force", str(wt)]:
+            raise OSError("disk full")
+        return real_run_command(command, **kwargs)
 
-    monkeypatch.setattr(worktree_retention.shutil, "rmtree", boom)
+    monkeypatch.setattr(seam, "run_command", boom)
     with caplog.at_level(logging.ERROR, logger="orbi.bootstrap"):
-        runner.cleanup_task_worktree(RunContext(run_id="abc12345", issue=4, branch="orbi/issue", worktree=wt, source_repo="owner/repo"), tmp_path, keep=False)
+        runner.cleanup_task_worktree(RunContext(run_id="abc12345", issue=4, branch="orbi/issue", worktree=wt, source_repo="owner/repo"), repo, keep=False)
     assert "worktree_cleanup_failed" in caplog.text
     assert wt.exists(), "a failed cleanup must never claim the scene is gone"
 
@@ -6564,9 +6580,9 @@ def test_runner_runtime_only_rejects_an_empty_status():
     assert pi_session._is_runner_runtime_only("\n") is False
 
 
-def test_cleanup_task_worktree_prunes_without_a_scene(tmp_path):
-    # The worktree directory is already gone (a partial failure): the
-    # cleanup still prunes the git metadata and logs success.
+def test_cleanup_task_worktree_without_a_scene_is_a_noop(tmp_path):
+    # The worktree directory is already gone (a partial failure): neither
+    # git nor the disk has anything to remove.
     repo = tmp_path / "repo"
     repo.mkdir()
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
