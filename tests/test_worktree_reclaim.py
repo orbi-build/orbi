@@ -18,6 +18,7 @@ from orbi import config as config_domain
 import json
 import logging
 import os
+import shutil
 import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -139,6 +140,51 @@ def test_reclaims_closed_issue_worktree_past_window(tmp_path, monkeypatch, caplo
         if "worktree_reclaimed" in record.getMessage()
     ]
     assert any("count=1" in text and "freed=" in text for text in line), line
+
+
+@pytest.mark.parametrize(
+    "scene", ["git-file-gone", "directory-empty", "directory-removed"],
+)
+def test_reclaims_a_closed_issue_worktree_with_a_broken_registration(
+    tmp_path, monkeypatch, scene,
+):
+    """Issue #2541: real git refuses `worktree remove` for a registration
+    whose worktree `.git` is gone (the directory present, or recreated
+    empty). The reclaim removes THAT one registration and its directory —
+    never a global prune — and leaves another healthy task worktree of the
+    same repository untouched."""
+    repo = _git_repo(tmp_path / "repo")
+    broken = _delivery_worktree(
+        repo, "orbi-owner-repo-issue-9-abcd1234",
+        gitops.task_branch("owner/repo", 9),
+    )
+    if scene == "directory-empty":
+        shutil.rmtree(broken)
+        broken.mkdir()
+    elif scene == "directory-removed":
+        shutil.rmtree(broken)
+    else:
+        (broken / ".git").unlink()
+    assert "prunable" in subprocess.run(
+        ["git", "worktree", "list", "--porcelain"],
+        cwd=repo, check=True, capture_output=True, text=True,
+    ).stdout
+    healthy = _delivery_worktree(
+        repo, "orbi-owner-repo-issue-10-efab5678",
+        gitops.task_branch("owner/repo", 10),
+    )
+    healthy_head = _head(healthy)
+    _stub_closed(monkeypatch, _closed(9, hours_ago=100))
+
+    runner.reclaim_released_worktrees(_config(repo), now=NOW)
+
+    assert not broken.exists()
+    assert str(broken) not in _registered(repo)
+    # The healthy worktree registered in the same repository is untouched.
+    assert str(healthy) in _registered(repo)
+    assert (healthy / ".git").exists()
+    assert _branch_of(healthy) == gitops.task_branch("owner/repo", 10)
+    assert _head(healthy) == healthy_head
 
 
 def test_journal_line_reports_bytes_freed(tmp_path, monkeypatch, caplog):

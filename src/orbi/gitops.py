@@ -41,6 +41,7 @@ from orbi.journal import (
     run_command,
     run_git_network_command,
 )
+from orbi.worktree_registration import restore_missing_git_file
 
 LOGGER = logging.getLogger("orbi.gitops")
 
@@ -385,17 +386,15 @@ def remove_worktree(repo_dir: Path, path: Path) -> None:
     """Remove one task worktree — its own registration, never a prune.
 
     `git worktree remove --force` deletes the working tree AND its entry in
-    the repository's shared ``worktrees/`` registry, and it touches only
-    THIS worktree. A GLOBAL `git worktree prune` rewrites the whole
-    registry and can drop the fresh entry of a worktree another process is
-    registering at that moment (the reason `draft` never prunes), so the
-    delivery path never runs one — and git cleans the registration on
-    remove, so nothing is left for a prune to clean.
+    the shared ``worktrees/`` registry, touching only THIS worktree; a
+    GLOBAL `git worktree prune` would rewrite the registry another
+    process's fresh worktree is being written into (`draft` never prunes).
+
+    A missing worktree `.git` pointer is repaired first (Issue #2541).
 
     A path git does not know (its registration is already gone) is only
-    directories and is removed as such; a path that is neither registered
-    nor present is nothing to remove, so a cleanup whose scene a previous
-    pass already removed stays a no-op instead of an error.
+    directories; a path neither registered nor present is nothing to
+    remove, so a cleanup a previous pass already did stays a no-op.
     """
     path = Path(path)
     registered = any(
@@ -403,6 +402,7 @@ def remove_worktree(repo_dir: Path, path: Path) -> None:
         for entry in list_worktrees(repo_dir)
     )
     if registered:
+        restore_missing_git_file(repo_dir, path)
         run_command(
             ["git", "worktree", "remove", "--force", str(path)],
             cwd=repo_dir,
