@@ -587,6 +587,12 @@ label approves a delivery. A person who confirms the checklist applies
 exactly as it does today (the verdict binding and
 `--match-head-commit` are untouched).
 
+The checklist write is best effort, so a transient failure must not turn the
+gate into a request nobody can act on: the waiting tick publishes the
+checklist itself. A complete read of the Issue's comments decides — published
+once when it is absent, never appended twice on an unknown outcome — and the
+PR link and the `ai-human-review` instruction arrive with it (Issue #2336).
+
 An EMPTY column 2 is the target state: the checklist says
 无需人工介入 ("no human intervention needed") explicitly and the
 delivery passes without the label. As model capability grows,

@@ -17,11 +17,12 @@ and the decision is re-read from the CURRENT evidence on every scan, so a
 delivery whose column 2 emptied when its checks passed (a green docs-only
 change, for example) is eligible again immediately.
 
-Imports: this module reaches `orbi.merge_exec` for the checklist build (the
-gate's own evidence) and `orbi.review_wait` for the shared PR head + rollup
-read. Nothing imports this module back (CONSTITUTION Article 3.3), and the
-scan asks `skip` before its own CI-pending skip, so a candidate that is not
-a known wait costs one extra `gh pr view` only while the gate is on.
+Imports: this module reaches `orbi.merge_exec` for the checklist build and
+its one writer (the gate's own evidence, reconciled on every wait — Issue
+#2336) and `orbi.review_wait` for the shared PR head + rollup read.
+Nothing imports this module back (CONSTITUTION Article 3.3), and the scan
+asks `skip` before its own CI-pending skip, so a candidate that is not a
+known wait costs one extra `gh pr view` only while the gate is on.
 """
 from __future__ import annotations
 
@@ -40,7 +41,8 @@ if TYPE_CHECKING:
 
 def holds(
     config: "RunnerConfig | None", source_repo: str, number: int,
-    run_id: str, labels, *, test_status: str | None,
+    run_id: str, labels, *, pr_url: str, title: str | None,
+    test_status: str | None,
 ) -> bool:
     """Whether the human acceptance gate holds this delivery (ONE decision).
 
@@ -52,6 +54,13 @@ def holds(
     again. `test_status` is the PR head's own CI status (Issue #1613: only
     the head's checks are evidence), so a missing or pending result lands
     in column 2 exactly as it does at dispatch.
+
+    A wait also RECONCILES the artifact it is waiting on (Issue #2336): the
+    PR-open write is a bypass, and a transient failure there would leave a
+    person asked to confirm a checklist the Issue never received. The one
+    checklist writer (`merge_exec.publish_human_review_checklist`) posts it
+    when a complete read shows it absent and appends nothing otherwise, so
+    every layer that reaches this decision repairs the same wait.
     """
     if config is None or not config.human_review_gate:
         return False
@@ -60,10 +69,9 @@ def holds(
     worktree = worktree_path(config.repo_dir, source_repo, number, run_id)
     if not worktree.is_dir():
         return False
-    return bool(
-        merge_exec._delivery_checklist(
-            worktree, config, test_status=test_status,
-        )["column2"]
+    return merge_exec.publish_human_review_checklist(
+        worktree, config, run_id=run_id, pr_url=pr_url, repo=source_repo,
+        issue=number, title=title, test_status=test_status,
     )
 
 
@@ -93,7 +101,8 @@ def skip(
         return False
     if not holds(
         config, source_repo, number, found.parsed.run_id,
-        label_name_set(issue), test_status=test_status(rollup),
+        label_name_set(issue), pr_url=found.parsed.pr_url,
+        title=issue.get("title"), test_status=test_status(rollup),
     ):
         return False
     event("claim_yield", issue=number, reason="scene_human_review_wait")

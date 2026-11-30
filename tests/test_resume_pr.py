@@ -26,6 +26,7 @@ import orbi.comment_trust as comment_trust
 import orbi.runner as runner
 import orbi.pr_verification as pr_verification
 import orbi.resume_verification as resume_verification
+import orbi.human_review as human_review
 import orbi.review_merge as review_merge
 import orbi.run_state as run_state
 import orbi.pi_session as pi_session
@@ -1533,6 +1534,38 @@ def test_tick_claims_ready_work_before_a_human_acceptance_wait(
     )
     assert (repo, issue["number"]) == ("owner/repo", 3)
     assert scene is None
+
+
+def test_tick_publishes_a_lost_checklist_on_the_waiting_tick_once(
+    monkeypatch, tmp_path,
+):
+    """Issue #2336: the PR-open checklist write is a bypass, so a transient
+    failure there leaves the gate waiting for an artifact the Issue never
+    received. The waiting tick IS the scan skip (Issue #2335), so that is
+    where the repair has to happen: a complete read finds the checklist
+    absent and the one writer posts it — PR link and `ai-human-review`
+    instruction included — and the next healthy wait appends nothing."""
+    fake = _tick_queue(monkeypatch)
+    _human_review_wait(fake, tmp_path, 1)
+    fake.add_issue(2, title="killed run", labels=(IN_PROGRESS_LABEL,))
+    _killed_run_worktree(tmp_path, 2, run_id="00000002")
+
+    def checklists() -> list[str]:
+        return [
+            comment["body"] for comment in fake.issues[1]["comments"]
+            if human_review.CHECKLIST_MARKER in comment["body"]
+        ]
+
+    _tick(monkeypatch, tmp_path, config=_gate_config(tmp_path))
+    published = checklists()
+    assert len(published) == 1
+    assert "https://github.com/owner/repo/pull/1" in published[0]
+    assert HUMAN_REVIEW_LABEL in published[0]
+    # The next wait finds the checklist: nothing is appended and the wait
+    # is still never confirmed.
+    _tick(monkeypatch, tmp_path, config=_gate_config(tmp_path))
+    assert checklists() == published
+    assert fake.issues[1]["labels"] == [PR_OPENED_LABEL]
 
 
 def test_tick_reviews_the_wait_once_a_person_confirms(

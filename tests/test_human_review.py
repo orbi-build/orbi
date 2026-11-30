@@ -259,7 +259,8 @@ def gate_env(tmp_path, monkeypatch, bind_run_id):
     review session is a Mock: the gate must start none."""
     worktree = runner.worktree_path(tmp_path, REPO, 39, RUN_ID)
     (worktree / ".orbi").mkdir(parents=True)
-    calls = {"labels": [], "comments": 0, "diff": 0}
+    calls = {"labels": [], "comments": 0, "diff": 0, "posted": [],
+             "served": _scene_comments(), "read_fails": False}
 
     def fake_run(command, **kwargs):
         if command[:2] == ["git", "diff"]:
@@ -275,6 +276,9 @@ def gate_env(tmp_path, monkeypatch, bind_run_id):
             ])
         if command[:3] in (["gh", "issue", "comment"],
                            ["gh", "pr", "comment"]):
+            # A posted comment joins the history the next read serves.
+            calls["posted"].append(command[-1])
+            calls["served"].append({"body": command[-1]})
             return json.dumps({"id": 78, "body": "x"})
         raise AssertionError(f"unexpected command: {command}")
 
@@ -288,10 +292,14 @@ def gate_env(tmp_path, monkeypatch, bind_run_id):
     monkeypatch.setattr(seam, "run_command", fake_run)
     monkeypatch.setattr(seam, "issue_labels",
                         lambda *a, **k: ["ai-pr-opened"])
-    monkeypatch.setattr(seam, "issue_comments",
-        lambda *a, **k: (calls.__setitem__("comments", calls["comments"] + 1)
-                         or _scene_comments()),
-    )
+    def fake_comments(*args, **kwargs):
+        calls["comments"] += 1
+        # Issue #2336: an unknown outcome is a read that fails.
+        if calls["read_fails"]:
+            raise RuntimeError("github read outage")
+        return calls["served"]
+
+    monkeypatch.setattr(seam, "issue_comments", fake_comments)
     # Issue #2426: a delivery-label change is ONE whole-set replacement,
     # so the fixture records the set it wrote.
     monkeypatch.setattr(
@@ -332,7 +340,9 @@ def test_gate_on_with_column2_holds_without_any_session(gate_env, tmp_path):
     outcome = _round(_gate_config(tmp_path))
     assert outcome is None
     assert gate_env["reviews"] == []
-    assert gate_env["calls"]["comments"] == 0  # no scene, no review budget
+    # One comment read — the checklist reconciliation (Issue #2336) — and
+    # no scene read: the wait still costs no review budget.
+    assert gate_env["calls"]["comments"] == 1
     assert gate_env["calls"]["labels"] == []
 
 
@@ -357,6 +367,54 @@ def test_gate_on_waiting_tick_writes_only_a_label_change(
     assert outcome is None
     assert gate_env["calls"]["labels"] == expected_labels
     assert gate_env["reviews"] == []
+
+
+def test_gate_wait_reconciles_the_missing_checklist_once(
+    gate_env, tmp_path,
+):
+    """Issue #2336: the PR-open checklist write is a bypass, so a transient
+    failure used to leave the gate waiting for an artifact the Issue never
+    received. The wait reconciles from a complete read — absent publishes
+    it once (the PR link and the `ai-human-review` instruction ride in the
+    body), present appends nothing."""
+    assert _round(_gate_config(tmp_path)) is None
+    checklists = [
+        body for body in gate_env["calls"]["posted"]
+        if human_review.CHECKLIST_MARKER in body
+    ]
+    assert len(checklists) == 1
+    assert PR_URL in checklists[0]
+    assert dl.HUMAN_REVIEW_LABEL in checklists[0]
+
+    assert _round(_gate_config(tmp_path)) is None
+    assert [
+        body for body in gate_env["calls"]["posted"]
+        if human_review.CHECKLIST_MARKER in body
+    ] == checklists
+    assert gate_env["reviews"] == []
+    assert gate_env["calls"]["labels"] == []
+
+
+def test_gate_wait_publishes_nothing_on_an_unknown_read(
+    gate_env, tmp_path, caplog,
+):
+    """Issue #2336/#2338: a failed read is an UNKNOWN outcome, and a
+    duplicate is the one thing the recovery must never add — so nothing is
+    published, the wait holds, the failure is journaled, and the next
+    healthy tick publishes the checklist once."""
+    gate_env["calls"]["read_fails"] = True
+    caplog.set_level("INFO")
+    assert _round(_gate_config(tmp_path)) is None
+    assert gate_env["calls"]["posted"] == []
+    assert "human_review_checklist_failed" in caplog.text
+    assert gate_env["reviews"] == []
+
+    gate_env["calls"]["read_fails"] = False
+    assert _round(_gate_config(tmp_path)) is None
+    assert len([
+        body for body in gate_env["calls"]["posted"]
+        if human_review.CHECKLIST_MARKER in body
+    ]) == 1
 
 
 def test_gate_on_clears_the_resolved_queue_label_of_a_custom_dispatch(

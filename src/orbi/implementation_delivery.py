@@ -712,25 +712,23 @@ def _publish_pr_opened(attempt: _Attempt, pr_url: str) -> None:
             reason=str(exc),
         )
     if config.human_review_gate:
-        # The human acceptance checklist — the readable
-        # face of the gate — posts ONCE per delivery, at the moment
-        # the delivery completes (the PR opens), with its one wait
+        # The human acceptance checklist — the readable face of the gate
+        # — posts ONCE per delivery, when the PR opens, with its one wait
         # message when column 2 needs a person. Bypass: a failed
-        # checklist never fails the delivery; the gate itself is the
-        # label check in the review rounds, and a checklist-less
-        # delivery still holds there when column 2 is non-empty.
+        # checklist never fails the delivery, and the gate's wait
+        # publishes the missing artifact on a later tick (Issue #2336).
         try:
-            body, needs_person = merge_exec.human_review_checklist(
+            needs_person = merge_exec.publish_human_review_checklist(
                 attempt.worktree, config,
                 run_id=attempt.run_id, pr_url=pr_url,
+                repo=attempt.source_repo, issue=number,
                 test_status=test_status(
                     pr_delivery_rollup(pr_url, attempt.source_repo)[1],
                 ),
-                issue=number, title=title,
+                title=title,
             )
             if needs_person:
                 notify.human_review_waiting(attempt.source_repo, number, title)
-            comment_issue(number, repo=attempt.source_repo, body=body)
         except Exception as exc:
             LOGGER.warning(
                 "issue=%s post-PR notification failed pr=%s: %s",

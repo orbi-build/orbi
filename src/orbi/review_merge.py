@@ -1019,13 +1019,15 @@ def _run_review_round(
     # any review session: with the gate on, no `ai-human-review` label and
     # a non-empty column 2, the wait clears the in-flight and queue labels
     # (the opened-PR anchor stays, so the resume scan keeps finding it) and
-    # a tick costs one label read — never a review round. An empty column 2
-    # falls through, and so does a missing worktree (its recovery stays).
-    # The resume scan asks the SAME decision (`human_review_gate`) and skips
-    # the delivery, so this is the enforcement, not the common tick (#2335).
+    # a tick costs no review round. An empty column 2 falls through, and so
+    # does a missing worktree (its recovery stays). The resume scan asks the
+    # SAME decision (`human_review_gate`) and skips the delivery, so this is
+    # the enforcement, not the common tick (#2335); that shared decision also
+    # reconciles the wait's checklist, which the PR-open write posted
+    # best-effort only (Issue #2336).
     if human_review_gate.holds(
-        config, source_repo, number, run_id, labels,
-        test_status=test_status(checks),
+        config, source_repo, number, run_id, labels, pr_url=pr_url,
+        title=title, test_status=test_status(checks),
     ):
         # The wait writes ONLY when it changes a label (Issue
         # #2309): a stale in-flight or queue label is cleared and
