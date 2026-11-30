@@ -132,7 +132,8 @@ def label_patch(event: str, current_labels,
     - queue: add the queue label ONLY while no other lifecycle stage is
       present, so a started ticket is never queued twice.
     - ready: queue an idle ticket and clear a stale needs-detail stop in
-      the same write; a started ticket only loses the stale stop.
+      the same write; a started ticket keeps its stage and only drops the
+      stale stop and a stale queue entry (it must never read as queued).
     - clear_needs_detail: remove only the scan label, the last step after
       a success receipt.
     - needs_detail: the thin-ticket stop, ending needs-detail ALONE.
