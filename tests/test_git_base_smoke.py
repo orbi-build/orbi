@@ -976,6 +976,36 @@ def test_create_worktree_reclaims_a_leftover_worktree_without_a_remote_branch(
     assert not (fresh / "stale.txt").exists()
 
 
+def test_create_worktree_reclaims_a_leftover_worktree_whose_git_is_gone(
+        clone,
+):
+    """Issue #2541: a leftover registration whose worktree `.git` file was
+    deleted is still a leftover — real git refuses `worktree remove` for it
+    (`fatal: validation failed, cannot remove working tree: .../.git does not
+    exist`), so the reclaim used to raise and the re-queued claim ended
+    `ai-blocked`. The next claim removes that one registration and starts
+    fresh from the frozen base."""
+    branch = "orbi/owner-repo-issue-3"
+    base_sha = git(clone, "rev-parse", "origin/main")
+    leftover = runner.create_worktree(clone, "owner/repo", 3, "342c52f5",
+                                      base_sha)
+    commit_file(leftover, "stale.txt", "unpushed leftover work")
+    (leftover / ".git").unlink()
+    assert "prunable" in git(clone, "worktree", "list", "--porcelain")
+
+    fresh = runner.create_worktree(clone, "owner/repo", 3, "ee75648d",
+                                   base_sha)
+
+    assert fresh == runner.worktree_path(clone, "owner/repo", 3, "ee75648d")
+    assert not leftover.exists()
+    assert str(leftover) not in git(clone, "worktree", "list")
+    assert git(fresh, "branch", "--show-current") == branch
+    assert git(fresh, "rev-parse", "HEAD") == base_sha
+    # The stable branch was deleted with the leftover and re-created from
+    # the frozen base, exactly like a healthy leftover's.
+    assert git(clone, "rev-parse", branch) == base_sha
+
+
 def test_create_worktree_reclaims_every_leftover_holding_the_branch(clone):
     """Issue #2441: more than one leftover worktree can hold the same
     delivery branch — continuing on the PR branch registers a second one
