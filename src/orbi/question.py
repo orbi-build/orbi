@@ -62,9 +62,8 @@ from orbi.comment_kind import (
 )
 from orbi.delivery_labels import EVENT_FIX_NEEDED, EVENT_REQUEUE
 from orbi import delivery_labels
-from orbi.github import (
-    apply_label_patch, comment_issue, issue_comments,
-)
+from orbi.comment_write import comment_issue
+from orbi.github import apply_label_patch, issue_comments
 from orbi.journal import LOGGER, event
 from orbi.progress import run_marker
 

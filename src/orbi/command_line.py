@@ -53,22 +53,35 @@ def strip_fenced_code_blocks(text: str) -> str:
     return "\n".join(kept)
 
 
+# The hidden runner footer every posted comment carries below its own
+# content (Issue #2407): the shared comment writer appends it after whatever
+# the writer rendered, a receipt's trailing marker included.
+RUNNER_FOOTER_RE = re.compile(r"^<!-- runner=[^>]+ -->$")
+
+
 def carries_command_receipt(comment: object, marker: str) -> bool:
     """True when a comment body ends with one command receipt's marker.
 
     `_post_command_receipt` writes the hidden marker as the receipt's last
-    line, and the receipt quotes the occurrence it answers -- for the answer
-    record that is the answer block itself. Reading it back would make the
-    engine answer its own receipt on every tick (Issue #2295). Only that
-    official trailing line counts, so a person's longer comment quoting a
-    receipt is still a person's comment.
+    line of content, and the shared comment writer appends the runner footer
+    below it (Issue #2407), so that footer is skipped before the check: the
+    marker is still the receipt's own trailing line. The receipt quotes the
+    occurrence it answers -- for the answer record that is the answer block
+    itself. Reading it back would make the engine answer its own receipt on
+    every tick (Issue #2295). Only that official trailing line counts, so a
+    person's longer comment quoting a receipt is still a person's comment.
     """
     if not isinstance(comment, dict):
         return False
     body = comment.get("body")
     if not isinstance(body, str):
         return False
-    last_line = body.rstrip().rsplit("\n", 1)[-1].strip()
+    lines = [line.strip() for line in body.splitlines() if line.strip()]
+    while lines and RUNNER_FOOTER_RE.match(lines[-1]):
+        lines.pop()
+    if not lines:
+        return False
+    last_line = lines[-1]
     return (
         last_line.startswith(f"<!-- {marker}")
         and last_line.endswith("-->")

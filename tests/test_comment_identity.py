@@ -196,9 +196,14 @@ def test_translated_run_resumes_the_same_comment_ids_by_patch():
     assert publisher.ensure("fresh progress body") == 701
     assert publisher.started("fresh started body") == 700
     assert posts == [], "a resumed run must not POST duplicates"
-    assert patches == [
+    # Both edits go through the ONE shared comment edit (Issue #2407): the
+    # added runner footer is the rendering every posted comment carries.
+    assert [
+        (comment_id, body.split("\n\n")[0]) for comment_id, body in patches
+    ] == [
         (701, "fresh progress body"), (700, "fresh started body"),
     ]
+    assert all("<!-- runner=" in body for _id, body in patches)
     assert len(comments) == 2
 
 

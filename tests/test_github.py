@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 import orbi.github_feedback as github_feedback
-from orbi import comment_trust, github, release_git
+from orbi import comment_trust, comment_write, github, release_git
 from seam import seam
 
 from tests.fakes.github import FakeGh
@@ -503,7 +503,7 @@ def test_comment_issue_wraps_the_body_in_the_status_format(monkeypatch):
     monkeypatch.setattr(seam, "run_command", lambda c, **k: (
         captured.append(c), "")[1])
 
-    github.comment_issue(4, repo="o/r", body="hello")
+    comment_write.comment_issue(4, repo="o/r", body="hello")
     command = captured[0]
     assert command[:7] == [
         "gh", "issue", "comment", "4", "--repo", "o/r", "--body",
@@ -1225,12 +1225,12 @@ def test_update_issue_comment_patches_the_publisher_route(monkeypatch):
         seam, "run_command",
         lambda command, **kwargs: seen.append(command) or "",
     )
-    github.update_issue_comment(4711, repo="owner/repo", body="b")
+    comment_write.update_issue_comment(4711, repo="owner/repo", body="b")
     assert seen == [
         [
             "gh", "api", "repos/owner/repo/issues/comments/4711",
             "--method", "PATCH",
-            "--field", f"body={github.format_status_comment('b')}",
+            "--field", f"body={comment_write.format_status_comment('b')}",
             "--include",
         ],
     ]

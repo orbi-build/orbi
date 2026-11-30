@@ -16,6 +16,7 @@ import subprocess
 import pytest
 
 import orbi.runner as runner
+import orbi.comment_write as comment_write
 import orbi.github as github
 import orbi.gh_rate_limit as gh_rate_limit
 from tests.fakes.rate_limit import fail_on_sleep
@@ -376,9 +377,12 @@ def test_comment_issue_stops_after_remote_comment_is_found(monkeypatch):
         # check finds the comment the failed write already landed.
         return json.dumps([[{"body": "hello\n\n<!-- runner=x -->"}]])
 
-    monkeypatch.setattr(github, "format_status_comment", lambda body: body + "\n\n<!-- runner=x -->")
+    monkeypatch.setattr(
+        comment_write, "format_status_comment",
+        lambda body, fingerprint=None: body + "\n\n<!-- runner=x -->",
+    )
     monkeypatch.setattr(github, "run_command", fake_run)
-    github.comment_issue(9, repo="o/r", body="hello")
+    comment_write.comment_issue(9, repo="o/r", body="hello")
     assert len(calls) == 2
 
 

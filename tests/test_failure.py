@@ -1352,7 +1352,9 @@ def _milestone_publisher(run_id="c517c8c7"):
         # `finish=False`, so the tracked comment is never located or
         # PATCHed.
         assert "--method" in command and "POST" in command, command
-        milestones.append(command[-1].removeprefix("body="))
+        milestones.append(
+            command[command.index("--field") + 1].removeprefix("body="),
+        )
         return json.dumps({"id": 42})
 
     publisher = progress.ProgressPublisher(

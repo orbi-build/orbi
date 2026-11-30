@@ -109,7 +109,8 @@ from orbi.clarify_stop import (
 )
 from orbi.ticket_criteria import TICKET_CHECK_CRITERIA
 from orbi import delivery_labels
-from orbi.github import apply_label_patch, comment_issue
+from orbi.comment_write import comment_issue
+from orbi.github import apply_label_patch
 from orbi.journal import event
 from orbi.pi_session import run_ticket_agent
 from orbi.progress import run_marker

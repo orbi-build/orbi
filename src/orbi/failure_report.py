@@ -51,10 +51,10 @@ from orbi.failure_evidence import (
     FAILURE_COMMENT_MAX_CHARS, SESSION_SUMMARY_LIMIT, _failure_evidence,
     _latest_session_file, _session_summary, _tail_text,
 )
+from orbi.comment_write import comment_issue, update_issue_comment
 from orbi.github import (
-    pr_number, apply_label_patch, comment_issue, issue_comments,
+    pr_number, apply_label_patch, issue_comments,
     issue_priority, pr_comments, run_gh_write_command,
-    update_issue_comment,
 )
 from orbi.issue_images import Unreadable
 from orbi.journal import LOGGER, event, issue_context, run_command

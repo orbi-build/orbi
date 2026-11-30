@@ -53,9 +53,9 @@ from orbi.comment_kind import (
 )
 from orbi.comment_rest_id import rest_comment_id
 from orbi import delivery_labels
+from orbi.comment_write import update_issue_comment
 from orbi.github import (
     apply_label_patch, issue_labels, pr_number, run_gh_read_command,
-    update_issue_comment,
 )
 from orbi.github_feedback import pr_delivery_rollup
 from orbi.journal import LOGGER, event

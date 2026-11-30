@@ -27,9 +27,10 @@ from orbi.epic_reconciliation import (
     epic_audit, epic_audit_posted, epic_close_reason, epic_closed_evidence,
     verify_epic_complete,
 )
+from orbi.comment_write import comment_issue
 from orbi.github import (
     close_issue,
-    comment_issue, filter_same_repository_prs, issue_comments,
+    filter_same_repository_prs, issue_comments,
     issue_priority, issue_view, list_issues, list_pull_requests,
     milestone_open_issue_count, open_blocker_numbers, pr_comments,
 )

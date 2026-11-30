@@ -732,7 +732,7 @@ def test_merged_milestone_translates_headline_and_field_labels():
         "merged: https://github.com/owner/repo/pull/1 "
         "merge_commit=m1 review_rounds=1 external_commits=0 commits=1",
     )
-    body = calls[0][-1]
+    body = calls[0][calls[0].index("--field") + 1][len("body="):]
     assert "Orbi：已合并" in body
     assert "- 结果: https://github.com/owner/repo/pull/1" in body
     assert "- 评审轮次: 1" in body
@@ -786,7 +786,7 @@ def test_english_milestone_and_started_rows_are_unchanged():
         "merged: https://github.com/owner/repo/pull/1 "
         "merge_commit=m1 review_rounds=1 external_commits=0 commits=1",
     )
-    body = calls[0][-1]
+    body = calls[0][calls[0].index("--field") + 1][len("body="):]
     assert "Orbi: merged" in body
     assert "- result: https://github.com/owner/repo/pull/1" in body
     assert "- review_rounds: 1" in body

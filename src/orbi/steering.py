@@ -20,7 +20,7 @@ from __future__ import annotations
 import logging
 
 from orbi import answer, language, user_summary
-from orbi.github import comment_issue
+from orbi.comment_write import comment_issue
 from orbi.journal import event, issue_context
 from orbi.progress import run_marker
 

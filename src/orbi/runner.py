@@ -213,6 +213,7 @@ from orbi.merge_handoff import (
 from orbi.cli_source import CliInstallError, refresh_cli_install
 from orbi.comment_trust import trusted_comments
 from orbi.epic_reconciliation import verify_epic_complete
+from orbi.comment_write import comment_issue
 from orbi.github import (
     RESUME_PR_STATE_TIMEOUT_SECONDS,
     run_gh_read_command,
@@ -221,7 +222,6 @@ from orbi.github import (
     close_issue,
     close_milestone,
     commit_check_runs,
-    comment_issue,
     epic_issue_with_blockers,
     has_in_progress_label,
     issue_comments,

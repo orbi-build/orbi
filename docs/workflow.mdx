@@ -761,11 +761,12 @@ same Issue and PR with a new id. The same id appears in:
   failure, completed review-round and merged comments independently of
   their visible (translatable) headings; the kinds, their prefix rule and
   the merged receipt's fixed rows are defined in [Public contracts](/public-contracts);
-- milestone and scene comments also carry the hidden runner marker
-  `<!-- runner=1a2b3c4d -->`: a fingerprint of the deployment that wrote
-  them — the executing checkout's HEAD, the package version for a
-  non-editable install, or `unknown` when the probe fails (the live
-  progress comment and PR comments do not carry it);
+- milestone, scene and live progress comments also carry the hidden runner
+  marker `<!-- runner=1a2b3c4d -->`: a fingerprint of the deployment that
+  wrote them — the executing checkout's HEAD, the package version for a
+  non-editable install, or `unknown` when the probe fails. The one comment
+  writer every posting path uses appends it (`src/orbi/comment_write.py`,
+  Issue #2407), so a post and an edit carry the same rendering;
 - the `Orbi opened PR` scene comment carries the hidden versioned run
   scene `<!-- orbi:scene:v1 {json} -->` (`src/orbi/scene.py`): the
   machine-readable recovery record the resume scan parses — a corrupted

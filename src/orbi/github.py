@@ -12,6 +12,11 @@ function emits is byte-identical to the call site it replaces — the
 command line is the contract (Article 5.2), including the two distinct
 milestone issue-list orders the sweep and the release scope derivation
 pin separately.
+
+Comment CREATES and EDITS are not here: they compose this module's reads
+and `run_gh_write_command` in `orbi.comment_write` (Issue #2407), so every
+posting path shares one rendering, retry and duplicate check while this
+leaf stays under its size ceiling.
 """
 from __future__ import annotations
 
@@ -29,7 +34,6 @@ from orbi.delivery_labels import label_name_set, label_patch
 from orbi import delivery_labels
 from orbi.journal import LOGGER, event, run_command, single_line
 from orbi.milestone_errors import MilestoneReconcileError, classify_milestone_error
-from orbi.comment_format import format_status_comment
 
 GH_READ_MAX_ATTEMPTS = 3
 GH_READ_BACKOFF_SECONDS = 1
@@ -714,41 +718,6 @@ def issue_title(number: int, *, repo: str) -> str | None:
         return issue_view(number, "title", repo=repo, timeout=30).get("title")
     except Exception:
         return None
-
-
-def comment_issue(number: int, *, repo: str, body: str) -> str:
-    """Post one comment; return the permalink `gh issue comment` printed.
-
-    gh 2.100.0 prints the created comment's URL on stdout
-    (`prShared.createComment`, the deploy host's version); the idempotency
-    retry prints nothing, so "" means "posted, permalink unknown" (#2287).
-    """
-    rendered = format_status_comment(body)
-    command = ["gh", "issue", "comment", str(number), "--repo", repo,
-               "--body", rendered]
-
-    def already_posted() -> bool:
-        return any(
-            isinstance(comment, dict) and comment.get("body") == rendered
-            for comment in issue_comments(number, repo=repo)
-        )
-
-    return run_gh_write_command(command, already_applied=already_posted).strip()
-
-
-def update_issue_comment(comment_id: int, *, repo: str, body: str) -> None:
-    """Patch one Issue comment in place (Issue #825's repeat counter).
-
-    The route is the one the progress publisher's `_patch_comment` uses:
-    PATCH /repos/{owner}/{repo}/issues/comments/{comment_id}. The body
-    passes through `format_status_comment` like every posted comment —
-    idempotent for a stored body (the stored shape takes the verbatim
-    path and the hidden runner marker is refreshed).
-    """
-    run_gh_write_command([
-        "gh", "api", f"repos/{repo}/issues/comments/{comment_id}",
-        "--method", "PATCH", "--field", f"body={format_status_comment(body)}",
-    ])
 
 
 def issue_comments(

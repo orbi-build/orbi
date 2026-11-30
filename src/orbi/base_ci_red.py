@@ -49,9 +49,9 @@ from orbi.comment_kind import (
 )
 from orbi.comment_rest_id import rest_comment_id
 from orbi.failure import redact_local_paths
+from orbi.comment_write import comment_issue, update_issue_comment
 from orbi.github import (
-    comment_issue, commit_check_runs, issue_comments, list_issues,
-    update_issue_comment,
+    commit_check_runs, issue_comments, list_issues,
 )
 from orbi.journal import LOGGER, event
 from orbi.progress import fenced

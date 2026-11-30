@@ -2013,3 +2013,27 @@ def test_a_command_receipt_is_recognized_by_its_trailing_marker():
         {"body": None}, marker,
     ) is False
 
+
+def test_a_command_receipt_is_recognized_under_the_runner_footer():
+    """Issue #2407: the shared comment writer appends the runner footer
+    below the receipt's own trailing marker, and that one footer line is
+    engine metadata, not the person's comment: the receipt stays engine
+    output (so the engine never answers its own receipt again)."""
+    marker = ticket_command.command_receipt_marker(answer.ANSWER_COMMAND)
+    receipt = (
+        "**`/orbi answer` command not applied**\n\n"
+        "- argument: `<!-- orbi:answer:v1 {} -->`\n\n"
+        "<!-- orbi-answer-command-rejected comment=123 -->"
+    )
+    assert ticket_command.carries_command_receipt(
+        {"body": receipt + "\n\n<!-- runner=8a12fb1c -->"}, marker,
+    ) is True
+    # A body that is nothing but the footer carries no receipt.
+    assert ticket_command.carries_command_receipt(
+        {"body": "<!-- runner=8a12fb1c -->"}, marker,
+    ) is False
+    # Only the official footer is skipped: a person's line after the
+    # receipt still makes the comment theirs.
+    assert ticket_command.carries_command_receipt(
+        {"body": receipt + "\n\nwhy?"}, marker,
+    ) is False

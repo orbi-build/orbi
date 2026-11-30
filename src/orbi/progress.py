@@ -16,7 +16,6 @@ fast on any error. There is no fallback or retry.
 """
 from __future__ import annotations
 
-import json
 import logging
 import re
 import time
@@ -48,6 +47,9 @@ from orbi.comment_kind import (
     comment_kind,
     comment_kind_marker,
 )
+# The ONE comment post and edit (Issue #2407): the publisher's post needs
+# the created comment's record, so it takes the REST create route.
+from orbi.comment_write import post_issue_comment, update_issue_comment
 from orbi.progress_display import (
     activity_display,
     field_label,
@@ -166,8 +168,8 @@ def format_status_comment(body: str) -> str:
     """Prepare one comment for posting through this module's seam.
 
     The rendering itself is `orbi.comment_format` (one leaf for every
-    caller, Issue #2406); the progress publisher keeps its own wrapper so
-    its fingerprint reading point stays patchable.
+    caller, Issues #2406/#2407); the progress publisher keeps its own
+    wrapper so its fingerprint reading point stays patchable.
     """
     return comment_format.format_status_comment(body, runner_fingerprint())
 
@@ -475,16 +477,6 @@ class ProgressPublisher:
         self._run_command = run_command
         self.comment_id: int | None = None
 
-    def _endpoint(self) -> str:
-        # List/create route (GET and POST): issue-scoped.
-        return f"repos/{self.repo}/issues/{self.issue}/comments"
-
-    def _update_endpoint(self, comment_id: int) -> str:
-        # Update an issue comment: PATCH /repos/{owner}/{repo}/issues/
-        # comments/{comment_id} — no issue number. Appending the id to
-        # the list/create endpoint is not a GitHub REST route and 404s.
-        return f"repos/{self.repo}/issues/comments/{comment_id}"
-
     def list_comments(self) -> list[dict]:
         # The ONE paginated Issue-comment read (Issue #2406).
         return issue_comments(
@@ -492,30 +484,24 @@ class ProgressPublisher:
         )
 
     def _post_comment(self, body: str) -> int:
-        endpoint = self._endpoint()
-        raw = self._run_command(
-            [
-                "gh", "api", endpoint,
-                "--method", "POST", "--field", f"body={body}",
-            ],
-            log_command=["gh", "api", endpoint, "--method", "POST"],
+        """Post one comment and return the id the run resumes (Issue #2407).
+
+        The body renders, retries and dedupes in the ONE shared comment
+        writer; the publisher keeps what is its own — the id of the comment
+        it PATCHes on the next update, which the create route's own record
+        carries.
+        """
+        record = post_issue_comment(
+            self.issue, repo=self.repo, body=body,
+            command_runner=self._run_command,
         )
-        # `gh api` replies with the full comment object, not a bare id.
-        data = json.loads(raw)
-        if not isinstance(data, dict) or not isinstance(data.get("id"), int):
-            raise ValueError(
-                "comment post response must be an object with an integer id",
-            )
-        return data["id"]
+        return int(record["id"])
 
     def _patch_comment(self, comment_id: int, body: str) -> None:
-        endpoint = self._update_endpoint(comment_id)
-        self._run_command(
-            [
-                "gh", "api", endpoint,
-                "--method", "PATCH", "--field", f"body={body}",
-            ],
-            log_command=["gh", "api", endpoint, "--method", "PATCH"],
+        """Edit the run's comment through the ONE comment edit (#2407)."""
+        update_issue_comment(
+            comment_id, repo=self.repo, body=body,
+            command_runner=self._run_command,
         )
 
     def started(self, body: str) -> int:

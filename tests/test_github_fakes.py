@@ -26,6 +26,7 @@ from pathlib import Path
 import pytest
 
 import orbi.comment_trust as comment_trust
+import orbi.comment_write as comment_write
 import orbi.github as github
 import orbi.github_feedback as github_feedback
 import orbi.pilot_slots as pilot_slots
@@ -324,10 +325,10 @@ def test_fake_gh_rejects_a_malformed_whole_set_label_write(fake_gh):
 
 def test_comments_append_in_order_and_read_back_oldest_first(fake_gh):
     fake_gh.add_issue(5)
-    github.comment_issue(5, repo="owner/repo", body="first runner note")
+    comment_write.comment_issue(5, repo="owner/repo", body="first runner note")
     fake_gh.comment(5, "human decision", login="xqliu",
                     association="MEMBER")
-    github.comment_issue(5, repo="owner/repo", body="second runner note")
+    comment_write.comment_issue(5, repo="owner/repo", body="second runner note")
     comments = github.issue_comments(5, repo="owner/repo")
     bodies = [comment["body"] for comment in comments]
     assert bodies == [
@@ -349,7 +350,7 @@ def test_trusted_block_keeps_maintainer_and_bot_comments(fake_gh):
     fake_gh.comment(5, "drive-by noise", login="stranger",
                     association="NONE")
     fake_gh.comment(5, "the decision", login="xqliu", association="MEMBER")
-    github.comment_issue(5, repo="owner/repo", body="runner note")
+    comment_write.comment_issue(5, repo="owner/repo", body="runner note")
     block = comment_trust.trusted_issue_comments_block(
         github.issue_comments(5, repo="owner/repo"), limit=20,
         repo="owner/repo",
@@ -568,7 +569,7 @@ def test_fake_fails_fast_on_repository_mismatch(fake_gh):
     fake_gh.add_issue(5)
     fake_gh.add_check_runs("abc123", [])
     assert_fails_with(
-        lambda: github.comment_issue(5, repo="other/repo", body="x"),
+        lambda: comment_write.comment_issue(5, repo="other/repo", body="x"),
         "repository mismatch",
     )
     assert_fails_with(
@@ -709,7 +710,7 @@ def test_fake_issue_comment_patch_edits_in_place(fake_gh):
     fake_gh.add_issue(4)
     fake_gh.comment(4, "waiting")
     comment = github.issue_comments(4, repo="owner/repo")[0]
-    github.update_issue_comment(
+    comment_write.update_issue_comment(
         comment["id"], repo="owner/repo", body="merged",
     )
     comments = github.issue_comments(4, repo="owner/repo")

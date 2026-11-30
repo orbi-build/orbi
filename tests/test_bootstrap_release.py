@@ -3335,7 +3335,8 @@ def test_the_release_delivery_wait_phase_follows_the_message_language(
     # The PATCH to the run's existing progress comment carries the phase in
     # the bound language, naming the blocker and the same elapsed/limit.
     patches = [
-        command[-1][len("body="):] for command, _ in state["commands"]
+        command[command.index("--field") + 1][len("body="):]
+        for command, _ in state["commands"]
         if command[2] == "repos/o/r/issues/comments/4242"
         and "PATCH" in command
     ]

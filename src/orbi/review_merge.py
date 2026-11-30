@@ -53,10 +53,10 @@ from orbi.failure_report import (
     ReviewRoundsExhausted,
     UnrecoverableDeliveryError,
 )
+from orbi.comment_write import comment_issue
 from orbi.github import (
     RESUME_PR_STATE_TIMEOUT_SECONDS,
     apply_label_patch,
-    comment_issue,
     issue_comments,
     issue_labels,
     issue_priority,

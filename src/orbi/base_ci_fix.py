@@ -30,8 +30,9 @@ from orbi.base_ci_red import (
     paused_scene, remind, scene_receipt, triage_title,
 )
 from orbi import delivery_labels
+from orbi.comment_write import comment_issue
 from orbi.github import (
-    apply_label_patch, branch_head_sha, comment_issue, commit_check_runs,
+    apply_label_patch, branch_head_sha, commit_check_runs,
     create_issue, issue_comments, pr_view,
 )
 from orbi.journal import LOGGER, event
