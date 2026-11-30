@@ -26,11 +26,6 @@ _DRAFT_MARKER_RE = re.compile(
     + r":(?P<key>[A-Za-z0-9_-]{1,64}):(?P<position>[1-9][0-9]*)"
     + r":(?P<fingerprint>[0-9a-f]{64}) -->"
 )
-# GitHub's view API reports an App's Issue author as "app/<login>" while the
-# same credential's comments and auth status say "<login>"/"<login>[bot]"
-# (the normalization `ticket_command.login_key` owns; repeated here because
-# that module imports `clarify`, which imports this one).
-_API_LOGIN_PREFIX = "app/"
 
 
 @dataclass(frozen=True)

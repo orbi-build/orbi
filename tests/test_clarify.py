@@ -2623,6 +2623,22 @@ def test_the_authoritative_stop_carries_the_proposal(monkeypatch):
     assert clarify.stop_suggestion(ISSUE, REPO) == SPLIT_PROPOSAL
 
 
+@pytest.mark.parametrize("login", ["app/orbi-bot", "orbi-bot[bot]"])
+def test_both_runner_login_spellings_author_an_authoritative_stop(
+    monkeypatch, login,
+):
+    """The stop marker is accepted from either spelling of our account.
+
+    The credential reads as orbi-bot[bot]; the issue view reports the same
+    account as app/orbi-bot (Issue #2408). Both must locate the stop.
+    """
+    comment = stop_comment_entry(_stop_body(), login=login)
+    stub_runner_login(monkeypatch)
+    assert clarify.authoritative_stop(
+        ISSUE, REPO, comments=[comment],
+    ) == comment
+
+
 def test_an_untrusted_newer_stop_is_never_authoritative(monkeypatch, caplog):
     """The same trust rule as the stop marker: a marker on somebody else's
     comment is not stop state."""

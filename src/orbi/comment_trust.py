@@ -26,7 +26,7 @@ from __future__ import annotations
 from orbi.github import (
     WRITE_PERMISSIONS,
     authenticated_github_login,
-    strip_bot_suffix,
+    normalize_login,
     repository_permission,
 )
 from orbi.progress import RUN_MARKER_PATTERN, run_marker
@@ -58,9 +58,9 @@ def comment_is_trusted(
         return True
     # A copied run marker is not sufficient: the author must be the account
     # represented by the currently authenticated installation token. The
-    # optional `[bot]` suffix is normalized on both sides because GraphQL
-    # drops it and REST keeps it.
-    return strip_bot_suffix(login) == strip_bot_suffix(
+    # login is normalized on both sides because GitHub reports the same
+    # account as `<login>`, `<login>[bot]` and `app/<login>`.
+    return normalize_login(login) == normalize_login(
         authenticated_github_login()
     )
 

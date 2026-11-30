@@ -344,12 +344,14 @@ def test_identity_helpers_tolerate_unreadable_input():
     ) == "alice"
 
 
-def test_the_login_key_normalizes_every_payload_shape():
-    """One authorship rule (Issue #1992): the three shapes GitHub reports
-    for the same App account compare equal."""
-    assert ticket_command.login_key("app/orbi-build") == "orbi-build"
-    assert ticket_command.login_key("orbi-build[bot]") == "orbi-build"
-    assert ticket_command.login_key("orbi-build") == "orbi-build"
+def test_author_login_key_normalizes_every_payload_shape():
+    """One authorship rule (Issues #1992, #2408): the three shapes GitHub
+    reports for the same App account compare equal, through the shared
+    `github.normalize_login`."""
+    for login in ("app/orbi-build", "orbi-build[bot]", "orbi-build"):
+        assert ticket_command.author_login_key(
+            {"author": {"login": login}},
+        ) == "orbi-build"
 
 
 def test_runner_comment_recognition_tolerates_unreadable_input():

@@ -25,7 +25,7 @@ import re
 
 from orbi import issue_material
 from orbi.github import (
-    authenticated_github_login, issue_comments, strip_bot_suffix,
+    authenticated_github_login, issue_comments, normalize_login,
 )
 from orbi.journal import event
 from orbi.progress import RUN_MARKER_PATTERN
@@ -75,7 +75,7 @@ def _runner_login(issue: dict) -> str | None:
     ticket exactly as before Issue #1904.
     """
     try:
-        return strip_bot_suffix(authenticated_github_login())
+        return normalize_login(authenticated_github_login())
     except Exception as exc:
         event(
             "clarify_check_skipped", level=logging.WARNING,
@@ -136,7 +136,7 @@ def authoritative_stop(
                 return None
         author = comment.get("author")
         login = author.get("login") if isinstance(author, dict) else None
-        if not isinstance(login, str) or strip_bot_suffix(login) != own:
+        if not isinstance(login, str) or normalize_login(login) != own:
             event(
                 "clarify_stop_untrusted", level=logging.WARNING,
                 issue=issue["number"],
