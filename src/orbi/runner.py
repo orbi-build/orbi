@@ -50,7 +50,7 @@ from pathlib import Path
 # module is importable WITHOUT any reinstall — the #158 incident class
 # is fixed at the root. `refresh_cli_install` lives in `orbi.cli_source`; `runner` imports it like any caller and the
 # preflight stubs keep patching the module global below.
-from orbi import language, timestamps
+from orbi import config_hint, language, timestamps
 from orbi import milestone as milestone_bookkeeping
 from orbi import claim, notify, tick_reads, user_summary, waiting_checks
 from orbi import config as config_domain
@@ -1970,16 +1970,9 @@ def _load_valid_config(path: Path) -> config_domain.RunnerConfig | None:
         validate_config(config)
         validate_execution_source_repos(config.source_repos)
     except config_domain.ConfigFileMissingError as exc:
-        LOGGER.error(
-            "config_not_found path=%s; reason=no Orbi config at this path "
-            "(the default is `orbi.toml` in the current directory); "
-            "fix=run from the deployment directory, or point at the config: "
-            "`ORBI_CONFIG=~/orbi-deploy/<dir>/orbi.toml orbi <command>` "
-            "(`--config <path>` also works, after the subcommand). "
-            "The source checkout is not a deployment directory and has no "
-            "orbi.toml.",
-            exc.path,
-        )
+        LOGGER.error(config_hint.missing_config_message(
+            exc.path, config_hint.installed_unit_configs(),
+        ))
         return None
     except FileNotFoundError as exc:
         event(

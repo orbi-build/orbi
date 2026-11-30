@@ -14,8 +14,28 @@ import os
 import sys
 from pathlib import Path
 
-from orbi import cli_commands
 from orbi.source_pool import installed_unit_configs
+
+
+def missing_config_message(
+    path: Path, candidates: tuple[tuple[Path, str], ...],
+) -> str:
+    """The one `config_not_found` line `orbi` and the Runner both print.
+
+    Issue #2403: the Runner kept its own copy without the installed-unit
+    candidates, so a direct `python -m orbi.runner` start showed a shorter
+    hint than the CLI.
+    """
+    return (
+        f"config_not_found path={path.resolve()}; "
+        "reason=no Orbi config at this path "
+        "(the default is `orbi.toml` in the current directory); "
+        "fix=run from the deployment directory, or point at the config: "
+        "`ORBI_CONFIG=~/orbi-deploy/<dir>/orbi.toml orbi <command>` "
+        "(`--config <path>` also works, after the subcommand). "
+        "The source checkout is not a deployment directory and has no "
+        f"orbi.toml.{candidate_lines(candidates)}"
+    )
 
 
 def candidate_lines(candidates: tuple[tuple[Path, str], ...]) -> str:
@@ -37,27 +57,29 @@ def config_selected_explicitly(argv: list[str] | None) -> bool:
 
 
 def invalid_config_candidates(
-    args, argv: list[str] | None,
+    args, argv: list[str] | None, read_only: bool,
 ) -> tuple[tuple[Path, str], ...]:
     """The installed-unit configs an INVALID implicit config names.
 
     Only a read-only command that picked up an implicit `./orbi.toml` names
     them: an explicit `--config` / `ORBI_CONFIG` already made that choice,
-    and a mutating command never resolves another deployment.
+    and a mutating command never resolves another deployment. `read_only`
+    is the caller's `args.command in READ_ONLY_COMMANDS` decision, kept at
+    the CLI so this module stays importable by the Runner (Issue #2403).
     """
-    if (config_selected_explicitly(argv)
-            or args.command not in cli_commands.READ_ONLY_COMMANDS):
+    if config_selected_explicitly(argv) or not read_only:
         return ()
     return installed_unit_configs(getattr(args, "installed_dir", None))
 
 
-def invalid_config_message(args, argv: list[str] | None, detail: str) -> str:
+def invalid_config_message(args, argv: list[str] | None, detail: str,
+                           read_only: bool) -> str:
     """The `config_invalid` line, plus the unit hint when one is installed.
 
     Without an installed candidate the line is exactly the diagnosis a
     build before Issue #2190 printed.
     """
-    candidates = invalid_config_candidates(args, argv)
+    candidates = invalid_config_candidates(args, argv, read_only)
     if not candidates:
         return f"config_invalid {detail}"
     return (

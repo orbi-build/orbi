@@ -55,22 +55,6 @@ LOGGER.addFilter(RunIdFilter())
 # pyproject.toml, so the two cannot drift.
 
 
-def _missing_config_message(
-    path: Path, candidates: tuple[tuple[Path, str], ...],
-) -> str:
-    candidate_lines = config_hint.candidate_lines(candidates)
-    return (
-        f"config_not_found path={path.resolve()}; "
-        "reason=no Orbi config at this path "
-        "(the default is `orbi.toml` in the current directory); "
-        "fix=run from the deployment directory, or point at the config: "
-        "`ORBI_CONFIG=~/orbi-deploy/<dir>/orbi.toml orbi <command>` "
-        "(`--config <path>` also works, after the subcommand). "
-        "The source checkout is not a deployment directory and has no "
-        f"orbi.toml.{candidate_lines}"
-    )
-
-
 def missing_config_check(args,
                          candidates: tuple[tuple[Path, str], ...]) -> int:
     """`check` on a missing config: every machine failure, then the hint.
@@ -89,7 +73,7 @@ def missing_config_check(args,
     for failure in machine_failures:
         print(pilot_setup.format_check_failure(failure), file=sys.stderr)
     print(
-        _missing_config_message(args.config, check_candidates),
+        config_hint.missing_config_message(args.config, check_candidates),
         file=sys.stderr,
     )
     return 1
@@ -163,14 +147,16 @@ def load_command_config(args, candidates: tuple[tuple[Path, str], ...],
             print(f"setup_failed reason={exc}", file=sys.stderr)
         else:
             LOGGER.error(config_hint.invalid_config_message(
-                args, argv, f"reason={exc}"))
+                args, argv, f"reason={exc}",
+                args.command in cli_commands.READ_ONLY_COMMANDS,
+            ))
         return None
     except config_domain.ConfigFileMissingError as exc:
         if not candidates:
             candidates = _installed_unit_configs(
                 getattr(args, "installed_dir", None),
             )
-        message = _missing_config_message(exc.path, candidates)
+        message = config_hint.missing_config_message(exc.path, candidates)
         if args.command == "setup":
             print(f"setup_failed reason={message}", file=sys.stderr)
         else:
@@ -187,7 +173,9 @@ def load_command_config(args, candidates: tuple[tuple[Path, str], ...],
             )
         else:
             LOGGER.error(config_hint.invalid_config_message(
-                args, argv, f"reason=required path missing: {exc}"))
+                args, argv, f"reason=required path missing: {exc}",
+                args.command in cli_commands.READ_ONLY_COMMANDS,
+            ))
         return None
     return config
 

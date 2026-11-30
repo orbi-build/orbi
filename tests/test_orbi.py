@@ -1258,6 +1258,52 @@ def test_runner_reports_missing_config_without_traceback(tmp_path, caplog):
     assert "config_not_found" in caplog.text
 
 
+def test_cli_and_runner_share_one_missing_config_message(tmp_path, monkeypatch,
+                                                         caplog):
+    """Issue #2403: one message, and the direct Runner names installed units.
+
+    A Runner started with a wrong `--config` used to keep its own shorter
+    copy of the `config_not_found` line, without the deployment directories
+    of the installed units the CLI names.
+    """
+    monkeypatch.delenv("ORBI_CONFIG", raising=False)
+    candidate = tmp_path / "candidate.toml"
+    _install_one_unit(tmp_path, monkeypatch, candidate)
+    missing = tmp_path / "missing.toml"
+
+    with caplog.at_level(logging.ERROR, logger="orbi.cli"):
+        assert orbi.main(["status", "--config", str(missing)]) == 1
+    cli_messages = [
+        record.getMessage() for record in caplog.records
+        if record.getMessage().startswith("config_not_found")
+    ]
+
+    caplog.clear()
+    with caplog.at_level(logging.ERROR, logger="orbi.bootstrap"):
+        assert runner.main(["--config", str(missing)]) == 1
+    runner_messages = [
+        record.getMessage() for record in caplog.records
+        if record.getMessage().startswith("config_not_found")
+    ]
+
+    assert cli_messages and cli_messages == runner_messages
+    message = cli_messages[-1]
+    assert f"path={missing.resolve()}" in message
+    assert f"candidate={candidate}" in message
+    assert "units=orbi@1.service" in message
+
+
+def test_missing_config_message_text_is_defined_once():
+    """Issue #2403: the `config_not_found` text exists in one module."""
+    source = Path(__file__).resolve().parent.parent / "src" / "orbi"
+    holders = sorted(
+        path.relative_to(source).as_posix()
+        for path in source.rglob("*.py")
+        if "config_not_found path=" in path.read_text(encoding="utf-8")
+    )
+    assert holders == ["config_hint.py"]
+
+
 def test_status_resolves_the_single_existing_installed_unit_config(
     tmp_path, monkeypatch, caplog,
 ):
