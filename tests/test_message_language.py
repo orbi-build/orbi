@@ -487,8 +487,10 @@ def test_human_review_checklist_follows_the_language():
     zh = human_review.render_checklist_comment(
         run_id="abcdef12", pr_url="https://x/pull/1",
         checklist=human_review.build_checklist(
-            test_status="passed", changed_files=["src/a.py"],
-            language_code="zh",
+            rollup=[{"name": "tests", "status": "COMPLETED",
+                     "conclusion": "SUCCESS"}],
+            changed_files=["src/a.py"], language_code="zh",
+            pr_url="https://x/pull/1",
         ),
         language_code="zh",
     )

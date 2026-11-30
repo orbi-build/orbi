@@ -42,7 +42,6 @@ from orbi import config as config_domain
 from orbi import human_review_gate
 from orbi import failure_report, merge_exec, pi_session, review_wait, run_state
 from orbi.blocked_comment import post_blocked_comment
-from orbi.checks import test_status
 from orbi.delivery_labels import EVENT_FIX_NEEDED, EVENT_HUMAN_REVIEW_WAITING, EVENT_MERGED, EVENT_PR_OPENED, is_resumable, needs_human_intervention
 from orbi import delivery_labels
 from orbi.delivery_scene import RunContext
@@ -1027,7 +1026,7 @@ def _run_review_round(
     # best-effort only (Issue #2336).
     if human_review_gate.holds(
         config, source_repo, number, run_id, labels, pr_url=pr_url,
-        title=title, test_status=test_status(checks),
+        title=title, rollup=checks,
     ):
         # The wait writes ONLY when it changes a label (Issue
         # #2309): a stale in-flight or queue label is cleared and

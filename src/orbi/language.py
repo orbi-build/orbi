@@ -166,8 +166,8 @@ MESSAGES: dict[str, tuple[str, str]] = {
     # The human review checklist (the ai-human-review gate).
     "human_review.title": ("**Orbi human review checklist**", "**Orbi 人工复核清单**"),
     "human_review.method": (
-        "How to review: read the PR's full diff ({pr_url}), run the repository's own test suite locally, then confirm the two columns below.",
-        "复核方式：阅读 PR 的完整 diff（{pr_url}），在本地跑仓库测试，再确认下面两栏。",
+        "How to review: read the PR's full diff ({pr_url}) and its per-job CI results ({checks_url}), run the repository's own test suite locally, then confirm the two columns below.",
+        "复核方式：阅读 PR 的完整 diff（{pr_url}）与逐作业 CI 结果（{checks_url}），在本地跑仓库测试，再确认下面两栏。",
     ),
     "human_review.column1": (
         "Column 1 · what the AI verified (evidence, not a to-do):",
@@ -186,11 +186,8 @@ MESSAGES: dict[str, tuple[str, str]] = {
         "Column 2 · what a person still confirms: **no human intervention needed** — this delivery carries no item the machine cannot verify, so the `{label}` label is not required (run_id={run_id}).",
         "栏二 · 需要人确认：**无需人工介入** —— 本次交付没有识别出机器验不了的条目，不要求 `{label}` 标签（run_id={run_id}）。",
     ),
-    "human_review.item_test_result": ("Test result: PR CI {status}", "测试结果：PR CI {status}"),
-    "human_review.item_coverage": (
-        "Coverage layer: the repository's own test suite — automated assertions cover the code and interface layers; {count} files changed",
-        "覆盖层：仓库测试套件 —— 自动化断言覆盖到代码与接口层；改动共 {count} 个文件",
-    ),
+    "human_review.item_test_result": ("Test result: PR CI reported no failing check (observed: {checks})", "测试结果：PR CI 未报告任何失败的检查（观察到：{checks}）"),
+    "human_review.item_changed_files": ("Changed files: {count}", "改动文件数：{count}"),
     "human_review.item_intent": (
         "Intent judgment: automated tests can only show that the implementation matches the tests, never that the tests match the intent — whether this change matches the original expectation needs a person",
         "业务意图判断：自动化测试只能证明实现与测试一致，不能证明测试与意图一致——本次改动是否符合原始预期，需要人确认",

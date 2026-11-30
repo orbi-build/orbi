@@ -29,7 +29,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from orbi import merge_exec, review_wait
-from orbi.checks import test_status
 from orbi.delivery_labels import HUMAN_REVIEW_LABEL, label_name_set
 from orbi.gitops import worktree_path
 from orbi.journal import event
@@ -42,7 +41,7 @@ if TYPE_CHECKING:
 def holds(
     config: "RunnerConfig | None", source_repo: str, number: int,
     run_id: str, labels, *, pr_url: str, title: str | None,
-    test_status: str | None,
+    rollup: list | None,
 ) -> bool:
     """Whether the human acceptance gate holds this delivery (ONE decision).
 
@@ -51,9 +50,10 @@ def holds(
     empty column 2, or a worktree this deployment does not hold (the
     checklist cannot be read at all), is NOT a wait: the delivery's review
     or its worktree recovery keeps its turn, and the dispatch layer decides
-    again. `test_status` is the PR head's own CI status (Issue #1613: only
+    again. `rollup` is the PR head's own check rollup (Issue #1613: only
     the head's checks are evidence), so a missing or pending result lands
-    in column 2 exactly as it does at dispatch.
+    in column 2 exactly as it does at dispatch (Issue #2339: column 1
+    reports the checks the rollup names, never a test layer).
 
     A wait also RECONCILES the artifact it is waiting on (Issue #2336): the
     PR-open write is a bypass, and a transient failure there would leave a
@@ -71,7 +71,7 @@ def holds(
         return False
     return merge_exec.publish_human_review_checklist(
         worktree, config, run_id=run_id, pr_url=pr_url, repo=source_repo,
-        issue=number, title=title, test_status=test_status,
+        issue=number, title=title, rollup=rollup,
     )
 
 
@@ -102,7 +102,7 @@ def skip(
     if not holds(
         config, source_repo, number, found.parsed.run_id,
         label_name_set(issue), pr_url=found.parsed.pr_url,
-        title=issue.get("title"), test_status=test_status(rollup),
+        title=issue.get("title"), rollup=rollup,
     ):
         return False
     event("claim_yield", issue=number, reason="scene_human_review_wait")

@@ -55,30 +55,66 @@ def _repository_permissions(monkeypatch):
     )
 
 
-def test_build_checklists_column1_carries_the_ci_result_and_layer():
+PASSING = [{"name": "tests", "status": "COMPLETED", "conclusion": "SUCCESS"}]
+
+
+def test_build_checklists_column1_carries_the_observed_checks():
     # Issue #1613: only a passing PR CI result is evidence the run
-    # verified; column 1 carries it.
+    # verified; column 1 carries it. Issue #2339: it carries the checks
+    # the rollup reported, never a test layer it did not establish.
     checklist = human_review.build_checklist(
-        test_status="passed",
+        rollup=PASSING,
         changed_files=["src/orbi/runner.py"], language_code="en",
+        pr_url=PR_URL,
     )
-    assert any("PR CI passed" in item for item in checklist["column1"])
-    # Issue #805: no declared test command — the suite wording is the
-    # repository's own test suite.
-    assert any("repository's own test suite" in item for item in checklist["column1"])
+    shown = "\n".join(checklist["column1"])
+    assert "reported no failing check" in shown
+    assert "observed: tests=SUCCESS" in shown
+    assert "automated assertions cover" not in shown
+    assert "code and interface layers" not in shown
+    # The count is evidence only because the diff was read here.
+    assert "Changed files: 1" in shown
     # The business-intent item fires: a non-test source file changed.
     assert len(checklist["column2"]) == 1
     assert "Intent judgment" in checklist["column2"][0]
 
 
+@pytest.mark.parametrize("rollup,files", [
+    # Issue #2339, manifestation 1: a formatter-only rollup.
+    ([{"name": "docs-format", "status": "COMPLETED",
+       "conclusion": "SUCCESS"}], ["README.md"]),
+    # Issue #2339, manifestation 2: an entirely skipped rollup and a
+    # changed-file list that could not be read.
+    ([{"name": "integration", "status": "COMPLETED",
+       "conclusion": "SKIPPED"}], None),
+])
+def test_checklist_never_claims_a_test_layer(rollup, files):
+    """The audit fixture (Issue #2339): neither a formatter-only nor an
+    entirely skipped rollup measures a test layer, and an unreadable diff
+    must never be reported as a numeric count."""
+    checklist = human_review.build_checklist(
+        rollup=rollup, changed_files=files, language_code="en",
+        pr_url=PR_URL,
+    )
+    shown = "\n".join(checklist["column1"])
+    observed = rollup[0]
+    assert f"{observed['name']}={observed['conclusion']}" in shown
+    assert "automated assertions cover" not in shown
+    if files is None:
+        assert "Changed files" not in shown
+        assert "0 files changed" not in shown
+        assert any("Unreadable changed-file" in item
+                   for item in checklist["column2"])
+
+
 def test_build_checklists_column2_adds_ui_and_deploy_dimensions():
     checklist = human_review.build_checklist(
-        test_status="passed",
+        rollup=PASSING,
         changed_files=[
             "src/orbi/runner.py",
             "templates/index.html",
             ".github/workflows/ci.yml",
-        ], language_code="en",
+        ], language_code="en", pr_url=PR_URL,
     )
     joined = "\n".join(checklist["column2"])
     assert "Intent judgment" in joined
@@ -91,8 +127,9 @@ def test_build_checklists_docs_changes_do_not_trigger_the_intent_item():
     item (the classifier stays data-driven; the issue's column-2
     dimensions are intent, UI, external environment)."""
     checklist = human_review.build_checklist(
-        test_status="passed",
+        rollup=PASSING,
         changed_files=["docs/workflow.mdx", "README.md"], language_code="en",
+        pr_url=PR_URL,
     )
     assert checklist["column2"] == []
 
@@ -101,8 +138,9 @@ def test_build_checklists_tests_only_delivery_has_an_empty_column2():
     """A tests-only delivery changed no machine-unverifiable dimension:
     the empty column 2 is the target state and must be expressible."""
     checklist = human_review.build_checklist(
-        test_status="passed",
-        changed_files=["tests/test_new.py", "tests/conftest.py"], language_code="en",
+        rollup=PASSING,
+        changed_files=["tests/test_new.py", "tests/conftest.py"],
+        language_code="en", pr_url=PR_URL,
     )
     assert checklist["column1"]
     assert checklist["column2"] == []
@@ -111,20 +149,29 @@ def test_build_checklists_tests_only_delivery_has_an_empty_column2():
 def test_build_checklists_missing_check_status_lands_in_column2():
     """A head with no checks (or none yet) has no test evidence: the
     item stays in column 2 and the gate holds (Issue #1613)."""
-    for test_status in (None, "-", "pending"):
+    for rollup in (
+        None,
+        [],
+        [{"name": "tests", "status": "IN_PROGRESS"}],
+        [{"name": "tests", "status": "COMPLETED", "conclusion": "FAILURE"}],
+    ):
         checklist = human_review.build_checklist(
-            test_status=test_status,
+            rollup=rollup,
             changed_files=["tests/test_new.py"], language_code="en",
+            pr_url=PR_URL,
         )
         assert any("Missing test evidence" in item for item in checklist["column2"])
+        assert not checklist["column1"]
 
 
 def test_build_checklists_unreadable_diff_lands_in_column2():
     checklist = human_review.build_checklist(
-        test_status="passed",
-        changed_files=None, language_code="en",
+        rollup=PASSING,
+        changed_files=None, language_code="en", pr_url=PR_URL,
     )
     assert any("Unreadable changed-file" in item for item in checklist["column2"])
+    # Issue #2339: an unread diff establishes no count.
+    assert not any("Changed files" in item for item in checklist["column1"])
 
 
 def test_build_checklists_degenerate_paths_never_crash_the_classifier():
@@ -132,8 +179,8 @@ def test_build_checklists_degenerate_paths_never_crash_the_classifier():
     test/docs/UI/deploy-shaped — the conservative intent item still
     fires (garbage in holds the gate, it never passes it)."""
     checklist = human_review.build_checklist(
-        test_status="passed",
-        changed_files=["", "//"], language_code="en",
+        rollup=PASSING,
+        changed_files=["", "//"], language_code="en", pr_url=PR_URL,
     )
     assert any("Intent judgment" in item for item in checklist["column2"])
     assert not any("UI" in item for item in checklist["column2"])
@@ -523,6 +570,7 @@ def test_delivered_changed_files_failure_is_missing_evidence(
     assert merge_exec.delivered_changed_files(worktree, "main") is None
     # Missing evidence lands in column 2 (the gate holds).
     checklist = human_review.build_checklist(
-        test_status="passed", changed_files=None, language_code="en",
+        rollup=PASSING, changed_files=None, language_code="en",
+        pr_url=PR_URL,
     )
     assert any("Unreadable changed-file" in item for item in checklist["column2"])

@@ -557,9 +557,12 @@ Every delivery then posts ONE acceptance checklist comment to the Issue
 when its PR opens, split in two columns:
 
 - **Column 1 — what the run already verified** (evidence, not todos):
-  the PR head's CI check status (Issue #1613: the engine never parses a
-  local test log), the covered layer (the repository test suite), the
-  delivered file count.
+  the PR head's observed checks and conclusions (Issue #1613: the engine
+  never parses a local test log; Issue #2339: it reports each check GitHub
+  concluded — `docs-format=SUCCESS`, `integration=SKIPPED` — and never a
+  test layer the rollup does not establish), the link to the PR's per-job
+  CI results, and the delivered file count only when the changed-file list
+  could actually be read.
 - **Column 2 — the machine-unverifiable minimum**, derived per
   delivery from the changed paths and the available evidence (never a
   hardcoded human-items template): business intent (tests prove the

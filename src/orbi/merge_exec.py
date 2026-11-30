@@ -582,17 +582,18 @@ def delivered_changed_files(worktree: Path, base: str) -> list[str] | None:
 
 
 def _delivery_checklist(
-    worktree: Path, config: config_domain.RunnerConfig, *, test_status: str | None,
+    worktree: Path, config: config_domain.RunnerConfig, *,
+    rollup: list | None, pr_url: str,
 ) -> dict:
     """Build the human acceptance checklist from delivery evidence.
 
-    Evidence is the worktree's committed diff against the frozen base
-    (resumed: the configured base branch) and the caller's PR head CI
-    status (Issue #1613); missing evidence is a column-2 item.
+    Evidence is the worktree's committed diff against the frozen base and
+    the caller's PR head check rollup plus its per-job URL (#1613, #2339);
+    missing evidence is a column-2 item.
     """
     base = config.base_sha or config.base_branch
     return human_review.build_checklist(
-        test_status=test_status,
+        rollup=rollup, pr_url=pr_url,
         changed_files=delivered_changed_files(worktree, base),
         language_code=language.of(config),
     )
@@ -600,7 +601,7 @@ def _delivery_checklist(
 
 def publish_human_review_checklist(
     worktree: Path, config: config_domain.RunnerConfig, *, run_id: str,
-    pr_url: str, repo: str, issue: int, test_status: str | None,
+    pr_url: str, repo: str, issue: int, rollup: list | None,
     title: str | None = None,
 ) -> bool:
     """Put this run's acceptance checklist on the Issue, exactly once.
@@ -614,7 +615,7 @@ def publish_human_review_checklist(
     on an unknown outcome, #2338; the #2336 repair). Returns whether a
     person must confirm, unchanged by a failed write.
     """
-    checklist = _delivery_checklist(worktree, config, test_status=test_status)
+    checklist = _delivery_checklist(worktree, config, rollup=rollup, pr_url=pr_url)
     body = human_review.render_checklist_comment(
         run_id=run_id, pr_url=pr_url, language_code=language.of(config),
         checklist=checklist, status_url=config.status_url, issue=issue,
