@@ -1201,25 +1201,18 @@ def test_suggest_interactive_labels_files_and_skips(tmp_path, monkeypatch):
     ) == 0
 
     commands = world.recorder.commands
+    assert world.gh.issues[5]["labels"] == ["custom-label"]
+    assert world.gh.milestones[world.gh.issues[5]["milestone"]]["title"] == "v9"
     assert [
-        "gh", "issue", "edit", "5", "--repo", "o/r",
-        "--add-label", "custom-label", "--milestone", "v9",
+        "gh", "issue", "edit", "5", "--repo", "o/r", "--milestone", "v9",
     ] in commands
     assert [
         "gh", "issue", "create", "--repo", "o/r", "--title", "Third thing",
         "--body", "## Request\nThird.", "--milestone", "v9",
     ] in commands
-    assert [
-        "gh", "issue", "edit", "6", "--repo", "o/r",
-        "--add-label", "custom-label",
-    ] in commands
+    assert world.gh.issues[6]["labels"] == ["custom-label"]
     rendered = world.recorder.rendered()
     assert not any("Second thing" in command for command in rendered)
-    labels = [
-        command[command.index("--add-label") + 1]
-        for command in commands if "--add-label" in command
-    ]
-    assert labels == ["custom-label", "custom-label"]
     assert len(asked) == 3
     assert asked[0].startswith("Label #5 custom-label?")
     assert asked[1].startswith("File this Issue as custom-label?")
@@ -1242,10 +1235,7 @@ def test_suggest_interactive_omits_a_closed_milestone(tmp_path, monkeypatch):
     assert all(
         "--milestone" not in command for command in world.recorder.commands
     )
-    assert [
-        "gh", "issue", "edit", "5", "--repo", "o/r",
-        "--add-label", "custom-label",
-    ] in world.recorder.commands
+    assert world.gh.issues[5]["labels"] == ["custom-label"]
 
 
 def test_suggest_interactive_enter_skips_every_suggestion(

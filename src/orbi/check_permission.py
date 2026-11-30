@@ -54,7 +54,7 @@ from orbi.comment_kind import (
 from orbi.comment_rest_id import rest_comment_id
 from orbi import delivery_labels
 from orbi.github import (
-    issue_labels, pr_number, run_gh_read_command, swap_issue_labels,
+    apply_label_patch, issue_labels, pr_number, run_gh_read_command,
     update_issue_comment,
 )
 from orbi.github_feedback import pr_delivery_rollup
@@ -418,10 +418,8 @@ def recover(repo: str) -> list[int]:
                 number, record.pr, repo,
             )
             continue
-        # ONE whole-set write: the unblock cannot lose its add (#2426).
-        swap_issue_labels(
-            number, repo=repo, add=[delivery_labels.FIX_NEEDED_LABEL],
-            remove=[delivery_labels.BLOCKED_LABEL])
+        apply_label_patch(number, repo=repo,
+                          event=delivery_labels.EVENT_UNBLOCK_FIX_NEEDED)
         _edit_state(repo, number, comment, record)
         event(
             "checks_permission_recovered", issue=number, pr=record.pr,

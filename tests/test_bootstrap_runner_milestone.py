@@ -641,6 +641,8 @@ def test_arm_release_ticket_adds_ready_to_matching_open_issue(
         calls.append(command)
         if command[0:3] == ["gh", "issue", "list"]:
             return json.dumps([{"number": 385}])
+        if command[0:3] == ["gh", "issue", "view"]:
+            return json.dumps({"labels": []})
         return ""
 
     monkeypatch.setattr(seam, "run_command", fake_run)
@@ -654,8 +656,13 @@ def test_arm_release_ticket_adds_ready_to_matching_open_issue(
             "--json", "number", "--limit", "200",
         ],
         [
-            "gh", "issue", "edit", "385", "--repo", "owner/repo",
-            "--add-label", "ai-ready",
+            "gh", "issue", "view", "385", "--repo", "owner/repo",
+            "--json", "labels",
+        ],
+        [
+            "gh", "api", "--method", "PUT",
+            "repos/owner/repo/issues/385/labels",
+            "-f", "labels[]=ai-ready", "--include",
         ],
     ]
     assert "release_ticket_armed issue=#385 milestone=v0.4.0" in caplog.text
@@ -697,6 +704,8 @@ def test_arm_release_ticket_uses_custom_dispatch_label(monkeypatch, caplog):
         calls.append(command)
         if command[0:3] == ["gh", "issue", "list"]:
             return json.dumps([{"number": 385}])
+        if command[0:3] == ["gh", "issue", "view"]:
+            return json.dumps({"labels": []})
         return ""
 
     monkeypatch.setattr(seam, "run_command", fake_run)
@@ -712,8 +721,13 @@ def test_arm_release_ticket_uses_custom_dispatch_label(monkeypatch, caplog):
             "--json", "number", "--limit", "200",
         ],
         [
-            "gh", "issue", "edit", "385", "--repo", "owner/repo",
-            "--add-label", "dev-queue",
+            "gh", "issue", "view", "385", "--repo", "owner/repo",
+            "--json", "labels",
+        ],
+        [
+            "gh", "api", "--method", "PUT",
+            "repos/owner/repo/issues/385/labels",
+            "-f", "labels[]=dev-queue", "--include",
         ],
     ]
     assert "release_ticket_armed issue=#385 milestone=v0.4.0" in caplog.text

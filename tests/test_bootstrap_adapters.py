@@ -229,7 +229,7 @@ def test_list_issues_builds_each_parameter_combination(monkeypatch):
 def test_edit_issue_builds_add_and_remove_command(monkeypatch):
     calls = []
     monkeypatch.setattr(seam, "run_command", lambda command, **kwargs: calls.append(command))
-    runner.edit_issue(3, repo="owner.invalid/repo-backlog", add="ai-in-progress", remove="ai-ready")
+    github.edit_issue(3, repo="owner.invalid/repo-backlog", add="ai-in-progress", remove="ai-ready")
     assert calls == [[
         "gh", "issue", "edit", "3", "--repo", "owner.invalid/repo-backlog",
         "--add-label", "ai-in-progress", "--remove-label", "ai-ready",
@@ -239,7 +239,7 @@ def test_edit_issue_builds_add_and_remove_command(monkeypatch):
 def test_edit_issue_allows_no_label_change(monkeypatch):
     calls = []
     monkeypatch.setattr(seam, "run_command", lambda command, **kwargs: calls.append(command))
-    runner.edit_issue(3, repo="owner.invalid/repo-backlog")
+    github.edit_issue(3, repo="owner.invalid/repo-backlog")
     assert calls == [["gh", "issue", "edit", "3", "--repo", "owner.invalid/repo-backlog"]]
 
 

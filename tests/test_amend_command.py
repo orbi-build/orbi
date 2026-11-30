@@ -20,7 +20,7 @@ import orbi.amend_command as amend_command
 from orbi import claim, clarify, cli, journal, language, ticket_command
 from orbi.config import RunnerConfig
 from orbi.delivery_labels import (
-    IN_PROGRESS_LABEL, NEEDS_DETAIL_LABEL, READY_LABEL,
+    IN_PROGRESS_LABEL, NEEDS_DETAIL_LABEL, PR_OPENED_LABEL, READY_LABEL,
 )
 from orbi.resume_scan import ResumeHooks
 from seam import seam
@@ -173,15 +173,17 @@ def fail_on(gh: FakeGh, predicate,
 
 def label_add(command: list[str]) -> bool:
     return (
-        command[1] == "issue" and command[2] == "edit"
-        and READY_LABEL in command
+        command[0:4] == ["gh", "api", "--method", "PUT"]
+        and f"labels[]={READY_LABEL}" in command
     )
 
 
 def label_remove(command: list[str]) -> bool:
+    """The LAST step: the whole-set write that drops the scan label."""
     return (
-        command[1] == "issue" and command[2] == "edit"
-        and NEEDS_DETAIL_LABEL in command
+        command[0:4] == ["gh", "api", "--method", "PUT"]
+        and f"labels[]={READY_LABEL}" in command
+        and f"labels[]={NEEDS_DETAIL_LABEL}" not in command
     )
 
 
@@ -791,3 +793,29 @@ def test_a_claimed_ticket_is_never_requeued_by_the_amend_retry(
     assert IN_PROGRESS_LABEL in labels(gh)
     assert READY_LABEL not in labels(gh)
     assert len(success_receipts(gh)) == 1
+
+
+def test_a_stale_stage_is_left_alone_and_the_stop_label_cleared_once(
+    monkeypatch, tmp_path,
+):
+    """Issue #2395 acceptance 1: an amended ticket that already carries a
+    stage label ends on exactly that stage, in ONE whole-set label write;
+    the stale needs-detail stop goes after the receipt."""
+    gh = _gh(monkeypatch)
+    stopped_ticket(gh, labels=(NEEDS_DETAIL_LABEL, PR_OPENED_LABEL))
+    reply(gh)
+
+    tick(monkeypatch, tmp_path, gh)
+
+    assert labels(gh) == [PR_OPENED_LABEL]
+    writes = [
+        command for command in gh.commands
+        if command[0:4] == ["gh", "api", "--method", "PUT"]
+        and command[4].endswith(f"/issues/{TICKET}/labels")
+    ]
+    assert len(writes) == 1
+    assert not [
+        command for command in gh.commands
+        if command[0:3] == ["gh", "issue", "edit"]
+        and ("--add-label" in command or "--remove-label" in command)
+    ]

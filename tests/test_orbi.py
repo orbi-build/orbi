@@ -26,7 +26,7 @@ import orbi.source_pool as source_pool
 import orbi.claim as claim_domain
 import orbi.status_observe as observe
 from seam import seam
-from tests.fakes.github import no_current_issue
+from tests.fakes.github import FakeGh, no_current_issue
 
 # The systemd-shape deployment/setup contract, pinned to the systemd
 # impl on every host (the conftest fixture documents the seam).
@@ -71,35 +71,21 @@ def test_create_issue_runs_gh_issue_create_and_returns_its_number(monkeypatch):
 
 
 def test_dispatch_issue_creates_issue_and_adds_ai_ready(monkeypatch):
-    calls = []
-    monkeypatch.setattr(
-        seam, "run_command",
-        lambda command, **kwargs: calls.append(command)
-        or "https://github.com/owner.invalid/repo/issues/13",
-    )
+    gh = FakeGh("owner.invalid/repo")
+    monkeypatch.setattr(seam, "run_command", gh)
     url = cli_commands.dispatch_issue("owner.invalid/repo", "New task", "Do it")
-    assert url == "https://github.com/owner.invalid/repo/issues/13"
-    assert calls == [
-        [
-            "gh", "issue", "create", "--repo", "owner.invalid/repo",
-            "--title", "New task", "--body", "Do it",
-        ],
-        [
-            "gh", "issue", "edit", "13", "--repo", "owner.invalid/repo",
-            "--add-label", "ai-ready",
-        ],
-    ]
+    number, issue = next(iter(gh.issues.items()))
+    assert url == f"https://github.com/owner.invalid/repo/issues/{number}"
+    assert issue["title"] == "New task"
+    assert issue["body"] == "Do it"
+    assert issue["labels"] == ["ai-ready"]
 
 
 def test_dispatch_issue_uses_english_first_body_when_body_is_omitted(monkeypatch):
-    calls = []
-    monkeypatch.setattr(
-        seam, "run_command",
-        lambda command, **kwargs: calls.append(command)
-        or "https://github.com/owner.invalid/repo/issues/13",
-    )
+    gh = FakeGh("owner.invalid/repo")
+    monkeypatch.setattr(seam, "run_command", gh)
     cli_commands.dispatch_issue("owner.invalid/repo", "English task", "")
-    body = calls[0][-1]
+    body = next(iter(gh.issues.values()))["body"]
     assert body.startswith("## User outcome")
     assert all(section in body for section in (
         "## Preconditions", "## Acceptance", "## Evidence",

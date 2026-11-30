@@ -31,13 +31,20 @@ from orbi.delivery_labels import (
     EVENT_AWAITING_MERGE,
     EVENT_BLOCKED,
     EVENT_CLAIM,
+    EVENT_CLOSED_WITHOUT_PR,
+    EVENT_EPIC,
     EVENT_FIX_NEEDED,
     EVENT_MERGED,
+    EVENT_NEEDS_DETAIL,
     EVENT_PR_OPENED,
+    EVENT_READY,
     EVENT_REQUEUE,
+    EVENT_UNBLOCK_FIX_NEEDED,
+    EVENT_UNBLOCK_QUEUE,
     FIX_NEEDED_LABEL,
     IN_PROGRESS_LABEL,
     MERGED_LABEL,
+    NEEDS_DETAIL_LABEL,
     PR_OPENED_LABEL,
     READY_LABEL,
 )
@@ -288,6 +295,93 @@ def test_a_change_that_reports_an_error_after_applying_is_done(
     assert len(_label_replacements(fake_gh)) == 1
     assert _label_edits(fake_gh) == []
     assert "already applied" in caplog.text
+
+
+# --- Issue #2395: every lifecycle transition ends on ONE stage -----------
+
+
+STALE_TRANSITIONS = [
+    pytest.param(
+        EVENT_NEEDS_DETAIL, (READY_LABEL, IN_PROGRESS_LABEL, PR_OPENED_LABEL),
+        {NEEDS_DETAIL_LABEL}, id="needs-detail-stop",
+    ),
+    pytest.param(
+        EVENT_UNBLOCK_FIX_NEEDED,
+        (BLOCKED_LABEL, IN_PROGRESS_LABEL, PR_OPENED_LABEL),
+        {FIX_NEEDED_LABEL}, id="unblock-fix-needed",
+    ),
+    pytest.param(
+        EVENT_UNBLOCK_QUEUE,
+        (BLOCKED_LABEL, IN_PROGRESS_LABEL, FIX_NEEDED_LABEL),
+        {READY_LABEL}, id="unblock-queue",
+    ),
+    pytest.param(
+        EVENT_READY, (READY_LABEL, NEEDS_DETAIL_LABEL),
+        {READY_LABEL}, id="ready-clears-the-stop",
+    ),
+    pytest.param(
+        EVENT_READY, (IN_PROGRESS_LABEL, NEEDS_DETAIL_LABEL),
+        {IN_PROGRESS_LABEL}, id="ready-leaves-a-started-stage",
+    ),
+    pytest.param(
+        EVENT_READY,
+        (READY_LABEL, IN_PROGRESS_LABEL, NEEDS_DETAIL_LABEL),
+        {IN_PROGRESS_LABEL}, id="ready-drops-a-stale-queue",
+    ),
+    pytest.param(
+        EVENT_EPIC, (READY_LABEL, IN_PROGRESS_LABEL),
+        {delivery_labels.EPIC_LABEL}, id="epic",
+    ),
+    pytest.param(
+        EVENT_CLOSED_WITHOUT_PR,
+        (READY_LABEL, IN_PROGRESS_LABEL, NEEDS_DETAIL_LABEL),
+        set(), id="closed-without-pr",
+    ),
+]
+
+
+@pytest.mark.parametrize("event, before, expected", STALE_TRANSITIONS)
+def test_each_new_transition_ends_on_exactly_its_target_stage(
+        fake_gh, event, before, expected,
+):
+    """Issue #2395 acceptance 1: a transition applied to an Issue that also
+    carries a stale stage label ends with exactly its target stage, and the
+    whole change is ONE label write."""
+    fake_gh.add_issue(NUMBER, labels=before)
+    apply(fake_gh, event)
+    assert labels(fake_gh) == expected
+    assert len(_label_replacements(fake_gh)) == 1
+
+
+def test_queueing_a_started_ticket_writes_nothing(fake_gh):
+    """Issue #2395: the queue event never puts a second stage label on a
+    ticket that has already started."""
+    fake_gh.add_issue(NUMBER, labels=(IN_PROGRESS_LABEL,))
+    assert apply(fake_gh, delivery_labels.EVENT_QUEUE) is None
+    assert labels(fake_gh) == {IN_PROGRESS_LABEL}
+    assert _label_replacements(fake_gh) == []
+
+
+def test_clearing_an_absent_scan_label_writes_nothing(fake_gh):
+    """The post-receipt step is idempotent: no scan label, no write."""
+    fake_gh.add_issue(NUMBER, labels=(READY_LABEL,))
+    assert apply(
+        fake_gh, delivery_labels.EVENT_CLEAR_NEEDS_DETAIL,
+    ) is None
+    assert labels(fake_gh) == {READY_LABEL}
+    assert _label_replacements(fake_gh) == []
+
+
+def test_the_epic_release_keeps_the_scan_label_until_the_receipt(fake_gh):
+    """Issue #2395 acceptance 2: a split parent epics before its receipt,
+    so the scan label stays for the next tick to retry."""
+    fake_gh.add_issue(NUMBER, labels=(READY_LABEL, NEEDS_DETAIL_LABEL))
+    apply(fake_gh, EVENT_EPIC)
+    assert labels(fake_gh) == {
+        delivery_labels.EPIC_LABEL, NEEDS_DETAIL_LABEL,
+    }
+    apply(fake_gh, delivery_labels.EVENT_CLEAR_NEEDS_DETAIL)
+    assert labels(fake_gh) == {delivery_labels.EPIC_LABEL}
 
 
 # --- the unblock primitive (Issue #2426) ---------------------------------

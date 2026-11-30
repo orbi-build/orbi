@@ -70,7 +70,6 @@ from dataclasses import dataclass
 from orbi import acceptance_section, language, question
 from orbi.branch_reclaim import require_delivery_branch_deleted
 from orbi.comment_trust import comment_is_trusted
-from orbi.delivery_labels import EVENT_FIX_NEEDED
 from orbi import delivery_labels
 from orbi.github import (
     apply_label_patch,
@@ -80,7 +79,6 @@ from orbi.github import (
     issue_view,
     open_pr_for_branch,
     pr_number,
-    swap_issue_labels,
 )
 from orbi.gitops import task_branch
 from orbi.journal import event, run_command
@@ -600,14 +598,17 @@ def _amend(
             ),
         )
         target = delivery_labels.FIX_NEEDED_LABEL if pull is not None else dispatch_label
+        unblock_event = (delivery_labels.EVENT_UNBLOCK_FIX_NEEDED
+                         if pull is not None
+                         else delivery_labels.EVENT_UNBLOCK_QUEUE)
         run_step(
             "re-queue the ticket",
-            # ONE whole-set write (Issue #2426): the unblock cannot apply
-            # its ai-blocked removal and lose its add, which would leave
-            # the Issue with no delivery label at all.
-            lambda: swap_issue_labels(
-                issue_number, repo=repo, add=[target],
-                remove=[delivery_labels.BLOCKED_LABEL],
+            # ONE whole-set write, through the one transition table: the
+            # unblock ends on exactly `target`, clearing ai-blocked and
+            # every stale stage label (Issue #2395).
+            lambda: apply_label_patch(
+                issue_number, repo=repo, event=unblock_event,
+                ready_label=dispatch_label,
             ),
         )
         lines.append(language.text(
@@ -622,9 +623,10 @@ def _requeue(number: int, *, repo: str, dispatch_label: str) -> None:
         "re-queue the ticket",
         # ONE whole-set write (Issue #2426), the same rule as _amend: a
         # blocked Issue is never left with its removal and no add.
-        lambda: swap_issue_labels(
-            number, repo=repo, add=[dispatch_label],
-            remove=[delivery_labels.BLOCKED_LABEL],
+        lambda: apply_label_patch(
+            number, repo=repo,
+            event=delivery_labels.EVENT_UNBLOCK_QUEUE,
+            ready_label=dispatch_label,
         ),
     )
 
@@ -874,7 +876,8 @@ def stop_for_fix_round(
         ),
     )
     apply_label_patch(
-        number, repo=repo, event=EVENT_FIX_NEEDED,
+        number, repo=repo,
+        event=delivery_labels.EVENT_FIX_NEEDED,
         ready_label=ready_label,
     )
 

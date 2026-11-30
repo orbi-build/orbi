@@ -250,13 +250,20 @@ def test_process_ticket_only_posts_agent_output_without_git_delivery(monkeypatch
     assert result == runner.IssueResult("ticket-only", None)
     # Issue #2369: the claim is ONE whole-set replacement (the queue label
     # goes, `ai-in-progress` comes, the content label stays); the terminal
-    # close clears the claim label directly.
-    assert label_writes == [[
-        "gh", "api", "--method", "PUT", "repos/o/r/issues/99/labels",
-        "-f", "labels[]=ai-content-only", "-f", "labels[]=bug",
-        "-f", "labels[]=ai-in-progress", "--include",
-    ]]
-    assert edits == [(99, {"repo": "o/r", "remove": "ai-in-progress"})]
+    # close clears every lifecycle stage in ONE more (Issue #2395).
+    assert label_writes == [
+        [
+            "gh", "api", "--method", "PUT", "repos/o/r/issues/99/labels",
+            "-f", "labels[]=ai-content-only", "-f", "labels[]=bug",
+            "-f", "labels[]=ai-in-progress", "--include",
+        ],
+        [
+            "gh", "api", "--method", "PUT", "repos/o/r/issues/99/labels",
+            "-f", "labels[]=ai-content-only", "-f", "labels[]=bug",
+            "--include",
+        ],
+    ]
+    assert edits == []
     assert comments and "\u53ef\u4ee5\u76f4\u63a5\u53d1\u5e03\u7684\u5e16\u5b50" in comments[0][1]["body"]
     # Issue #1826: the delivery record carries the readable summary with
     # the operator's fixed status link, before the agent's output.
@@ -282,6 +289,13 @@ def test_process_ticket_only_posts_agent_output_without_git_delivery(monkeypatch
             "-f", "labels[]=ai-in-progress", "--include",
         ],
         ["gh", "issue", "close", "99", "--repo", "o/r"],
+        ["gh", "issue", "view", "99", "--repo", "o/r", "--json", "labels"],
+        [
+            "gh", "api", "--method", "PUT",
+            "repos/o/r/issues/99/labels",
+            "-f", "labels[]=ai-content-only", "-f", "labels[]=bug",
+            "--include",
+        ],
     ]
 
 
@@ -597,10 +611,17 @@ def test_process_issue_ops_without_commit_closes_with_evidence(
     # Terminal transition mirrors the content path: close + claim label
     # removed. No PR, no push.
     assert ["gh", "issue", "close", "99", "--repo", "o/r"] in commands
-    # The claim added the label at pickup; the delivery removes it.
-    runner.edit_issue.assert_any_call(
-        99, repo="o/r", remove=delivery_labels.IN_PROGRESS_LABEL,
-    )
+    # The claim added the label at pickup; the delivery removes every
+    # lifecycle stage in ONE whole-set write (Issue #2395).
+    label_writes = [
+        command for command in commands
+        if command[0:4] == ["gh", "api", "--method", "PUT"]
+        and command[4] == "repos/o/r/issues/99/labels"
+    ]
+    assert label_writes[-1] == [
+        "gh", "api", "--method", "PUT", "repos/o/r/issues/99/labels",
+        "-f", "labels[]=ai-ops-only", "--include",
+    ]
 
 
 def test_process_issue_ops_health_record_failure_is_a_bypass(

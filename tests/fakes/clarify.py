@@ -11,7 +11,7 @@ import json
 import subprocess
 from pathlib import Path
 
-from orbi import clarify, notify
+from orbi import clarify, delivery_labels, notify
 from seam import seam
 
 # The login the fake runner posts its comments with. The real `gh auth
@@ -72,7 +72,7 @@ class FakeGate:
             # (Issue #2390), so the image/attachment path is the real one.
             monkeypatch.setattr(seam, "judge_issue_body", self._judge)
         monkeypatch.setattr(seam, "comment_issue", self._comment)
-        monkeypatch.setattr(seam, "edit_issue", self._edit)
+        monkeypatch.setattr(seam, "apply_label_patch", self._patch_label)
         monkeypatch.setattr(seam, "write_body", self._write_body)
         monkeypatch.setattr(
             seam, "authenticated_github_login", self._login,
@@ -101,10 +101,12 @@ class FakeGate:
             raise RuntimeError("gh write failed")
         self.comments.append((number, repo, body))
 
-    def _edit(self, number, *, repo, add=None, remove=None):
+    def _patch_label(self, number, *, repo, event, ready_label=None):
         if self.edit_error is not None:
             raise self.edit_error
-        self.edits.append((number, repo, add, remove))
+        self.edits.append((
+            number, repo, delivery_labels.NEEDS_DETAIL_LABEL, ready_label,
+        ))
 
     def _write_body(self, number, *, repo, body):
         if self.body_error is not None:
