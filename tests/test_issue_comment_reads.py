@@ -16,6 +16,7 @@ import orbi.gh_response as gh_response
 import orbi.github as github
 import orbi.pi_session as pi_session
 import orbi.progress as progress
+import orbi.ticket_command as ticket_command
 from orbi import comment_trust
 from orbi import config as config_domain
 from orbi.delivery_scene import RunContext
@@ -129,6 +130,54 @@ def test_steering_reads_the_comment_on_the_second_page(monkeypatch, tmp_path):
     assert request is not None
     assert len(request.comment_ids) == 1
     assert "bob: second page correction" in request.context
+
+
+# One REST comment record as GitHub returns it: ``url`` is the API
+# address, ``html_url`` the page a person opens, and ``node_id`` the same
+# global id the GraphQL read reported as ``id``.
+REST_COMMENT = {
+    "id": 123456,
+    "node_id": "IC_kwDOABCDEF5abcdef",
+    "url": "https://api.github.com/repos/owner/repo/issues/comments/123456",
+    "html_url": "https://github.com/owner/repo/issues/5#issuecomment-123456",
+    "body": "run it",
+    "user": {"login": "maintainer", "type": "User"},
+    "created_at": OLD,
+    "author_association": "MEMBER",
+}
+# The same comment as the GraphQL read used to hand every reader.
+GRAPHQL_COMMENT = {
+    "id": "IC_kwDOABCDEF5abcdef",
+    "url": "https://github.com/owner/repo/issues/5#issuecomment-123456",
+    "body": "run it",
+    "author": {"login": "maintainer"},
+    "createdAt": OLD,
+    "authorAssociation": "MEMBER",
+}
+
+
+def test_the_receipt_links_the_human_permalink_of_the_command_comment():
+    """The receipt's ``- command comment:`` line names the comment a person
+    can open. REST puts the API address in ``url`` and the permalink in
+    ``html_url``, so the shared read must not turn that link into JSON.
+    """
+    comment = github._issue_comment(REST_COMMENT)
+    assert ticket_command._command_comment_ref(comment, "en") == (
+        "https://github.com/owner/repo/issues/5#issuecomment-123456"
+    )
+
+
+def test_a_receipt_posted_before_the_one_read_still_matches_its_command():
+    """The receipt marker's ``comment=`` key is what stops a command being
+    carried out twice. Every receipt already on a ticket stores the GraphQL
+    node id, which REST still reports as ``node_id``, so the same command
+    comment keeps the same key across the one read.
+    """
+    assert ticket_command.command_comment_key(
+        github._issue_comment(REST_COMMENT)
+    ) == ticket_command.command_comment_key(GRAPHQL_COMMENT) == (
+        "IC_kwDOABCDEF5abcdef"
+    )
 
 
 def test_the_unused_node_id_resolver_is_gone():

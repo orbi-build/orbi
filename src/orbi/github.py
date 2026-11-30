@@ -889,10 +889,11 @@ def authenticated_github_login() -> str:
 def strip_bot_suffix(login: str) -> str:
     """Drop the optional ``[bot]`` suffix from an App login.
 
-    ``gh issue view --json comments`` reads comments through GraphQL and
-    reports ``author.login`` without the ``[bot]`` suffix, while REST's
-    ``user.login`` keeps it. Both shapes name the same App
-    credential, so the suffix is normalized away before comparison.
+    REST's ``user.login`` keeps the ``[bot]`` suffix the App credential
+    carries, while a GraphQL ``author.login`` (the PR conversation read,
+    ``pr_comments``) reports it without. Both shapes name the same App
+    credential, so the suffix is normalized away before comparison — the
+    Issue comments themselves arrive from the one REST read (Issue #2406).
     """
     return login[:-5] if login.endswith("[bot]") else login
 

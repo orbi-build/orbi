@@ -562,7 +562,10 @@ def cli_caller(login: str, *, now: datetime | None = None) -> dict:
 
 
 def command_comment_key(comment: dict) -> str:
-    for field in ("id", "url"):
+    # ``node_id`` first: it is what every receipt already posted stores (the
+    # GraphQL read named it ``id``), and REST reports the same node id, so a
+    # receipt written before the one read still matches (Issue #2406).
+    for field in ("node_id", "id", "url"):
         value = comment.get(field)
         if value:
             return str(value)
@@ -576,7 +579,10 @@ def _command_comment_ref(comment: dict, language_code: str) -> str:
             language_code, "command.cli_caller",
             login=comment_author_login(comment) or "unknown",
         )
-    url = comment.get("url")
+    # The human permalink: the one comment read (Issue #2406) hands REST
+    # records, where ``html_url`` is the page a person opens and ``url`` is
+    # the API address, so a receipt never links the raw JSON endpoint.
+    url = comment.get("html_url") or comment.get("url")
     if isinstance(url, str) and url:
         return url
     login = comment_author_login(comment) or "unknown"
