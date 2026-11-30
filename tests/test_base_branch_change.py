@@ -32,8 +32,8 @@ import pytest
 
 from conftest import git
 
-import orbi.base_absorb as base_absorb
 import orbi.base_branch_change as base_branch_change
+import orbi.delivery_push as delivery_push
 import orbi.pr_verification as pr_verification
 import orbi.resume_verification as resume_verification
 import orbi.review_merge as review_merge
@@ -255,7 +255,7 @@ def test_a_conflicting_new_base_is_the_behind_base_failure(
     head_before = git(worktree, "rev-parse", "HEAD")
     caplog.set_level("INFO")
 
-    with pytest.raises(base_absorb.BaseMergeConflict):
+    with pytest.raises(delivery_push.BaseMergeConflict):
         _adopt(worktree, clone, base_branch="old", base_sha=repo["old"],
                configured="conflicting")
 

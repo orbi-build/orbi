@@ -26,11 +26,11 @@ leaves the next tick on the resumed (instead of the stopped) path.
 
 What stays exactly as it was:
 
-- the latest base is merged in by `base_absorb.absorb_origin_base` — the ONE
-  plain merge plus plain push every base-move path uses, never a force push,
-  never a resolved conflict;
+- the latest base is merged in by `delivery_push.absorb_origin_base` — the
+  ONE plain merge plus plain push every base-move path uses, never a force
+  push, never a resolved conflict;
 - a conflict while merging aborts the merge, leaves the head untouched and
-  raises `base_absorb.BaseMergeConflict`, the SAME failure the behind-base
+  raises `delivery_push.BaseMergeConflict`, the SAME failure the behind-base
   path raises, so the delivery follows the existing fix loop;
 - a configured base branch that does not exist keeps its own
   `base_branch_missing` failure (`gitops.fetch_base_ref` decides it);
@@ -49,7 +49,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from orbi import base_absorb, run_state
+from orbi import delivery_push, run_state
 from orbi.github import pr_number, pr_view, run_gh_write_command
 from orbi.gitops import fetch_base_ref
 from orbi.journal import run_command
@@ -95,7 +95,7 @@ def adopt_configured_base(
         cwd=worktree,
     )
     head = run_command(["git", "rev-parse", "HEAD"], cwd=worktree)
-    absorbed, _base_sha = base_absorb.absorb_origin_base(
+    absorbed, _base_sha = delivery_push.absorb_origin_base(
         worktree, configured_base_branch, branch, pr=number, head=head,
     )
     # This tick's own push joins the engine push history (Issue #833), so

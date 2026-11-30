@@ -22,10 +22,13 @@ from pathlib import Path
 import pytest
 
 from conftest import git
+from tests.fakes.github import install_rejected_delivery_push
+
 from orbi import config as config_domain
 import orbi.gh_response as gh_response
 import orbi.pi_session as pi_session
 import orbi.runner as runner
+import orbi.delivery_push as delivery_push
 import orbi.merge_exec as merge_exec
 import orbi.review_merge as review_merge
 import orbi.run_state as run_state
@@ -219,6 +222,113 @@ def test_merge_gate_conflicted_absorb_stays_recoverable(clone, monkeypatch):
     with pytest.raises(merge_exec.RecoverableMergeGateError, match="cannot absorb"):
         merge_exec.merge_gate(clone, pr, "main", repo_dir=clone, language_code="en")
     assert git(clone, "status", "--porcelain", "--untracked-files=no") == ""
+
+
+# The captured production rejection of Issue #2273: Git's only readable
+# line is a hint, never a cause.
+PUSH_REJECTED_STDERR = (
+    " ! [rejected]        HEAD -> orbi/owner-repo-issue-4 (fetch first)\n"
+    "error: failed to push some refs to "
+    "'https://github.com/owner/repo.git'\n"
+    "hint: Updates were rejected because the remote contains work that you "
+    "do not\n"
+    "hint: have locally. This is usually caused by another repository "
+    "pushing\n"
+    "hint: See the 'Note about fast-forwards' in 'git push --help' for "
+    "details."
+)
+
+
+def test_merge_gate_classifies_a_rejected_absorb_push(
+        clone, monkeypatch, caplog):
+    """Issue #2401 acceptance 1: the merge gate's base-absorb push is the
+    SAME push leaf as the closeout's, so a non-fast-forward rejection is the
+    same classified failure (`DeliveryBranchChangedError` with its
+    human-decision record) and takes the same recovery path, instead of
+    surfacing as an unclassified git error."""
+    branch = "orbi/owner-repo-issue-4"
+    git(clone, "checkout", "-b", branch,
+        git(clone, "rev-parse", "origin/main~1"))
+    head_oid = commit_file(clone, "delivery.txt", "delivery")
+    git(clone, "checkout", "main")
+    commit_file(clone, "advance.txt", "main advanced")
+    git(clone, "push", "origin", "main")
+    git(clone, "checkout", branch)
+    install_fake_gh(monkeypatch, clone, make_pr(head_oid))
+    install_rejected_delivery_push(monkeypatch, stderr=PUSH_REJECTED_STDERR)
+    pr = {"number": 4, "url": "u", "base_ref": "main",
+          "base_oid": git(clone, "rev-parse", "origin/main~1"),
+          "head_ref": branch, "head_oid": head_oid}
+    with caplog.at_level("ERROR"), pytest.raises(
+        delivery_push.DeliveryBranchChangedError,
+    ) as caught:
+        merge_exec.merge_gate(
+            clone, pr, "main", repo_dir=clone, language_code="en",
+        )
+    # The same leaf as `push_delivery_branch`: same branch, same Git
+    # evidence and the same human-decision record, so the failure report
+    # renders the same plain cause (Issue #2273).
+    assert caught.value.branch == branch
+    assert caught.value.stderr == PUSH_REJECTED_STDERR
+    assert caught.value.failure_record.reason_code == (
+        "human_decision_required"
+    )
+    assert caught.value.failure_record.outcome == "blocked"
+    assert caught.value.failure_record.retry_safe is False
+    assert "delivery_branch_push_rejected" in caplog.text
+    # The absorbed base stays on the local branch: nothing was rewritten.
+    git(clone, "merge-base", "--is-ancestor", "origin/main", "HEAD")
+
+
+def _journal_lines(caplog, kind: str) -> list[str]:
+    """Every `<kind> key=value ...` journal line of this test, in order."""
+    return [
+        record.getMessage() for record in caplog.records
+        if record.getMessage().startswith(f"{kind} ")
+    ]
+
+
+def test_base_merge_conflict_keeps_one_common_field_set(
+        clone, monkeypatch, caplog):
+    """Issue #2401 acceptance 2: the base merge and its conflict journal line
+    are ONE path, so the merge gate and the closeout's pre-push absorb log
+    the same common fields; each caller adds only its own context (the gate
+    its `pr`/`head`, the pre-PR absorb its `branch`)."""
+    branch = "orbi/owner-repo-issue-4"
+    git(clone, "checkout", "-b", branch,
+        git(clone, "rev-parse", "origin/main~1"))
+    head_oid = commit_file(clone, "shared.txt", "delivery")
+    git(clone, "checkout", "main")
+    commit_file(clone, "shared.txt", "main")
+    git(clone, "push", "origin", "main")
+    git(clone, "checkout", branch)
+    install_fake_gh(monkeypatch, clone, make_pr(head_oid))
+    pr = {"number": 4, "url": "u", "base_ref": "main",
+          "base_oid": git(clone, "rev-parse", "origin/main~1"),
+          "head_ref": branch, "head_oid": head_oid}
+    with caplog.at_level("INFO"):
+        with pytest.raises(merge_exec.RecoverableMergeGateError):
+            merge_exec.merge_gate(
+                clone, pr, "main", repo_dir=clone, language_code="en",
+            )
+        # The same base, absorbed by the closeout's pre-push path instead.
+        delivery_push.absorb_advanced_base(
+            clone, "main", branch, repo_dir=clone,
+        )
+    gate_line, closeout_line = _journal_lines(caplog, "base_merge_conflict")
+    base_sha = git(clone, "rev-parse", "origin/main")
+    # The SAME line prefix from both paths: one merge, one conflict line.
+    common = (
+        f"base_merge_conflict base_branch=main base_sha={base_sha} "
+        "returncode=1"
+    )
+    assert gate_line.startswith(common), gate_line
+    assert closeout_line.startswith(common), closeout_line
+    # Only the caller's own context differs.
+    assert f" pr=4 head={head_oid}" in gate_line
+    assert " branch=" not in gate_line
+    assert f" branch={branch}" in closeout_line
+    assert " pr=" not in closeout_line
 
 
 def test_merge_gate_rejects_conflicting_pr_reports_mergeable(

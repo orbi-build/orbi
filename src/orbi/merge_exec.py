@@ -27,8 +27,8 @@ import time
 from pathlib import Path
 
 from orbi import answer as answer_domain
-from orbi import base_absorb
 from orbi import config as config_domain
+from orbi import delivery_push
 from orbi import pr_head_refresh
 from orbi import (
     failure_report, github, human_review, language, review_wait, run_state,
@@ -213,11 +213,11 @@ def merge_gate(worktree: Path, pr: dict, base_branch: str,
     if freshness is run_state.BaseFreshness.ABSORBABLE and mergeable == "MERGEABLE":
         pre_absorb_head = pr["head_oid"]
         try:
-            absorbed_head, base_sha = base_absorb.absorb_origin_base(
+            absorbed_head, base_sha = delivery_push.absorb_origin_base(
                 worktree, base_branch, pr["head_ref"],
                 pr=pr["number"], head=pr["head_oid"],
             )
-        except base_absorb.BaseMergeConflict as exc:
+        except delivery_push.BaseMergeConflict as exc:
             # The merge was rolled back (the absorb logs the conflict).
             raise RecoverableMergeGateError(
                 f"PR #{pr['number']} {exc}",

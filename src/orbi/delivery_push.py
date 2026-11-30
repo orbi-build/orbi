@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Make the delivery branch pushable, then push it (Issues #186, #2273).
+"""Absorb the base branch into the delivery branch, then push it (Issues
+#186, #2273, #2401).
 
-The closeout's push (`deliver_pr`, step 3) is a plain push and nothing else:
-no force push, no reset, no rewrite. Two things outside the worktree can make
-that push a non-fast-forward, and both are absorbed HERE, right before it:
+ONE path for both halves of the closeout's last step: the ONE base merge
+(`git merge origin/<base>`) and the ONE delivery push
+(`git push origin HEAD:<branch>`). Two things outside the worktree can
+make that push a non-fast-forward, and both are absorbed HERE:
 
-- the BASE advanced while the agent worked — a plain `git merge` of
-  `origin/<base>` (the pre-#186 agent contract, now the Runner's), and
+- the BASE advanced while the agent worked — a plain merge of
+  `origin/<base>` (the pre-#186 agent contract, now the Runner's),
 - the DELIVERY BRANCH itself already carries pushed commits the worktree does
   not hold (Issue #2273): a steering correction restarts the running session
   in the same run, a branch was advanced on GitHub (the PR page's "Update
@@ -25,6 +27,12 @@ absorb could not prevent; the failure report renders that failure's plain
 cause and next step (`orbi.failure_report`), so the reader never has to read
 Git's hint to know what happened.
 
+Every caller reaches those two commands through here (Issue #2401): the
+closeout (`absorb_advanced_base` + `push_delivery_branch`), the merge gate
+and the review tick (`absorb_origin_base`), and the base-branch move
+(`orbi.base_branch_change`). A rejection is classified once, so the merge
+gate no longer stops on an unclassified Git error.
+
 This module imports no `runner` (CONSTITUTION Article 3.3) and calls no
 `subprocess` directly (Article 3.4): every git command goes through the one
 seam in `orbi.journal`.
@@ -35,7 +43,7 @@ import logging
 import subprocess
 from pathlib import Path
 
-from orbi import base_absorb, gitops, run_state
+from orbi import gitops, run_state
 from orbi.gitops import fetch_base_ref
 from orbi.journal import event, run_command, run_git_network_command
 from orbi.pr_head_sync import DeliveryBranchChangedError, fetch_delivery_branch
@@ -47,6 +55,81 @@ from orbi.pr_head_sync import DeliveryBranchChangedError, fetch_delivery_branch
 _PUSH_REJECTED_MARKERS = (
     "[rejected]", "fetch first", "non-fast-forward", "updates were rejected",
 )
+
+
+class BaseMergeConflict(RuntimeError):
+    """The base merge conflicted; it was aborted and the head is unchanged.
+
+    The rollback and the `base_merge_conflict` journal line already
+    happened. The branch and base SHA travel on the exception so the
+    caller's message can name them without a second guess.
+    """
+
+    def __init__(self, base_branch: str, base_sha: str) -> None:
+        super().__init__(
+            f"cannot absorb origin/{base_branch} ({base_sha}); "
+            "resolve the merge conflict and retry"
+        )
+        self.base_branch = base_branch
+        self.base_sha = base_sha
+
+
+def merge_origin_base(worktree: Path, base_branch: str, *,
+                      base_sha: str | None = None, **fields) -> str:
+    """Plain-merge `origin/<base>` into the worktree head; return that head.
+
+    The ONE base merge every path uses. `fields` ride the journal line
+    (`pr`, `head`, `branch`), so the common fields are identical for
+    every caller and only that context differs (Issue #2401). A conflict
+    rolls the worktree back to the exact commit it had with
+    `git merge --abort`, logs `base_merge_conflict` and raises
+    `BaseMergeConflict`; no conflict is ever resolved here.
+    """
+    try:
+        run_command(["git", "merge", f"origin/{base_branch}"], cwd=worktree)
+    except subprocess.CalledProcessError as exc:
+        run_command(["git", "merge", "--abort"], cwd=worktree)
+        conflict_sha = base_sha or run_command(
+            ["git", "rev-parse", f"origin/{base_branch}"], cwd=worktree,
+        )
+        event(
+            "base_merge_conflict", level=logging.ERROR,
+            base_branch=base_branch, base_sha=conflict_sha,
+            returncode=exc.returncode,
+            output=((exc.stderr or "") + (exc.stdout or "")).strip(),
+            **fields,
+        )
+        raise BaseMergeConflict(base_branch, conflict_sha) from None
+    return run_command(["git", "rev-parse", "HEAD"], cwd=worktree)
+
+
+def absorb_origin_base(worktree: Path, base_branch: str, head_ref: str, *,
+                       pr: int, head: str) -> tuple[str, str]:
+    """Merge the latest base into the head and push it.
+
+    Returns `(absorbed head, base SHA)`. The push is `push_delivery_branch`
+    — the closeout's own leaf — so a non-fast-forward rejection here is the
+    same classified failure (Issue #2401), and the remote head is read back,
+    so a push that did not land is a loud failure instead of a silent defer.
+    """
+    base_sha = run_command(
+        ["git", "rev-parse", f"origin/{base_branch}"], cwd=worktree,
+    )
+    merged = merge_origin_base(
+        worktree, base_branch, base_sha=base_sha, pr=pr, head=head,
+    )
+    push_delivery_branch(worktree, head_ref)
+    remote_head = gitops.remote_branch_head(head_ref, cwd=worktree)
+    if remote_head != merged:
+        raise RuntimeError(
+            f"remote head {remote_head} does not match absorbed head "
+            f"{merged} after push origin {head_ref}"
+        )
+    event(
+        "base_absorbed", base_branch=base_branch, base_sha=base_sha,
+        pr=pr, old_head=head, head=merged,
+    )
+    return merged, base_sha
 
 
 def absorb_advanced_base(worktree: Path, base_branch: str, branch: str,
@@ -71,13 +154,12 @@ def absorb_advanced_base(worktree: Path, base_branch: str, branch: str,
     if freshness is run_state.BaseFreshness.FRESH:
         return
     try:
-        # The ONE base merge (orbi.base_absorb, Issue #2423): a conflict is
-        # rolled back and journaled there, and the PR opens on the agent's
-        # head.
-        base_absorb.merge_origin_base(
+        # The ONE base merge: a conflict is rolled back and journaled there,
+        # and the PR opens on the agent's head.
+        merge_origin_base(
             worktree, base_branch, branch=branch,
         )
-    except base_absorb.BaseMergeConflict:
+    except BaseMergeConflict:
         return
     event("base_absorbed", base_branch=base_branch, branch=branch)
 
@@ -134,7 +216,10 @@ def absorb_pushed_commits(worktree: Path, branch: str, *,
 def push_delivery_branch(worktree: Path, branch: str) -> None:
     """Push the task branch; a rejection names the outside change it is.
 
-    The closeout's ONE push (never a force push). The absorbs above already
+    The ONE delivery push (never a force push): the closeout's push, the
+    merge gate's and the review tick's base-absorb push and the base-branch
+    move all go through here, so a non-fast-forward rejection is classified
+    in exactly one place (Issues #2273, #2401). The absorbs above already
     brought the remote commits in, so a rejection here means the branch
     moved again in the seconds between the fetch and this push, or a
     repository rule refused it — both are outside the run's control.
