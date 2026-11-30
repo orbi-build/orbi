@@ -16,7 +16,6 @@ fast on any error. There is no fallback or retry.
 """
 from __future__ import annotations
 
-import json
 import logging
 import re
 import time
@@ -29,6 +28,8 @@ from orbi.failure import REASON_CODES, redact_local_paths
 # re-exported here because the marker below renders through it, so an
 # existing `monkeypatch.setattr(progress, "runner_fingerprint", ...)`
 # keeps working.
+from orbi import comment_format
+from orbi.github import issue_comments
 from orbi.runner_marker import runner_fingerprint  # noqa: F401
 from orbi import comment_format
 from orbi.journal import (
@@ -70,9 +71,6 @@ from orbi.progress_summary import (
 # binding owns the contract); they are re-exported here for callers.
 RUN_MARKER_PATTERN = re.compile(rf"<!-- orbi:run=({RUN_ID_PATTERN.pattern}) -->")
 RUN_MARKER_TEMPLATE = "<!-- orbi:run={run_id} -->"
-# Re-exported: the footer template lives in `orbi.comment_format` with the
-# rendering that writes it (Issue #2407).
-RUNNER_MARKER_TEMPLATE = comment_format.RUNNER_MARKER_TEMPLATE
 # The progress comment's documented formal prefix: the run marker on the
 # first line followed immediately by the versioned summary block
 # (`docs/public-contracts.mdx`). A comment written before the block
@@ -101,7 +99,7 @@ def _has_progress_prefix(body: str, marker: str) -> bool:
 
 
 def _with_runner_marker(body: str) -> str:
-    """Append the runner identity through this module's fingerprint seam."""
+    """Append the runner mark with this module's fingerprint seam."""
     return comment_format.with_runner_marker(body, runner_fingerprint())
 
 
@@ -170,10 +168,9 @@ def field_block(run_id: str, headline: str, fields: dict[str, object], *,
 def format_status_comment(body: str) -> str:
     """Prepare one comment for posting through this module's seam.
 
-    The rendering itself is `orbi.comment_format` — one leaf for every
-    caller, so the low-level GitHub writer renders without importing this
-    module (Issue #2407) — and the progress fingerprint stays the reading
-    point its callers and tests patch.
+    The rendering itself is `orbi.comment_format` (one leaf for every
+    caller, Issues #2406/#2407); the progress publisher keeps its own
+    wrapper so its fingerprint reading point stays patchable.
     """
     return comment_format.format_status_comment(body, runner_fingerprint())
 
@@ -481,19 +478,11 @@ class ProgressPublisher:
         self._run_command = run_command
         self.comment_id: int | None = None
 
-    def _endpoint(self) -> str:
-        # The comment list route (GET): issue-scoped. The create and edit
-        # routes belong to the shared comment writer (Issue #2407).
-        return f"repos/{self.repo}/issues/{self.issue}/comments"
-
     def list_comments(self) -> list[dict]:
-        raw = self._run_command([
-            "gh", "api", self._endpoint(), "--paginate",
-        ])
-        comments = json.loads(raw)
-        if not isinstance(comments, list):
-            raise ValueError("issue comments must be a JSON array")
-        return comments
+        # The ONE paginated Issue-comment read (Issue #2406).
+        return issue_comments(
+            self.issue, repo=self.repo, command_runner=self._run_command,
+        )
 
     def _post_comment(self, body: str) -> int:
         """Post one comment and return the id the run resumes (Issue #2407).

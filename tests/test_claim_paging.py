@@ -123,6 +123,9 @@ def _epic_sweep_fake(epics, reads, comments, closed):
             ])
         if command[1] == "api":
             target = command[2]
+            if target.endswith("/comments"):
+                # The ONE paginated Issue-comment read (Issue #2406).
+                return json.dumps([[]])
             if target.endswith("/sub_issues?per_page=100"):
                 number = int(target.split("/")[4])
                 if number in complete:

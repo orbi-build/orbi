@@ -553,6 +553,10 @@ def _merge_gate_fake(pr_state="MERGEABLE", head_oid="h1",
                 }] if check_runs is None else check_runs),
                 "mergedAt": None, "mergeCommit": None,
             })
+        if (command[0] == "gh" and command[1] == "api"
+                and command[2].endswith("/comments")):
+            # The ONE paginated Issue-comment read (Issue #2406).
+            return json.dumps([[]])
         if command[:2] == ["gh", "api"] and "check-runs" in command[2]:
             # Issue #1993: the reader paginates, so gh answers the
             # `--paginate --slurp` shape — one array of page objects
@@ -565,6 +569,13 @@ def _merge_gate_fake(pr_state="MERGEABLE", head_oid="h1",
             return json.dumps({"comments": [], "labels": []})
         return ""
     return fake_run
+
+
+def test_merge_gate_fake_answers_the_one_comment_read():
+    """The gate's fake answers the paginated Issue-comment read too."""
+    assert json.loads(_merge_gate_fake()([
+        "gh", "api", "repos/o/r/issues/4/comments",
+    ])) == [[]]
 
 
 def test_merge_gate_rejects_failed_github_ci(monkeypatch, tmp_path):
@@ -3078,7 +3089,10 @@ def test_review_and_merge_defers_a_head_pushed_in_the_same_tick(
         return next(heads)
 
     monkeypatch.setattr(review_merge, "freeze_pr", fake_freeze)
-    monkeypatch.setattr(seam, "issue_comments", lambda *a, **k: [],
+    monkeypatch.setattr(
+        seam, "issue_comments", lambda *a, **k: [{
+            "id": 7, "body": progress_comment_body("a1b2c3d4"),
+        }],
     )
 
     # The verdict carries the FIXED head (the reviewer re-emits it for
@@ -3909,7 +3923,11 @@ def test_review_and_merge_deferred_gate_writes_no_comment_and_no_label(
     calls = []
     deferred = {"exception": merge_exec.DeliveryDeferred(
         "PR #4 CI is still running; the merge is deferred")}
-    monkeypatch.setattr(seam, "issue_comments", lambda *a, **k: [])
+    monkeypatch.setattr(
+        seam, "issue_comments", lambda *a, **k: [{
+            "id": 7, "body": progress_comment_body("a1b2c3d4"),
+        }],
+    )
     monkeypatch.setattr(
         merge_exec, "merge_gate",
         lambda *a, **k: (_ for _ in ()).throw(deferred["exception"]),
@@ -4565,9 +4583,10 @@ def test_review_budget_reads_the_scene_round(
             scene=_scene(review_round=review_merge.MAX_REVIEW_ROUNDS),
         )
     assert "review_rounds_exhausted" in caplog.text
-    # No further comment read happened after the two rounds above: the
-    # budget came from the scene, not from `issue_comments`.
-    assert calls.count("comments") == 0
+    # The budget came from the scene, not from a history read: the only
+    # comment read is the progress publisher's OWN tracked comment, which
+    # now shares the one reader (Issue #2406).
+    assert calls.count("comments") == 1
 
 
 def test_human_recovery_after_the_scene_resets_the_budget(

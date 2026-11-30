@@ -719,7 +719,7 @@ def make_publisher(run_command=None, comments=None, posted=None,
         # replies with the new comment object, PATCH replies empty.
         if (command[:2] == ["gh", "api"] and "--method" not in command
                 and command[2].endswith("/comments")):
-            return json.dumps(comments or [])
+            return json.dumps([comments or []])
         if "--method" in command and "POST" in command:
             return post_response if post_response is not None else (
                 json.dumps({"id": 42, "body": "created", "url": "u"})
@@ -742,7 +742,7 @@ def test_progress_comment_writes_use_the_one_shared_writer():
     def fake_run_command(command, **kwargs):
         commands.append(command)
         if "--method" not in command:
-            return json.dumps([])
+            return json.dumps([[]])
         if "POST" in command:
             return json.dumps({"id": 42, "body": "created"})
         return ""
@@ -776,7 +776,8 @@ def test_publisher_ensure_creates_comment_when_marker_missing():
     assert publisher.comment_id == 42
     assert calls[0] == [
         "gh", "api", "repos/owner.invalid/repo/issues/18/comments",
-        "--paginate",
+
+        "--paginate", "--slurp", "--include",
     ]
     assert _without_include(calls[1]) == [
         "gh", "api", "repos/owner.invalid/repo/issues/18/comments",
@@ -802,7 +803,8 @@ def test_publisher_ensure_patches_existing_progress_comment():
     assert publisher.comment_id == 7
     assert calls[0] == [
         "gh", "api", "repos/owner.invalid/repo/issues/18/comments",
-        "--paginate",
+
+        "--paginate", "--slurp", "--include",
     ]
     assert _without_include(calls[1]) == [
         "gh", "api", "repos/owner.invalid/repo/issues/comments/7",
@@ -859,7 +861,7 @@ def make_stateful_publisher(comments=None):
 
     def fake_run_command(command, **kwargs):
         if command[0] == "gh" and command[1] == "api" and "--method" not in command:
-            return json.dumps([dict(c) for c in comments])
+            return json.dumps([[dict(c) for c in comments]])
         method = command[command.index("--method") + 1]
         body = command[command.index("--field") + 1][len("body="):]
         if method == "POST":
@@ -992,7 +994,7 @@ def test_publisher_ensure_ignores_the_started_comment():
 
 def test_publisher_ensure_rejects_non_list_comment_payload():
     publisher, _ = make_publisher(comments="not a list")
-    with pytest.raises(ValueError, match="must be a JSON array"):
+    with pytest.raises(ValueError, match="array of arrays"):
         publisher.ensure("body")
 
 
@@ -1041,7 +1043,8 @@ def test_publisher_patch_uses_the_github_update_comment_endpoint():
     # for GET and POST).
     assert calls[0] == [
         "gh", "api", "repos/owner.invalid/repo/issues/18/comments",
-        "--paginate",
+
+        "--paginate", "--slurp", "--include",
     ]
 
 
@@ -1203,7 +1206,8 @@ def test_publisher_finish_creates_final_comment_without_tracked_one():
     assert publisher.comment_id == 42
     assert calls[0] == [
         "gh", "api", "repos/owner.invalid/repo/issues/18/comments",
-        "--paginate",
+
+        "--paginate", "--slurp", "--include",
     ]
     assert _shared_post(calls[-1]) == progress.format_status_comment(
         "final delivery summary",

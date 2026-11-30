@@ -70,7 +70,17 @@ def _editor_response(body, login):
 def body_steering_check(monkeypatch, tmp_path):
     def start(*snapshots):
         polls = iter(snapshots)
-        monkeypatch.setitem(pi_session.__dict__, "issue_view", lambda *a, **k: next(polls))
+        current = {}
+
+        def view(*args, **kwargs):
+            current["snapshot"] = next(polls)
+            return current["snapshot"]
+
+        monkeypatch.setitem(pi_session.__dict__, "issue_view", view)
+        monkeypatch.setitem(
+            pi_session.__dict__, "issue_comments",
+            lambda *a, **k: current["snapshot"].get("comments", []),
+        )
         monkeypatch.setitem(pi_session.__dict__, "changed_files", lambda *a, **k: [])
         monkeypatch.setitem(pi_session.__dict__, "activity_snapshot", lambda *a, **k: None)
         captured = {}
@@ -122,6 +132,8 @@ def test_run_pi_steering_callback_filters_and_deduplicates(monkeypatch, tmp_path
     ]
     monkeypatch.setitem(pi_session.__dict__, "issue_view",
         lambda *a, **k: _snapshot(comments))
+    monkeypatch.setitem(
+        pi_session.__dict__, "issue_comments", lambda *a, **k: comments)
     monkeypatch.setitem(pi_session.__dict__, "comment_is_trusted", lambda c, *, repo: c["id"] == "new")
     monkeypatch.setitem(pi_session.__dict__, "changed_files", lambda *a, **k: [])
     monkeypatch.setitem(pi_session.__dict__, "activity_snapshot", lambda *a, **k: None)
@@ -139,6 +151,9 @@ def _steering_check_for(monkeypatch, tmp_path, comments):
     """Start one run_pi session over `comments`; return its steering check."""
     monkeypatch.setitem(
         pi_session.__dict__, "issue_view", lambda *a, **k: _snapshot(comments),
+    )
+    monkeypatch.setitem(
+        pi_session.__dict__, "issue_comments", lambda *a, **k: comments,
     )
     monkeypatch.setitem(pi_session.__dict__, "changed_files", lambda *a, **k: [])
     monkeypatch.setitem(
@@ -231,6 +246,8 @@ def test_run_pi_steering_permission_read_failure_leaves_comment_for_next_poll(
     }]
     monkeypatch.setitem(pi_session.__dict__, "issue_view",
         lambda *a, **k: _snapshot(comments))
+    monkeypatch.setitem(
+        pi_session.__dict__, "issue_comments", lambda *a, **k: comments)
     attempts = []
     def flaky_trust(comment, *, repo):
         attempts.append(comment["id"])
@@ -265,6 +282,8 @@ def test_run_pi_steering_untrusted_comment_is_decided_once(monkeypatch, tmp_path
     }]
     monkeypatch.setitem(pi_session.__dict__, "issue_view",
         lambda *a, **k: _snapshot(comments))
+    monkeypatch.setitem(
+        pi_session.__dict__, "issue_comments", lambda *a, **k: comments)
     attempts = []
     def untrusted(comment, *, repo):
         attempts.append(comment["id"])
@@ -298,6 +317,8 @@ def test_run_pi_steering_later_failure_keeps_earlier_comments_for_next_poll(
     ]
     monkeypatch.setitem(pi_session.__dict__, "issue_view",
         lambda *a, **k: _snapshot(comments))
+    monkeypatch.setitem(
+        pi_session.__dict__, "issue_comments", lambda *a, **k: comments)
     attempts = []
     def flaky_trust(comment, *, repo):
         attempts.append(comment["id"])
@@ -373,6 +394,7 @@ def test_steering_validation_and_limit(monkeypatch, tmp_path):
     config = _config(tmp_path, steering_max_rounds=0)
     monkeypatch.setitem(pi_session.__dict__, "issue_view",
         lambda *a, **k: _snapshot([], body="b"))
+    monkeypatch.setitem(pi_session.__dict__, "issue_comments", lambda *a, **k: [])
     captured = {}
     monkeypatch.setitem(pi_session.__dict__, "stream_pi", lambda command, **kw: captured.update(kw) or "done")
     issue = {"number": 3, "title": "t", "body": "b"}
@@ -388,6 +410,7 @@ def test_run_pi_steering_body_edit_restarts(monkeypatch, tmp_path, body_reads):
     the recorded body became the edited one."""
     monkeypatch.setitem(pi_session.__dict__, "issue_view",
         lambda *a, **k: _snapshot([], body="edited body"))
+    monkeypatch.setitem(pi_session.__dict__, "issue_comments", lambda *a, **k: [])
     body_reads.return_value = _editor_response("edited body", "alice")
     monkeypatch.setitem(pi_session.__dict__, "changed_files", lambda *a, **k: [])
     monkeypatch.setitem(pi_session.__dict__, "activity_snapshot", lambda *a, **k: None)
@@ -514,6 +537,7 @@ def test_run_pi_steering_unchanged_body_stays_silent(monkeypatch, tmp_path):
     (today's behaviour, Issue #1094)."""
     monkeypatch.setitem(pi_session.__dict__, "issue_view",
         lambda *a, **k: _snapshot([]))
+    monkeypatch.setitem(pi_session.__dict__, "issue_comments", lambda *a, **k: [])
     monkeypatch.setitem(pi_session.__dict__, "changed_files", lambda *a, **k: [])
     monkeypatch.setitem(pi_session.__dict__, "activity_snapshot", lambda *a, **k: None)
     captured = {}
@@ -532,6 +556,7 @@ def test_run_pi_steering_body_edit_and_comment_is_one_request(monkeypatch, tmp_p
     ]
     monkeypatch.setitem(pi_session.__dict__, "issue_view",
         lambda *a, **k: _snapshot(comments, body="edited body"))
+    monkeypatch.setitem(pi_session.__dict__, "issue_comments", lambda *a, **k: comments)
     body_reads.return_value = _editor_response("edited body", "alice")
     monkeypatch.setitem(pi_session.__dict__, "comment_is_trusted", lambda c, *, repo: c["id"] == "new")
     monkeypatch.setitem(pi_session.__dict__, "changed_files", lambda *a, **k: [])
@@ -558,7 +583,17 @@ def test_run_pi_steering_body_edit_respects_round_limit(monkeypatch, tmp_path, b
         _snapshot([], body="second edit"),
         _snapshot([], body="second edit"),
     ])
-    monkeypatch.setitem(pi_session.__dict__, "issue_view", lambda *a, **k: next(polls))
+    current = {}
+
+    def view(*args, **kwargs):
+        current["snapshot"] = next(polls)
+        return current["snapshot"]
+
+    monkeypatch.setitem(pi_session.__dict__, "issue_view", view)
+    monkeypatch.setitem(
+        pi_session.__dict__, "issue_comments",
+        lambda *a, **k: current["snapshot"].get("comments", []),
+    )
     body_reads.side_effect = [
         _editor_response("first edit", "alice"),
         _editor_response("second edit", "alice"),
@@ -603,7 +638,17 @@ def test_run_pi_steering_limit_notifies_once_for_late_comment(monkeypatch, tmp_p
             "body": "another correction",
         }]),
     ])
-    monkeypatch.setitem(pi_session.__dict__, "issue_view", lambda *a, **k: next(polls))
+    current = {}
+
+    def view(*args, **kwargs):
+        current["snapshot"] = next(polls)
+        return current["snapshot"]
+
+    monkeypatch.setitem(pi_session.__dict__, "issue_view", view)
+    monkeypatch.setitem(
+        pi_session.__dict__, "issue_comments",
+        lambda *a, **k: current["snapshot"].get("comments", []),
+    )
     monkeypatch.setitem(pi_session.__dict__, "changed_files", lambda *a, **k: [])
     monkeypatch.setitem(pi_session.__dict__, "activity_snapshot", lambda *a, **k: None)
     comments = []
@@ -629,10 +674,16 @@ def test_run_pi_steering_limit_notice_follows_the_language(monkeypatch, tmp_path
     with the run's bound message language; the run marker and the
     visible run_id field stay raw."""
     future = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 10))
-    monkeypatch.setitem(pi_session.__dict__, "issue_view", lambda *a, **k: _snapshot([{
+    late = _snapshot([{
         "id": "late", "createdAt": future, "authorAssociation": "MEMBER",
         "author": {"login": "alice"}, "body": "correction",
-    }]))
+    }])
+    monkeypatch.setitem(pi_session.__dict__, "issue_view",
+                        lambda *a, **k: late)
+    monkeypatch.setitem(
+        pi_session.__dict__, "issue_comments",
+        lambda *a, **k: late["comments"],
+    )
     monkeypatch.setitem(pi_session.__dict__, "changed_files", lambda *a, **k: [])
     monkeypatch.setitem(pi_session.__dict__, "activity_snapshot", lambda *a, **k: None)
     comments = []
@@ -662,10 +713,16 @@ def test_run_pi_steering_limit_notice_follows_the_language(monkeypatch, tmp_path
 
 def test_run_pi_steering_limit_notice_failure_is_bypassed(monkeypatch, tmp_path):
     future = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 10))
-    monkeypatch.setitem(pi_session.__dict__, "issue_view", lambda *a, **k: _snapshot([{
+    late = _snapshot([{
         "id": "late", "createdAt": future, "authorAssociation": "MEMBER",
         "author": {"login": "alice"}, "body": "correction",
-    }]))
+    }])
+    monkeypatch.setitem(pi_session.__dict__, "issue_view",
+                        lambda *a, **k: late)
+    monkeypatch.setitem(
+        pi_session.__dict__, "issue_comments",
+        lambda *a, **k: late["comments"],
+    )
     events = []
     monkeypatch.setitem(pi_session.__dict__, "event",
                       lambda kind, **kw: events.append(kind))
@@ -687,6 +744,7 @@ def test_run_pi_steering_snapshot_without_body_stays_inert(monkeypatch, tmp_path
     steering stays inert for that poll, comment steering unchanged."""
     monkeypatch.setitem(pi_session.__dict__, "issue_view",
         lambda *a, **k: _snapshot([], body=None))
+    monkeypatch.setitem(pi_session.__dict__, "issue_comments", lambda *a, **k: [])
     monkeypatch.setitem(pi_session.__dict__, "changed_files", lambda *a, **k: [])
     monkeypatch.setitem(pi_session.__dict__, "activity_snapshot", lambda *a, **k: None)
     captured = {}
@@ -702,7 +760,12 @@ def test_run_pi_steering_malformed_payload_is_bypassed(monkeypatch, tmp_path):
     a restart (Issue #1094 keeps #1002's bypass shape)."""
     events = []
     monkeypatch.setitem(pi_session.__dict__, "issue_view",
-        lambda *a, **k: {"comments": None, "body": "body"})
+        lambda *a, **k: {"body": "body"})
+    monkeypatch.setitem(
+        pi_session.__dict__, "issue_comments",
+        lambda *a, **k: (_ for _ in ()).throw(
+            ValueError("issue comments must be a JSON array")),
+    )
     monkeypatch.setitem(pi_session.__dict__, "event",
                       lambda kind, **kw: events.append(kind))
     monkeypatch.setitem(steering.__dict__, "event",

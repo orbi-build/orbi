@@ -332,6 +332,25 @@ def install_fake_gh(monkeypatch, comments: list[str],
                         "name": "tests", "status": "completed",
                         "conclusion": "success",
                     }])
+                # The ONE paginated Issue-comment read (Issue #2406)
+                # serves the scene history and the progress publisher's
+                # tracked comment from the same store.
+                if command[2].endswith("/comments") and "--method" not in command:
+                    history = served_comments if served_comments is not None else [
+                        {"id": comment_id, "body": body,
+                         "authorAssociation": "OWNER",
+                         "author": {"login": (
+                             "orbi-bot"
+                             if comment_id in engine_comment_ids
+                             else "maintainer"
+                         )}}
+                        for comment_id, body in zip(comment_ids, comments)
+                    ]
+                    progress = [
+                        {"id": comment_id, "body": body}
+                        for comment_id, body in zip(comment_ids, comments)
+                    ]
+                    return json.dumps([[*history, *progress]])
                 # The progress publisher (Issue #18) keeps the single
                 # per-run comment via gh api: list (GET), create (POST),
                 # update (PATCH). Comments are tracked by id like the
@@ -745,6 +764,16 @@ def test_e2e_pr_opened_without_fix_needed_never_starts_a_fixer(
             return json.dumps({
                 "permission": permission, "role_name": permission,
             })
+        if (command[0] == "gh" and command[1] == "api"
+                and command[2].endswith("/comments")
+                and "--method" not in command):
+            # The ONE paginated Issue-comment read (Issue #2406).
+            return json.dumps([[
+                {"id": i + 1, "body": body,
+                 "authorAssociation": "OWNER",
+                 "author": {"login": "orbi-bot"}}
+                for i, body in enumerate(comments)
+            ]])
         if command[:1] == ["gh"] and command[1] == "issue":
             if command[2] == "list":
                 search = " ".join(command)

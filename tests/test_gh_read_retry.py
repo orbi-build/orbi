@@ -10,6 +10,7 @@ transient failure by a word in the error text. A rejected credential
 (401) is a repair, not a retry.
 """
 
+import json
 import subprocess
 
 import pytest
@@ -372,7 +373,9 @@ def test_comment_issue_stops_after_remote_comment_is_found(monkeypatch):
             raise subprocess.CalledProcessError(
                 1, command, stderr="GraphQL: Something went wrong while executing your query",
             )
-        return '{"comments": [{"body": "hello\\n\\n<!-- runner=x -->"}]}'
+        # The ONE paginated Issue-comment read (Issue #2406): the idempotency
+        # check finds the comment the failed write already landed.
+        return json.dumps([[{"body": "hello\n\n<!-- runner=x -->"}]])
 
     monkeypatch.setattr(
         comment_write, "format_status_comment",

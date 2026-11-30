@@ -75,11 +75,16 @@ def _blocked_lists(gh):
 
 
 def _comments_reads(gh):
-    """Every `gh issue view <n> ... --json comments` of the tick."""
+    """Every one-read `gh api .../issues/<n>/comments` of the tick."""
     return [
-        command for command in _commands(gh, ["gh", "issue", "view"])
-        if "comments" in command
+        command for command in _commands(gh, ["gh", "api"])
+        if command[2].endswith("/comments") and "--method" not in command
     ]
+
+
+def _comments_issue(command):
+    """The Issue number of one `repos/<owner>/<repo>/issues/<n>/comments`."""
+    return command[2].split("/")[-2]
 
 
 def _permission_reads(gh):
@@ -118,7 +123,7 @@ def test_an_idle_tick_reads_each_repository_and_blocked_issue_once(
 
     assert len(_contents_reads(gh)) == 1, gh.commands
     assert len(_blocked_lists(gh)) == 1, gh.commands
-    assert sorted(command[3] for command in _comments_reads(gh)) == ["11", "12"]
+    assert sorted(_comments_issue(command) for command in _comments_reads(gh)) == ["11", "12"]
 
 
 def test_every_tick_reads_the_shared_state_once_again(monkeypatch, tmp_path):
@@ -178,7 +183,7 @@ def test_the_reader_answers_from_one_read_per_issue(monkeypatch):
     assert reads.comments(12) == []
 
     assert len(_blocked_lists(gh)) == 1, gh.commands
-    assert sorted(command[3] for command in _comments_reads(gh)) == ["11", "12"]
+    assert sorted(_comments_issue(command) for command in _comments_reads(gh)) == ["11", "12"]
 
 
 def test_a_retired_issue_is_never_walked_again(monkeypatch):

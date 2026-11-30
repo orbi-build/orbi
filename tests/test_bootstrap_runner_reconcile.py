@@ -64,6 +64,9 @@ def _sweep_github(children, items, epic=None, history=None):
             target = command[2]
             if target == "repos/o/r/issues/20/sub_issues?per_page=100":
                 return json.dumps([children])
+            if target.endswith("/comments"):
+                # The ONE paginated Issue-comment read (Issue #2406).
+                return json.dumps([state["comments"]])
             number = int(target.rsplit("/", 1)[1])
             if target.startswith("repos/o/r/pulls/"):
                 return json.dumps({31: {"merged": True}}[number])

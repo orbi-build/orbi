@@ -170,22 +170,16 @@ class CommentSeam:
         return ""
 
     def _read(self, command):
-        """The Issue's comments, in the shape the reader asked for: the
-        publisher lists them over `gh api --paginate` (one flat array with
-        GitHub's numeric REST id) and the duplicate check reads `gh issue
-        view --json comments`, whose `id` is the GraphQL node id and whose
-        permalink carries the REST id (`orbi.comment_rest_id`, Issue
-        #2004) — the real shapes, never one shape for both reads."""
-        if _gh_api(command):
-            return json.dumps(self.comments)
-        return json.dumps({"comments": [
-            comment if not isinstance(comment, dict) else {
-                "id": f"IC_kwDOUC1jsc8AAAABVrm_{comment['id']}",
-                "url": comment.get("url"),
-                "body": comment.get("body"),
-            }
-            for comment in self.comments
-        ]})
+        """The Issue's comments in the ONE shared read's real shape
+        (Issue #2406): `gh api --paginate --slurp` answers an array of
+        pages, each holding REST comment records (numeric `id`, `user`,
+        `created_at`)."""
+        assert "--paginate" in command and "--slurp" in command, command
+        return json.dumps([
+            [{**comment, "user": {"login": "orbi-build"},
+              "created_at": "2026-01-01T00:00:00Z"}
+             for comment in self.comments]
+        ])
 
     def _append(self, body):
         self.next_id += 1
@@ -377,9 +371,9 @@ def test_a_settled_post_whose_comment_is_not_listed_is_rejected(monkeypatch):
     identify, so it fails fast instead of tracking a wrong id."""
     fake = CommentSeam(
         create_response="",
-        # The list carries a foreign comment and a malformed record: neither
-        # is this post's comment.
-        existing=["malformed", {"id": 3, "body": "another comment"}],
+        # The list carries a foreign comment: it is not this post's
+        # comment.
+        existing=[{"id": 3, "body": "another comment"}],
     )
     monkeypatch.setattr(seam, "run_command", fake)
 
@@ -390,8 +384,8 @@ def test_a_settled_post_whose_comment_is_not_listed_is_rejected(monkeypatch):
 def test_a_settled_post_whose_listed_comment_carries_no_rest_id_fails(
         monkeypatch,
 ):
-    """The listed record matched the body but carries neither a numeric id
-    nor a permalink: the publisher cannot resume it, so it fails fast."""
+    """The listed record matched the body but carries no numeric id and
+    no permalink: the publisher cannot resume it, so it fails fast."""
     fake = CommentSeam(lose_response=True)
     monkeypatch.setattr(seam, "run_command", fake)
     monkeypatch.setattr(github.time, "sleep", lambda _delay: None)
@@ -400,6 +394,7 @@ def test_a_settled_post_whose_listed_comment_carries_no_rest_id_fails(
 
     def append_without_id(body):
         comment = original(body)
+        comment.pop("id")
         comment.pop("url")
         return comment
 
@@ -421,11 +416,12 @@ def test_an_edit_of_an_unknown_comment_id_writes_nothing_back(monkeypatch):
     assert [comment["body"] for comment in fake.comments] == ["old"]
 
 
-def test_a_settled_post_resolves_the_rest_id_from_the_permalink(monkeypatch):
-    """The duplicate check reads `gh issue view --json comments`, whose
-    `id` is the GraphQL node id; the record the publisher resumes must
-    carry the REST id that comment's permalink holds (Issue #2004), or the
-    publisher's `int(record["id"])` fails on the real shape."""
+def test_a_settled_post_resolves_the_rest_id_from_the_listed_record(
+        monkeypatch,
+):
+    """The duplicate check reads the Issue through the ONE paginated read
+    (Issue #2406): the record the publisher resumes must carry that record's
+    numeric REST id — `int(record["id"])` reads it on the real shape."""
     fake = CommentSeam(lose_response=True)
     monkeypatch.setattr(seam, "run_command", fake)
     monkeypatch.setattr(github.time, "sleep", lambda _delay: None)

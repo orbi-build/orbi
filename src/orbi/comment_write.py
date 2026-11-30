@@ -104,12 +104,12 @@ def _posted_record(raw: str, *, number: int, repo: str, rendered: str,
                    command_runner: Callable[..., str] | None) -> dict:
     """The created comment's record, or the one the duplicate check settled.
 
-    The create route answers the record itself (numeric REST id); the
-    duplicate check reads `gh issue view --json comments`, whose `id` is
-    the GraphQL node id — a shape no REST route accepts — next to the
-    permalink that carries the REST id, so the listed record's id comes
-    from `orbi.comment_rest_id.rest_comment_id` (Issue #2004), never from
-    its `id` field.
+    The create route answers the record itself; the duplicate check reads
+    the Issue through the ONE paginated comment read (`issue_comments`,
+    Issue #2406), whose REST records carry the numeric id the publisher
+    resumes. The id is resolved through `orbi.comment_rest_id`
+    `rest_comment_id` so a record without one fails fast instead of
+    tracking a wrong id.
     """
     if raw.strip():
         data = json.loads(raw)

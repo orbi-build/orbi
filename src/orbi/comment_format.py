@@ -1,13 +1,13 @@
 """The rendering every posted or edited comment shares.
 
 Secret redaction and the hidden runner footer are the two cross-cutting
-steps of one comment body. They live in this leaf (Issue #2407) so the
-low-level GitHub module can render its writes without importing the
-progress publisher — `github` is the module every caller depends on, so an
-import back into `progress` would close a cycle (`docs`/AGENTS "one
-implementation"). `orbi.progress` keeps the public
+steps of one comment body. They live in this leaf (Issue #2406) so the
+low-level GitHub module can format its writes without importing the
+progress publisher; `orbi.progress` keeps the public
 `format_status_comment` / `runner_fingerprint` reading points its callers
-and tests use.
+and tests use. A caller that patches the progress fingerprint keeps it by
+calling the progress wrapper; the GitHub write path uses this leaf's
+fingerprint.
 """
 from __future__ import annotations
 

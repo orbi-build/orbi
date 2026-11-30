@@ -835,34 +835,33 @@ def test_resume_scene_skips_non_dict_trusted_comment():
     assert scene.parsed.run_id == FAKE_RUN_ID
 
 
-def test_issue_comments_returns_comments_from_production_shape(monkeypatch):
-    """Real `gh issue view --json comments` returns a top-level object
-    with a `.comments` array (verified against the production CLI)."""
-    payload = json.dumps({
-        "comments": [
-            {"body": "first", "authorAssociation": "NONE"},
-            {"body": "second", "authorAssociation": "OWNER"},
-        ],
-    })
+def test_issue_comments_reads_the_paginated_rest_shape(monkeypatch):
+    """The one read is `gh api .../comments --paginate --slurp` (Issue
+    #2406), normalized to the shape the readers use."""
+    payload = json.dumps([[
+        {"body": "first", "user": {"login": "alice"},
+         "created_at": "t1", "author_association": "NONE"},
+        {"body": "second", "user": {"login": "bob"},
+         "created_at": "t2", "author_association": "OWNER"},
+    ]])
     monkeypatch.setattr(seam, "run_command", lambda *a, **k: payload)
     comments = runner.issue_comments(9, repo="owner/repo")
-    assert comments == [
-        {"body": "first", "authorAssociation": "NONE"},
-        {"body": "second", "authorAssociation": "OWNER"},
-    ]
+    assert [comment["body"] for comment in comments] == ["first", "second"]
+    assert comments[0]["author"] == {"login": "alice"}
+    assert comments[0]["createdAt"] == "t1"
 
 
-def test_issue_comments_rejects_top_level_array_payload(monkeypatch):
+def test_issue_comments_rejects_a_flat_array_payload(monkeypatch):
     monkeypatch.setattr(seam, "run_command",
         lambda *a, **k: json.dumps([{"body": "first"}]),
     )
-    with pytest.raises(ValueError, match="issue view must be a JSON object"):
+    with pytest.raises(ValueError, match="array of arrays"):
         runner.issue_comments(9, repo="owner/repo")
 
 
-def test_issue_comments_rejects_payload_without_comments_array(monkeypatch):
+def test_issue_comments_rejects_a_payload_without_pages(monkeypatch):
     monkeypatch.setattr(seam, "run_command", lambda *a, **k: "{}")
-    with pytest.raises(ValueError, match="issue comments must be a JSON array"):
+    with pytest.raises(ValueError, match="array of arrays"):
         runner.issue_comments(9, repo="owner/repo")
 
 
@@ -873,17 +872,16 @@ def test_issue_comments_rejects_payload_without_comments_array(monkeypatch):
 def gh_comments_payload(comments: list[str],
                         association: str = "OWNER",
                         author: str = "maintainer") -> str:
-    # The production shape of `gh issue view --json comments`: a
-    # top-level object with a `.comments` array. The author login is what
-    # the trust decision reads (Issue #1806); the association rides along
-    # because GitHub returns it.
-    return json.dumps({
-        "comments": [
-            {"body": body, "authorAssociation": association,
-             "author": {"login": author}}
-            for body in comments
-        ],
-    })
+    # The production shape of the one read (Issue #2406): `gh api
+    # .../comments --paginate --slurp` wraps the pages into one array of
+    # arrays, and each REST comment names its author `user`. The author
+    # login is what the trust decision reads (Issue #1806); the
+    # association rides along because GitHub returns it.
+    return json.dumps([[
+        {"body": body, "user": {"login": author},
+         "author_association": association}
+        for body in comments
+    ]])
 
 
 def issue_payload(state: str = "OPEN",
@@ -960,6 +958,21 @@ def make_pick_fake(list_payload: str, view_payload=None,
             if api_calls is not None:
                 api_calls.append(command)
             if "--method" not in command:
+                if "/comments" in command[2]:
+                    # The one paginated comment read (Issue #2406) serves
+                    # the scene history and the run's progress comment.
+                    number = command[2].split("/")[-2]
+                    page: list[dict] = []
+                    if view_payload is not None:
+                        payload = (view_payload(number)
+                                   if callable(view_payload) else view_payload)
+                        data = json.loads(payload)
+                        page = (
+                            data.get("comments") or []
+                            if isinstance(data, dict)
+                            else (data[0] if data else [])
+                        )
+                    return json.dumps([[*page, *(api_comments or [])]])
                 return json.dumps(api_comments or [])
             if edits is not None and any(
                     part.endswith("/labels") for part in command):
@@ -978,6 +991,10 @@ def make_pick_fake(list_payload: str, view_payload=None,
 def test_pick_fake_rejects_unexpected_command(monkeypatch):
     fake = make_pick_fake("[]")
     monkeypatch.setattr(seam, "run_command", fake)
+    # Without a view payload the one comment read answers an empty page.
+    assert json.loads(fake([
+        "gh", "api", "repos/owner/repo/issues/9/comments",
+    ])) == [[]]
     with pytest.raises(AssertionError, match="unexpected command"):
         runner.run_command(["gh", "release", "list"])
     # An `issue` subcommand that is neither list/view/edit/comment is
@@ -1057,8 +1074,8 @@ def test_pick_resumable_delivery_returns_issue_with_scene(
         "--json", "number,title,state,url,labels,body", "--limit", "100",
     ]
     assert calls[1] == [
-        "gh", "issue", "view", "9", "--repo", "owner/repo",
-        "--json", "comments",
+        "gh", "api", "repos/owner/repo/issues/9/comments",
+        "--paginate", "--slurp", "--include",
     ]
 
 
@@ -1209,14 +1226,14 @@ def test_pick_resumable_delivery_skips_held_and_reviews_next_free(
     views = []
 
     def fake_run(command, **kwargs):
+        if command[1] == "api" and "/comments" in command[2]:
+            views.append(command[2].split("/")[-2])
+            return gh_comments_payload(
+                [opened_pr_comment(run_id="b2c3d4e5")],
+            )
         if command[1] == "issue":
             if command[2] == "list":
                 return json.dumps(issues)
-            if command[2] == "view":
-                views.append(command[3])
-                return gh_comments_payload(
-                    [opened_pr_comment(run_id="b2c3d4e5")],
-                )
         if command[1] == "pr" and command[2] == "view":
             # Issue #1473: the resumed candidate's PR read answers a
             # completed rollup so the test exercises the normal branch.
@@ -1293,8 +1310,13 @@ def _oldest_first_scan(monkeypatch, *, ci_pending=(),
             # skipped ones.
             assert command[command.index("--limit") + 1] == "100"
             pages.append([issue["number"] for issue in json.loads(answer)])
-        elif command[1:3] == ["issue", "view"]:
-            reads.append(int(command[3]))
+        elif command[1] == "api" and "/comments" in command[2]:
+            # The one comments read (Issue #2406); a label/state view is
+            # not a comment read. The scan and the claim both read the
+            # selected candidate, so a candidate counts once.
+            number = int(command[2].split("/")[-2])
+            if number not in reads:
+                reads.append(number)
         return answer
 
     if held:
@@ -2146,20 +2168,22 @@ def test_pick_resumable_delivery_routes_corrupted_marker_and_next_candidate(
     comments: list[str] = []
 
     def fake_run(command, **kwargs):
+        if (command[0] == "gh" and command[1] == "api"
+                and "/comments" in command[2]
+                and "--method" not in command):
+            number = command[2].split("/")[-2]
+            body = (
+                # Trusted but corrupted: the block lacks run_id.
+                corrupted_scene()
+                if number == "9" else opened_pr_comment(
+                    run_id="c3d4e5f6",
+                )
+            )
+            return gh_comments_payload([body])
         if command[1] == "issue":
             if command[2] == "list":
                 return json.dumps(issues)
             if command[2] == "view":
-                number = command[3]
-                if command[-1] == "comments":
-                    body = (
-                        # Trusted but corrupted: the block lacks run_id.
-                        corrupted_scene()
-                        if number == "9" else opened_pr_comment(
-                            run_id="c3d4e5f6",
-                        )
-                    )
-                    return gh_comments_payload([body])
                 if command[-1] == "labels":
                     return json.dumps({"labels": [{"name": "ai-pr-opened"}]})
             if command[2] == "edit":
@@ -2197,7 +2221,7 @@ def test_pick_resumable_delivery_routes_corrupted_marker_and_next_candidate(
     )
     # The fake is a contract, not a sink: its strict arm is driven here,
     # and so is its non-label `gh api` arm (progress traffic).
-    assert fake_run(["gh", "api", "repos/owner/repo/issues/9/comments"]) == ""
+    assert fake_run(["gh", "api", "repos/owner/repo/issues/9"]) == ""
     with pytest.raises(AssertionError, match="unexpected command"):
         fake_run(["gh", "issue", "view", "9", "--json", "state"])
 
@@ -2495,6 +2519,9 @@ def test_pick_next_delivery_continues_after_scene_failure(
     calls = []
 
     def fake_run(command, **kwargs):
+        if (command[0] == "gh" and command[1] == "api" and "/comments" in command[2]
+                and "--method" not in command):
+            return gh_comments_payload(["only a human comment here"])
         if command[:2] == ["gh", "api"]:
             if any(part.endswith("/labels") for part in command):
                 # Issue #2426: capture the ONE whole-set write.
@@ -2961,6 +2988,9 @@ def test_main_continues_to_ready_delivery_after_scene_failure(
     processed = []
 
     def fake_run(command, **kwargs):
+        if (command[0] == "gh" and command[1] == "api" and "/comments" in command[2]
+                and "--method" not in command):
+            return gh_comments_payload(["only a human comment here"])
         if command[:2] == ["gh", "api"]:
             if any(part.endswith("/labels") for part in command):
                 # Issue #2426: capture the ONE whole-set write.
@@ -3373,7 +3403,7 @@ def make_resume_failure_fake(monkeypatch, *, progress_comments=None,
         if command[:2] == ["gh", "api"]:
             captured["api"].append(command)
             if "--method" not in command:
-                return json.dumps(progress_comments)
+                return json.dumps([[*progress_comments, *(history or ())]])
             method = command[command.index("--method") + 1]
             if method == "POST":
                 body = command[command.index("--field") + 1]
@@ -3388,8 +3418,6 @@ def make_resume_failure_fake(monkeypatch, *, progress_comments=None,
             return json.dumps({
                 "labels": [{"name": name} for name in labels],
             })
-        if command[-1] == "comments":
-            return json.dumps({"comments": list(history or ())})
         raise AssertionError(f"unexpected command: {command}")
 
     def fake_edit(number, *, repo, labels):
@@ -3425,7 +3453,7 @@ def test_resume_failure_fake_answers_blocked_scene_and_rejects_other(
     # PATCHes it in place instead of POSTing a second comment).
     assert json.loads(fake_run([
         "gh", "api", "repos/owner/repo/issues/9/comments",
-    ])) == [existing]
+    ])) == [[existing]]
     # POST: a new comment (milestone, blocked scene without a tracked
     # comment) answers with the full comment object.
     posted = json.loads(fake_run([
@@ -3446,12 +3474,13 @@ def test_resume_failure_fake_answers_blocked_scene_and_rejects_other(
     assert [item["name"] for item in labels["labels"]] == [
         "ai-pr-opened", "ai-fix-needed",
     ]
-    # ... and the comment-history read has no review rounds yet.
+    # ... and the one comment read serves the progress lookup and the
+    # review-round history (no rounds in this scene).
     comments = json.loads(fake_run([
-        "gh", "issue", "view", "9", "--repo", "owner/repo",
-        "--json", "comments",
+        "gh", "api", "repos/owner/repo/issues/9/comments",
+        "--paginate", "--slurp",
     ]))
-    assert comments == {"comments": []}
+    assert comments == [[existing]]
     # Anything else is rejected (no git, no other gh route).
     with pytest.raises(AssertionError, match="unexpected command"):
         fake_run(["git", "status"])
@@ -3459,7 +3488,7 @@ def test_resume_failure_fake_answers_blocked_scene_and_rejects_other(
         fake_run(["gh", "release", "list"])
     # The captures hold the api calls (the edits/comments captures are
     # filled by the monkeypatched writers, not by the fake itself).
-    assert len(captured["api"]) == 3
+    assert len(captured["api"]) == 4
     assert captured["edits"] == []
     assert captured["comments"] == []
 

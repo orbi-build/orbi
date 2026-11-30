@@ -376,8 +376,9 @@ def test_process_issue_resumes_existing_run_and_same_progress_comment(
         gh_calls.append(command)
         if command[:2] == ["gh", "api"]:
             if "--method" not in command:
-                # The existing progress comment of the dead run.
-                return json.dumps([existing_comment])
+                # The existing progress comment of the dead run, in the
+                # ONE paginated read shape (Issue #2406).
+                return json.dumps([[existing_comment]])
             return _gh_api(command, posted)
         if command[:3] == ["gh", "issue", "view"]:
             if command[-1] == "state":

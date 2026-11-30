@@ -51,8 +51,16 @@ def _config(tmp_path: Path, **kwargs) -> config_domain.RunnerConfig:
 def _steering_check(monkeypatch, tmp_path: Path, *snapshots):
     """The run_pi steering check answering the given poll payloads."""
     polls = iter(snapshots)
+    current = {}
+
+    def view(*args, **kwargs):
+        current["snapshot"] = next(polls)
+        return current["snapshot"]
+
+    monkeypatch.setitem(pi_session.__dict__, "issue_view", view)
     monkeypatch.setitem(
-        pi_session.__dict__, "issue_view", lambda *a, **k: next(polls),
+        pi_session.__dict__, "issue_comments",
+        lambda *a, **k: current["snapshot"].get("comments", []),
     )
     monkeypatch.setitem(pi_session.__dict__, "changed_files", lambda *a, **k: [])
     monkeypatch.setitem(
@@ -139,7 +147,8 @@ class FakeGitHub:
 
     def _api(self, words: list[str]) -> str:
         if "--method" not in words:
-            return "[]"
+            # The one paginated comment read (Issue #2406): no comments.
+            return "[[]]"
         index = words.index("--method") + 1
         if words[index] != "POST":
             return ""
@@ -150,19 +159,18 @@ class FakeGitHub:
     def _issue_view(self, words: list[str]) -> str:
         """Answer the Issue reads this scene makes: labels, state, comments.
 
-        The poll (`comments,body,state`) is the one read whose state changes
+        The poll (`body,state`) is the one read whose state changes
         between calls — the Issue reads OPEN at claim and CLOSED later.
+        The comments come from the one paginated read (`_api`).
         """
         fields = words[words.index("--json") + 1]
         if fields == "labels":
             return json.dumps({"labels": [{"name": "ai-ready"}]})
         if fields == "state":
             return json.dumps({"state": self.final_state})
-        if fields != "comments,body,state":
-            return json.dumps({"comments": []})
         state = self.states.pop(0) if len(self.states) > 1 else self.states[0]
         self.poll_states.append(state)
-        return json.dumps({"comments": [], "body": "Body", "state": state})
+        return json.dumps({"body": "Body", "state": state})
 
 
 @pytest.fixture

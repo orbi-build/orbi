@@ -84,7 +84,7 @@ ACTION_TEXT = {
 }
 
 
-def _progress_api(_command: list[str]) -> str:
+def _progress_api(command: list[str]) -> str:
     """Accept the publisher's comment write (the run's milestone).
 
     The reply shape is the real `gh api` comment object; the milestone's
@@ -131,12 +131,12 @@ def fake_seam(gh: FakeGh, *, fetch_stderr: str, ls_remote=""):
                 return json.dumps([])
         if command[0] == "gh" and command[1] == "api" \
                 and command[2].endswith("/comments"):
-            # The progress publisher's own comment traffic (the run's
-            # milestone): no tracked comment exists yet, and the write is
-            # accepted. The Issue's failure comment below goes through
-            # `gh issue comment`, so the fake's Issue state holds it. Every
-            # other `gh api` read (the comment author's permission, Issue
-            # #1806) is the fake's own answer.
+            # The ONE paginated Issue-comment read (Issue #2406) answers
+            # from the fake's Issue state; a write is the progress
+            # publisher's milestone. The Issue's failure comment below goes
+            # through `gh issue comment`, so the fake's Issue state holds it.
+            if "--method" not in command:
+                return gh(command)
             return _progress_api(command)
         return gh(command)
 
@@ -338,6 +338,12 @@ def test_a_network_failure_with_the_branch_still_listed_is_not_missing(
         monkeypatch, tmp_path, fetch_stderr=network, ls_remote=LISTED_BRANCH,
         requeued=True,
     )
+    # The fake's one comment read still answers the Issue's own history
+    # (Issue #2406 moved it to the REST route).
+    comments = json.loads(command_runner([
+        "gh", "api", f"repos/owner/repo/issues/{NUMBER}/comments",
+    ]))
+    assert comments[0][0]["body"].startswith("<!-- orbi:run=0badf00d -->")
 
     result = runner.process_issue(issue, config, REPO)
 

@@ -907,6 +907,34 @@ class FakeGh:
             if runs is None:
                 self._fail(1, f"gh: HTTP 404: no commit {match.group(2)}")
             return json.dumps([{"total_count": len(runs), "check_runs": runs}])
+        match = re.fullmatch(
+            r"repos/([^/]+/[^/]+)/issues/(\d+)/comments", path,
+        )
+        if match:
+            # The one paginated Issue-comment read (Issue #2406): gh
+            # follows every REST page and `--slurp` wraps them into one
+            # array of arrays. REST names the author `user` and the stamps
+            # `created_at`/`author_association`; the adapter normalizes
+            # them back to the shape the readers use.
+            self._repo_or_fail(match.group(1))
+            self._known_flags(flags, ("--paginate", "--slurp"),
+                              ["gh", "api", path])
+            if self.comment_read_failure is not None:
+                self._fail(1, self.comment_read_failure)
+            issue = self._issue_or_fail(int(match.group(2)))
+            return json.dumps([[
+                {
+                    "id": comment.get("id"),
+                    "node_id": comment.get("node_id"),
+                    "url": comment.get("url"),
+                    "body": comment.get("body"),
+                    "user": comment.get("author"),
+                    "created_at": comment.get("createdAt"),
+                    "updated_at": comment.get("createdAt"),
+                    "author_association": comment.get("authorAssociation"),
+                }
+                for comment in issue["comments"]
+            ]])
         match = re.fullmatch(r"repos/([^/]+/[^/]+)", path)
         if match:
             # The repository resource: `owner.type` is what picks the
@@ -1372,7 +1400,7 @@ def install_progress_gh(monkeypatch, comments=None, *, comment_id: int = 77):
         calls.append(list(command))
         if command[:2] == ["gh", "api"]:
             if "--method" not in command:
-                return json.dumps(list(comments or []))
+                return json.dumps([list(comments or [])])
             method = command[command.index("--method") + 1]
             if method == "POST":
                 field = command[command.index("--field") + 1]
@@ -1404,6 +1432,9 @@ def install_empty_issue_comments(monkeypatch) -> None:
     def run(command, **kwargs):
         if command[:3] == ["gh", "issue", "view"] and command[-1:] == ["comments"]:
             return json.dumps({"comments": []})
+        if (command[0] == "gh" and command[1] == "api" and "/comments" in command[2]
+                and "--method" not in command):
+            return json.dumps([[]])
         return delegate(command, **kwargs)
 
     monkeypatch.setattr(seam, "run_command", run)

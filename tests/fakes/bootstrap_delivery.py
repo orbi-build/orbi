@@ -229,6 +229,10 @@ def fake_verify_run(command, **kwargs):
         return subprocess.CompletedProcess(command, 0)
     if command[:3] == ["git", "rev-parse", "HEAD"]:
         return FAKE_HEAD_SHA
+    if (command[0] == "gh" and command[1] == "api" and "/comments" in command[2]
+            and "--method" not in command):
+        # The one paginated comment read (Issue #2406): empty history.
+        return json.dumps([[]])
     if command[0] == "gh" and command[1] == "issue":
         # Issue #1300: a body without the current marker makes the
         # check read the Issue's TRUSTED comment history on the deliver
@@ -343,9 +347,11 @@ def _review_round_env(
     `edits` carries the label set each whole-set replacement wrote
     (Issue #2426), `publishes` the `safe_publish` progress calls."""
     def fake_run(command, **kwargs):
-        if command[-1] == "comments":
+        if (command[0] == "gh" and command[1] == "api"
+                and "/comments" in command[2]
+                and "--method" not in command):
             # The trusted scene comment.
-            return json.dumps({"comments": [{
+            return json.dumps([[{
                 "body": (
                     "<!-- orbi:run=a1b2c3d4 -->\n"
                     + "<!-- orbi:scene:v1 " + json.dumps({
@@ -364,7 +370,7 @@ def _review_round_env(
                 # permission, so the scene names a writer and the
                 # permission endpoint answers below.
                 "author": {"login": "maintainer"},
-            }]})
+            }]])
         if command[-1] == "labels":
             return json.dumps({"labels": [{"name": label}]})
         if command == ["git", "branch", "--show-current"]:

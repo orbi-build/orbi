@@ -624,14 +624,13 @@ def run_pi(issue: dict, ctx: RunContext, config: config_domain.RunnerConfig, *,
             )
         try:
             # Read the editor only when the snapshot shows a body edit.
-            # The same read carries the Issue state (Issue #2468).
+            # The same read carries the Issue state (Issue #2468); the
+            # comments come from the ONE paginated read (Issue #2406).
             snapshot = issue_view(
-                int(issue["number"]), "comments,body,state",
+                int(issue["number"]), "body,state",
                 repo=source_repo, timeout=30,
             )
-            comments = snapshot.get("comments")
-            if not isinstance(comments, list):
-                raise ValueError("issue comments must be a JSON array")
+            comments = issue_comments(int(issue["number"]), repo=source_repo)
             state = snapshot.get("state")
             if state not in ("OPEN", "CLOSED"):
                 raise ValueError("issue view state must be OPEN or CLOSED")
