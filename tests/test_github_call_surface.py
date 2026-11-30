@@ -339,18 +339,24 @@ def test_a_403_that_says_not_found_is_not_a_missing_login(monkeypatch):
         github.repository_permission("someone", repo=REPO)
 
 
-def test_a_ref_delete_answered_422_is_already_gone():
-    """GitHub answers 422 ("Reference does not exist") to a ref that is
-    already deleted — in the response status or in the message."""
-    assert branch_reclaim._reference_missing(
-        gh_response.GitHubRequestFailed(1, ["gh", "api"], status=422),
-    ) is True
+def test_a_ref_delete_is_already_gone_only_when_github_says_so():
+    """404, or a 422 saying "Reference does not exist", is the missing-ref
+    answer (Issue #2394); the same 422 also carries a protected-branch or
+    ruleset refusal, which leaves the branch in place (#2524)."""
     assert branch_reclaim._reference_missing(
         gh_response.GitHubRequestFailed(1, ["gh", "api"], status=404),
     ) is True
+    assert branch_reclaim._reference_missing(gh_response.GitHubRequestFailed(
+        1, ["gh", "api"], status=422,
+        output="gh: Reference does not exist (HTTP 422)",
+    )) is True
     assert branch_reclaim._reference_missing(subprocess.CalledProcessError(
         1, ["gh", "api"], stderr="gh: Reference does not exist (HTTP 422)",
     )) is True
+    assert branch_reclaim._reference_missing(gh_response.GitHubRequestFailed(
+        1, ["gh", "api"], status=422,
+        output="gh: Cannot delete protected branch (HTTP 422)",
+    )) is False
     assert branch_reclaim._reference_missing(subprocess.CalledProcessError(
         1, ["gh", "api"], stderr="gh: Resource not found (HTTP 403)",
     )) is False

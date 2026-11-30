@@ -82,22 +82,22 @@ def _reference_missing(exc: subprocess.CalledProcessError) -> bool:
     GitHub's own "Automatically delete head branches" can remove the head
     before this call, and GitHub then answers 404 or 422 ("Reference does
     not exist") — the desired end state, not a failure. The 404 half is the
-    shared rule (Issue #2394); the 422 half its documented second answer.
+    shared rule (#2394); a 422 that does not say so is a protected-branch or
+    ruleset refusal, and that branch is still there (#2524).
     """
     text = " ".join(str(part or "") for part in (exc.stderr, exc.stdout))
-    return (gh_response.not_found(exc) or gh_response.status_of(exc) == 422
-            or re.search(r"reference does not exist|(?:http|status) ?422",
-                         text, re.IGNORECASE) is not None)
+    return (gh_response.not_found(exc) or re.search(
+        r"reference does not exist", text, re.IGNORECASE) is not None)
 
 
 def require_delivery_branch_deleted(source_repo: str, branch: str, pr_number: int | None = None) -> bool:
     """Delete this repo's OWN delivery branch and CONFIRM it is gone (#2337).
 
     The strict half of the delete contract: the ownership check
-    (`gitops.is_delivery_branch`, Issue #1788) and the 404/422 "already
-    gone" answer are shared with the merge cleanup, but every other failure
-    RAISES, because a caller closes its ticket on this cleanup. False when
-    the branch is not this repository's delivery branch.
+    (`gitops.is_delivery_branch`, Issue #1788) and the "already gone" answer
+    (404, or 422 "Reference does not exist") are shared with the merge
+    cleanup, but a protected-branch or ruleset 422 RAISES, because a caller
+    closes its ticket on this cleanup. False for a branch not ours.
     """
     if not gitops.is_delivery_branch(source_repo, branch):
         return False
@@ -113,7 +113,7 @@ def require_delivery_branch_deleted(source_repo: str, branch: str, pr_number: in
 def delete_merged_delivery_branch(source_repo: str, pr_number: int, branch: str) -> None:
     """Delete a MERGED delivery PR's remote head branch (Issue #1478).
 
-    Right after `gh pr merge`: the ownership and 404/422 rules are the
+    Right after `gh pr merge`: the ownership and already-gone rules are the
     strict helper's; any failure warns and returns, because the merge
     already landed (#2337).
     """
