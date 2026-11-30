@@ -20,8 +20,8 @@ import pytest
 
 from conftest import git
 from tests.fakes.github import (
-    install_broken_push, install_live_pr_gh, install_rejected_push,
-    live_pr_gh,
+    install_broken_push, install_live_pr_gh,
+    install_push_hook, install_rejected_delivery_push, live_pr_gh,
 )
 
 import orbi.runner as runner
@@ -587,6 +587,54 @@ def test_deliver_pr_fast_forwards_a_delivery_branch_advanced_on_github(
     assert "delivery_branch_synced" in caplog.text
 
 
+def test_deliver_pr_recovers_a_push_rejected_after_its_absorb(
+        clone, tmp_path, monkeypatch, caplog,
+):
+    """Issue #2530 acceptance 1 through a delivery session: the branch moves
+    on GitHub after the closeout's absorbs. The plain push is rejected, the
+    leaf fetches/merges/pushes again, and the PR opens from that head — no
+    `ai-blocked`, no failure comment."""
+    branch = "orbi/owner-repo-issue-3"
+    base_sha = git(clone, "rev-parse", "origin/main")
+    git(clone, "checkout", "-b", branch, base_sha)
+    commit_file(clone, "delivery.txt", "fix: delivery")
+    git(clone, "push", "origin", branch)
+    install_live_pr(monkeypatch, clone, branch)
+    pushes: list = []
+    external: list = []
+
+    def move_branch_for_the_first_push(command):
+        pushes.append(command)
+        if len(pushes) == 1:
+            # The branch gains a GitHub commit in the seconds between the
+            # closeout's absorb and this push.
+            external.append(_pushed_from_another_clone(
+                tmp_path / "origin.git", tmp_path / "other", branch,
+                "Update branch on GitHub",
+            ))
+
+    install_push_hook(monkeypatch, move_branch_for_the_first_push)
+    with caplog.at_level("INFO"):
+        url = runner.deliver_pr(
+            RunContext(
+                run_id="a1b2c3d4", issue=3, branch=branch, worktree=clone,
+                source_repo="owner/repo",
+            ),
+            "main", base_sha, issue_title="task", repo_dir=clone,
+            language_code="en",
+        )
+
+    assert url == "https://github.com/owner/repo/pull/3"
+    # Exactly one bounded retry, and the PR opens from the head the retry
+    # pushed: the remote commit and this session's commit are both in it.
+    assert len(pushes) == 2
+    landed = git(clone, "rev-parse", "HEAD")
+    assert _remote_head(clone, branch) == landed
+    git(clone, "merge-base", "--is-ancestor", external[0], landed)
+    assert "delivery_branch_push_rejected" in caplog.text
+    assert "delivery_branch_synced" in caplog.text
+
+
 def test_absorb_leaves_a_never_pushed_delivery_branch_alone(clone, caplog):
     """Issue #2273: the first push of a delivery reads no remote branch and
     merges nothing — the ordinary closeout stays exactly as it was."""
@@ -685,12 +733,12 @@ def test_a_rejected_push_stops_with_the_typed_outside_change(
     cause and next step."""
     branch = "orbi/owner-repo-issue-3"
 
-    install_rejected_push(monkeypatch, stderr=PUSH_REJECTED_STDERR)
+    install_rejected_delivery_push(monkeypatch, stderr=PUSH_REJECTED_STDERR)
     with caplog.at_level("ERROR"), pytest.raises(
         delivery_push.DeliveryBranchChangedError,
         match="changed on GitHub while this session ran",
     ) as caught:
-        delivery_push.push_delivery_branch(clone, branch)
+        delivery_push.push_delivery_branch(clone, branch, repo_dir=clone)
     assert caught.value.branch == branch
     assert caught.value.stderr == PUSH_REJECTED_STDERR
     assert caught.value.failure_record.reason_code == (
@@ -698,6 +746,145 @@ def test_a_rejected_push_stops_with_the_typed_outside_change(
     )
     assert caught.value.failure_record.outcome == "blocked"
     assert "delivery_branch_push_rejected" in caplog.text
+
+
+def test_a_rejected_push_absorbs_the_moved_branch_and_pushes_again(
+        clone, tmp_path, caplog,
+):
+    """Issue #2530 acceptance 1: the branch gained a commit on GitHub after
+    this worktree pushed. The plain push is rejected; the leaf fetches the
+    branch, merges the remote commit into the worktree and pushes again, so
+    the delivery continues instead of stopping for a person."""
+    branch = "orbi/owner-repo-issue-3"
+    base_sha = git(clone, "rev-parse", "origin/main")
+    git(clone, "checkout", "-b", branch, base_sha)
+    delivery = commit_file(clone, "delivery.txt", "fix: delivery")
+    git(clone, "push", "origin", branch)
+    external = _pushed_from_another_clone(
+        tmp_path / "origin.git", tmp_path / "other", branch,
+        "Update branch on GitHub",
+    )
+
+    with caplog.at_level("INFO"):
+        pushed = delivery_push.push_delivery_branch(
+            clone, branch, repo_dir=clone,
+        )
+
+    # One fetch-merge-push: the remote commit is in the worktree and the
+    # remote branch is exactly the head this call reports.
+    assert pushed == git(clone, "rev-parse", "HEAD")
+    assert pushed != delivery
+    assert _remote_head(clone, branch) == pushed
+    git(clone, "merge-base", "--is-ancestor", delivery, pushed)
+    git(clone, "merge-base", "--is-ancestor", external, pushed)
+    assert "delivery_branch_push_rejected" in caplog.text
+    assert "delivery_branch_synced" in caplog.text
+
+
+def test_a_second_push_failure_that_is_not_a_rejection_is_re_raised(
+        clone, tmp_path, monkeypatch,
+):
+    """Issue #2530: only an advanced remote branch is the recoverable
+    rejection; the retry's own transport/credential failure keeps its own
+    evidence instead of being wrapped as a branch change."""
+    branch = "orbi/owner-repo-issue-3"
+    base_sha = git(clone, "rev-parse", "origin/main")
+    git(clone, "checkout", "-b", branch, base_sha)
+    commit_file(clone, "delivery.txt", "fix: delivery")
+    git(clone, "push", "origin", branch)
+    _pushed_from_another_clone(
+        tmp_path / "origin.git", tmp_path / "other", branch,
+        "Update branch on GitHub",
+    )
+    pushes: list = []
+
+    def reject_push(command):
+        pushes.append(command)
+        stderr = (PUSH_REJECTED_STDERR if len(pushes) == 1
+                  else "fatal: could not read from remote")
+        raise subprocess.CalledProcessError(128, command, stderr=stderr)
+
+    install_push_hook(monkeypatch, reject_push)
+    with pytest.raises(subprocess.CalledProcessError) as caught:
+        delivery_push.push_delivery_branch(clone, branch, repo_dir=clone)
+
+    assert caught.value.returncode == 128
+    assert "could not read from remote" in caught.value.stderr
+    assert len(pushes) == 2
+
+
+def test_a_rejected_push_conflict_keeps_the_existing_conflict_path(
+        clone, tmp_path, caplog,
+):
+    """Issue #2530 failure path: the remote commit changes the same lines.
+    The retry's merge is rolled back and the existing
+    `DeliveryBranchChangedError` conflict path applies unchanged."""
+    branch = "orbi/owner-repo-issue-3"
+    base_sha = git(clone, "rev-parse", "origin/main")
+    git(clone, "checkout", "-b", branch, base_sha)
+    shared = clone / "shared.txt"
+    shared.write_text("base\n", encoding="utf-8")
+    git(clone, "add", ".")
+    git(clone, "commit", "-m", "delivery file")
+    git(clone, "push", "origin", branch)
+
+    other = tmp_path / "other"
+    subprocess.run(
+        ["git", "clone", str(tmp_path / "origin.git"), str(other)],
+        capture_output=True, text=True, check=True,
+    )
+    git(other, "config", "user.email", "other@test.local")
+    git(other, "config", "user.name", "Other")
+    git(other, "checkout", branch)
+    (other / "shared.txt").write_text("from GitHub\n", encoding="utf-8")
+    git(other, "add", ".")
+    git(other, "commit", "-m", "remote only")
+    git(other, "push", "origin", branch)
+    remote_head = git(other, "rev-parse", "HEAD")
+
+    shared.write_text("from this session\n", encoding="utf-8")
+    git(clone, "add", ".")
+    git(clone, "commit", "-m", "local only")
+    local_head = git(clone, "rev-parse", "HEAD")
+
+    with caplog.at_level("ERROR"), pytest.raises(
+        delivery_push.DeliveryBranchChangedError, match="conflict",
+    ):
+        delivery_push.push_delivery_branch(clone, branch, repo_dir=clone)
+
+    # The worktree is back at this session's commit with nothing half-merged,
+    # and the remote branch was not rewritten.
+    assert git(clone, "rev-parse", "HEAD") == local_head
+    assert git(clone, "status", "--porcelain", "--untracked-files=no") == ""
+    assert _remote_head(clone, branch) == remote_head
+    assert "delivery_branch_merge_conflict" in caplog.text
+
+
+def test_a_second_rejection_in_the_same_attempt_defers_to_the_next_tick(
+        clone, tmp_path, monkeypatch, caplog,
+):
+    """Issue #2530 acceptance 4: the retry is bounded. A branch that moves
+    again during the one fetch-merge-push is the next tick's work — the
+    failure carries no human-decision record."""
+    branch = "orbi/owner-repo-issue-3"
+    base_sha = git(clone, "rev-parse", "origin/main")
+    git(clone, "checkout", "-b", branch, base_sha)
+    commit_file(clone, "delivery.txt", "fix: delivery")
+    git(clone, "push", "origin", branch)
+    _pushed_from_another_clone(
+        tmp_path / "origin.git", tmp_path / "other", branch,
+        "Update branch on GitHub",
+    )
+    install_rejected_delivery_push(monkeypatch, stderr=PUSH_REJECTED_STDERR)
+
+    with caplog.at_level("WARNING"), pytest.raises(
+        delivery_push.DeliveryBranchPushDeferred,
+        match="next tick resumes",
+    ) as caught:
+        delivery_push.push_delivery_branch(clone, branch, repo_dir=clone)
+
+    assert not hasattr(caught.value, "failure_record")
+    assert "retry=exhausted" in caplog.text
 
 
 def test_the_next_run_continues_from_the_branch_a_rejected_push_left(
@@ -752,7 +939,7 @@ def test_the_next_run_continues_from_the_branch_a_rejected_push_left(
     # rejection.
     session = commit_file(worktree, "session.txt", "fix: next run")
     delivery_push.absorb_pushed_commits(worktree, branch, repo_dir=clone)
-    delivery_push.push_delivery_branch(worktree, branch)
+    delivery_push.push_delivery_branch(worktree, branch, repo_dir=clone)
 
     landed = _remote_head(clone, branch)
     assert landed == git(worktree, "rev-parse", "HEAD")
@@ -848,7 +1035,7 @@ def test_a_push_failure_that_is_not_a_rejection_is_re_raised(
         monkeypatch, stderr="fatal: could not read from remote",
     )
     with pytest.raises(subprocess.CalledProcessError):
-        delivery_push.push_delivery_branch(clone, branch)
+        delivery_push.push_delivery_branch(clone, branch, repo_dir=clone)
 
 
 def test_the_live_pr_fake_answers_only_the_closeout_reads():

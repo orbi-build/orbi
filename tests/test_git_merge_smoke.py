@@ -22,7 +22,6 @@ from pathlib import Path
 import pytest
 
 from conftest import git
-from tests.fakes.github import install_rejected_delivery_push
 
 from orbi import config as config_domain
 import orbi.gh_response as gh_response
@@ -76,10 +75,11 @@ def make_pr(head_oid: str, *, mergeable="MERGEABLE", state="OPEN",
     })
 
 
-def install_fake_gh(monkeypatch, clone: Path, pr_json: str) -> list:
-    """Run real git; answer `gh pr view` with pr_json and perform a real
-    local merge for `gh pr merge` so the merge commit is a genuine git
-    object on origin/<base>."""
+def install_fake_gh(monkeypatch, clone: Path, pr_json) -> list:
+    """Run real git; answer `gh pr view` with pr_json (a string or a
+    callable returning the current PR state) and perform a real local merge
+    for `gh pr merge` so the merge commit is a genuine git object on
+    origin/<base>."""
     real_run = runner.run_command
     commands: list = []
 
@@ -87,7 +87,7 @@ def install_fake_gh(monkeypatch, clone: Path, pr_json: str) -> list:
         if command[:1] == ["gh"]:
             commands.append(command)
             if command[0] == "gh" and command[1] == "pr" and "view" in command:
-                return pr_json
+                return pr_json() if callable(pr_json) else pr_json
             # else: `gh pr merge` — perform a real local merge so the merge
             # commit is a genuine git object on origin/<base>.
             git(clone, "checkout", "main")
@@ -224,60 +224,66 @@ def test_merge_gate_conflicted_absorb_stays_recoverable(clone, monkeypatch):
     assert git(clone, "status", "--porcelain", "--untracked-files=no") == ""
 
 
-# The captured production rejection of Issue #2273: Git's only readable
-# line is a hint, never a cause.
-PUSH_REJECTED_STDERR = (
-    " ! [rejected]        HEAD -> orbi/owner-repo-issue-4 (fetch first)\n"
-    "error: failed to push some refs to "
-    "'https://github.com/owner/repo.git'\n"
-    "hint: Updates were rejected because the remote contains work that you "
-    "do not\n"
-    "hint: have locally. This is usually caused by another repository "
-    "pushing\n"
-    "hint: See the 'Note about fast-forwards' in 'git push --help' for "
-    "details."
-)
-
-
 def test_merge_gate_classifies_a_rejected_absorb_push(
-        clone, monkeypatch, caplog):
-    """Issue #2401 acceptance 1: the merge gate's base-absorb push is the
-    SAME push leaf as the closeout's, so a non-fast-forward rejection is the
-    same classified failure (`DeliveryBranchChangedError` with its
-    human-decision record) and takes the same recovery path, instead of
-    surfacing as an unclassified git error."""
+        clone, tmp_path, monkeypatch, caplog):
+    """Issue #2530: the merge gate's base-absorb push is the SAME push leaf
+    as the closeout's, so a rejection caused by a branch that moved on
+    GitHub is recovered there — fetch, merge the remote commit, push again —
+    and the gate continues with a deferred absorbed head instead of stopping
+    the delivery for a person."""
     branch = "orbi/owner-repo-issue-4"
     git(clone, "checkout", "-b", branch,
         git(clone, "rev-parse", "origin/main~1"))
     head_oid = commit_file(clone, "delivery.txt", "delivery")
+    git(clone, "push", "origin", branch)
+
+    # The branch gains a commit on GitHub after this worktree pushed: the
+    # local base-absorb push below is a non-fast-forward.
+    other = tmp_path / "other"
+    subprocess.run(
+        ["git", "clone", str(tmp_path / "origin.git"), str(other)],
+        capture_output=True, text=True, check=True,
+    )
+    git(other, "config", "user.email", "other@test.local")
+    git(other, "config", "user.name", "Other")
+    git(other, "checkout", branch)
+    (other / "external.txt").write_text("from GitHub\n", encoding="utf-8")
+    git(other, "add", ".")
+    git(other, "commit", "-m", "update branch")
+    external = git(other, "rev-parse", "HEAD")
+    git(other, "push", "origin", branch)
+
     git(clone, "checkout", "main")
     commit_file(clone, "advance.txt", "main advanced")
     git(clone, "push", "origin", "main")
     git(clone, "checkout", branch)
-    install_fake_gh(monkeypatch, clone, make_pr(head_oid))
-    install_rejected_delivery_push(monkeypatch, stderr=PUSH_REJECTED_STDERR)
+
+    # The PR view answers with the worktree's current head: the gate's
+    # read-after-push sees the head the retry actually pushed.
+    install_fake_gh(
+        monkeypatch, clone,
+        lambda: make_pr(git(clone, "rev-parse", "HEAD")),
+    )
     pr = {"number": 4, "url": "u", "base_ref": "main",
           "base_oid": git(clone, "rev-parse", "origin/main~1"),
           "head_ref": branch, "head_oid": head_oid}
-    with caplog.at_level("ERROR"), pytest.raises(
-        delivery_push.DeliveryBranchChangedError,
-    ) as caught:
+    with caplog.at_level("INFO"), pytest.raises(
+        merge_exec.DeliveryDeferred,
+    ) as deferred:
         merge_exec.merge_gate(
             clone, pr, "main", repo_dir=clone, language_code="en",
         )
-    # The same leaf as `push_delivery_branch`: same branch, same Git
-    # evidence and the same human-decision record, so the failure report
-    # renders the same plain cause (Issue #2273).
-    assert caught.value.branch == branch
-    assert caught.value.stderr == PUSH_REJECTED_STDERR
-    assert caught.value.failure_record.reason_code == (
-        "human_decision_required"
+    # The delivery continued on the merged head: the remote commit and the
+    # base are both on the branch, and the gate deferred to that head's CI.
+    final_head = git(clone, "rev-parse", "HEAD")
+    assert deferred.value.head == final_head
+    assert git(clone, "rev-parse", f"refs/remotes/origin/{branch}") == (
+        final_head
     )
-    assert caught.value.failure_record.outcome == "blocked"
-    assert caught.value.failure_record.retry_safe is False
+    git(clone, "merge-base", "--is-ancestor", external, final_head)
+    git(clone, "merge-base", "--is-ancestor", "origin/main", final_head)
     assert "delivery_branch_push_rejected" in caplog.text
-    # The absorbed base stays on the local branch: nothing was rewritten.
-    git(clone, "merge-base", "--is-ancestor", "origin/main", "HEAD")
+    assert "delivery_branch_synced" in caplog.text
 
 
 def _journal_lines(caplog, kind: str) -> list[str]:

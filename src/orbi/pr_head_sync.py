@@ -50,13 +50,14 @@ BASE_SYNC_LOCK_TIMEOUT_SECONDS = 300.0
 class DeliveryBranchChangedError(RuntimeError):
     """The delivery branch carries work this checkout could not absorb.
 
-    Three scenes reach it: the commits GitHub already has conflict with
-    this run's own (the merge was rolled back, whether the closeout or the
-    resume reconciliation merged them), and the closeout's plain push is
-    still rejected after the absorb — the branch moved again between the
-    fetch and the push, or a repository rule refused it. All of them mean
-    the branch changed outside this run, so a person decides; the failure
-    report owns the reader-facing cause and next step (Issue #2273).
+    Two scenes reach it: the commits GitHub already has conflict with this
+    run's own (the merge was rolled back, whether the closeout or the resume
+    reconciliation merged them), and a plain push rejected by something
+    that is NOT a moved branch (a repository rule or protected-branch
+    refusal). A branch that simply moved is fetched, merged and pushed again
+    by the push leaf (Issue #2530). Both remaining scenes mean the branch
+    changed outside this run, so a person decides; the failure report owns
+    the reader-facing cause and next step (Issue #2273).
     """
 
     def __init__(self, message: str, *, branch: str,

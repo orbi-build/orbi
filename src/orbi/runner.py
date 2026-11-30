@@ -1138,10 +1138,11 @@ def deliver_pr(ctx: RunContext, base_branch: str, base_sha: str, *,
         # after the absorb (a base merge advanced it). The remote is the
         # authority (ls-remote, refspec independent: a `--single-branch`
         # clone has no local remote-tracking ref, Issue #898).
-        local_head = run_command(["git", "rev-parse", "HEAD"], cwd=worktree)
-        # A rejection here means the branch moved outside this run; the
-        # leaf's typed failure names that in plain words (Issue #2273).
-        delivery_push.push_delivery_branch(worktree, branch)
+        # The leaf absorbs a moved branch and pushes once more (Issue #2530);
+        # the returned head is what actually landed.
+        local_head = delivery_push.push_delivery_branch(
+            worktree, branch, repo_dir=repo_dir,
+        )
         remote_head = gitops.remote_branch_head(branch, cwd=worktree)
         if remote_head != local_head:
             event(

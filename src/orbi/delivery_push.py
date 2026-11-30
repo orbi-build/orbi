@@ -22,16 +22,22 @@ make that push a non-fast-forward, and both are absorbed HERE:
 
 `absorb_pushed_commits` fast-forwards onto those commits (or merges them when
 the two sides diverged, keeping both). A file conflict rolls the merge back
-and stops with `DeliveryBranchChangedError`, as does a push rejection the
-absorb could not prevent; the failure report renders that failure's plain
-cause and next step (`orbi.failure_report`), so the reader never has to read
-Git's hint to know what happened.
+and stops with `DeliveryBranchChangedError`; the failure report renders that
+failure's plain cause and next step (`orbi.failure_report`), so the reader
+never has to read Git's hint to know what happened.
 
 Every caller reaches those two commands through here (Issue #2401): the
 closeout (`absorb_advanced_base` + `push_delivery_branch`), the merge gate
 and the review tick (`absorb_origin_base`), and the base-branch move
 (`orbi.base_branch_change`). A rejection is classified once, so the merge
 gate no longer stops on an unclassified Git error.
+
+A push rejected because the branch moved in the seconds between the fetch
+and the push is recovered by ONE bounded fetch-merge-push: the branch is
+fetched, its new commits are merged into the worktree and the push is
+repeated (Issue #2530). Only a real merge conflict keeps the existing
+conflict path; a branch that moves again during that one retry defers to the
+next tick instead of asking a person to decide.
 
 This module imports no `runner` (CONSTITUTION Article 3.3) and calls no
 `subprocess` directly (Article 3.4): every git command goes through the one
@@ -46,6 +52,7 @@ from pathlib import Path
 from orbi import gitops, run_state
 from orbi.gitops import fetch_base_ref
 from orbi.journal import event, run_command, run_git_network_command
+from orbi.pi_process import RecoverablePiFailure
 from orbi.pr_head_sync import DeliveryBranchChangedError, fetch_delivery_branch
 
 # Markers Git prints when a push is rejected because the remote ref moved
@@ -55,6 +62,17 @@ from orbi.pr_head_sync import DeliveryBranchChangedError, fetch_delivery_branch
 _PUSH_REJECTED_MARKERS = (
     "[rejected]", "fetch first", "non-fast-forward", "updates were rejected",
 )
+
+
+class DeliveryBranchPushDeferred(RecoverablePiFailure):
+    """The branch moved again during the one fetch-merge-push retry.
+
+    The retry is bounded: a branch that keeps moving within the same
+    attempt is the next tick's work, never a person's decision (Issue
+    #2530). It rides the existing recoverable delivery path (the closeout
+    keeps the run resumable, the review path goes `ai-fix-needed`); no
+    `DeliveryBranchChangedError` record (a human decision) is attached.
+    """
 
 
 class BaseMergeConflict(RuntimeError):
@@ -104,13 +122,15 @@ def merge_origin_base(worktree: Path, base_branch: str, *,
 
 
 def absorb_origin_base(worktree: Path, base_branch: str, head_ref: str, *,
-                       pr: int, head: str) -> tuple[str, str]:
+                       repo_dir: Path, pr: int,
+                       head: str) -> tuple[str, str]:
     """Merge the latest base into the head and push it.
 
     Returns `(absorbed head, base SHA)`. The push is `push_delivery_branch`
-    — the closeout's own leaf — so a non-fast-forward rejection here is the
-    same classified failure (Issue #2401), and the remote head is read back,
-    so a push that did not land is a loud failure instead of a silent defer.
+    — the closeout's own leaf — so a non-fast-forward rejection here is
+    recovered the same way (fetch, merge, push once more; Issue #2530), and
+    the remote head is read back against the head that actually landed, so a
+    push that did not land is a loud failure instead of a silent defer.
     """
     base_sha = run_command(
         ["git", "rev-parse", f"origin/{base_branch}"], cwd=worktree,
@@ -118,7 +138,9 @@ def absorb_origin_base(worktree: Path, base_branch: str, head_ref: str, *,
     merged = merge_origin_base(
         worktree, base_branch, base_sha=base_sha, pr=pr, head=head,
     )
-    push_delivery_branch(worktree, head_ref)
+    # The push may have absorbed a delivery branch that moved after the
+    # base merge (Issue #2530); the returned head is what actually landed.
+    merged = push_delivery_branch(worktree, head_ref, repo_dir=repo_dir)
     remote_head = gitops.remote_branch_head(head_ref, cwd=worktree)
     if remote_head != merged:
         raise RuntimeError(
@@ -165,27 +187,34 @@ def absorb_advanced_base(worktree: Path, base_branch: str, branch: str,
 
 
 def absorb_pushed_commits(worktree: Path, branch: str, *,
-                          repo_dir: Path) -> None:
+                          repo_dir: Path) -> bool:
     """Make the local delivery branch carry what `origin/<branch>` has.
 
-    Called by the closeout before its plain push. `repo_dir` is the
-    deployment checkout that owns the shared base-sync lock the fetch needs.
-    An unpushed branch (the first delivery's push) and a local head that
-    already contains the remote head (the PR's own earlier push, a killed
-    session's unpushed commit) need no network read beyond the remote-head
-    probe.
+    Called by the closeout before its plain push and by the push leaf's one
+    retry after a rejection (Issue #2530). `repo_dir` is the deployment
+    checkout that owns the shared base-sync lock the fetch needs. Returns
+    whether a remote commit was actually brought in: an unpushed branch (the
+    first delivery's push), a local head that already contains the remote
+    head (the PR's own earlier push, a killed session's unpushed commit) and
+    a branch that did not move return False, so the caller can tell "this
+    rejection is not a moved branch" apart without reading Git's text.
     """
     remote = gitops.remote_branch_head(branch, cwd=worktree)
     if remote is None or remote == run_command(
             ["git", "rev-parse", "HEAD"], cwd=worktree):
         # Never pushed yet, or the local head IS the pushed head.
-        return
+        return False
     fetch_delivery_branch(repo_dir, branch, cwd=worktree)
+    # Read the FETCHED head, so a branch that moved during the fetch is
+    # merged too instead of being mistaken for an unchanged branch.
+    remote = run_command(
+        ["git", "rev-parse", f"refs/remotes/origin/{branch}"], cwd=worktree,
+    )
     if gitops.is_ancestor(remote, "HEAD", cwd=worktree):
         # The local head already contains the pushed commits: a killed
         # session's unpushed commit is the ahead side, which the push
         # below carries as usual.
-        return
+        return False
     local_head = run_command(["git", "rev-parse", "HEAD"], cwd=worktree)
     try:
         # A plain merge: a fast-forward when the local branch is behind,
@@ -211,23 +240,34 @@ def absorb_pushed_commits(worktree: Path, branch: str, *,
         "delivery_branch_synced", branch=branch, previous_head=local_head,
         remote_head=remote,
     )
+    return True
 
 
-def push_delivery_branch(worktree: Path, branch: str) -> None:
-    """Push the task branch; a rejection names the outside change it is.
+def push_delivery_branch(worktree: Path, branch: str, *,
+                         repo_dir: Path) -> str:
+    """Push the task branch, absorbing a branch that moved under the push.
 
     The ONE delivery push (never a force push): the closeout's push, the
     merge gate's and the review tick's base-absorb push and the base-branch
     move all go through here, so a non-fast-forward rejection is classified
-    in exactly one place (Issues #2273, #2401). The absorbs above already
-    brought the remote commits in, so a rejection here means the branch
-    moved again in the seconds between the fetch and this push, or a
-    repository rule refused it — both are outside the run's control.
+    in exactly one place (Issues #2273, #2401).
+
+    When the remote branch carries a commit this worktree lacks (someone
+    pressed "Update branch", or the branch was advanced again between the
+    fetch and the push), the branch is fetched, those commits are merged in
+    and the push is repeated ONCE (Issue #2530). `repo_dir` is the
+    deployment checkout that owns the base-sync lock the fetch needs.
+
+    A merge conflict keeps the existing `DeliveryBranchChangedError` path
+    (rolled back, human decision). A rejection with nothing to absorb (a
+    repository rule or protected-branch refusal, an absent branch) keeps
+    today's classified failure. A second rejection in the same attempt is
+    `DeliveryBranchPushDeferred`: bounded, the next tick resumes — never a
+    person's decision. Returns the final local head, which the caller must
+    verify against the remote (the retry's merge advances HEAD).
     """
     try:
-        run_git_network_command(
-            ["git", "push", "origin", f"HEAD:{branch}"], cwd=worktree,
-        )
+        _push(worktree, branch)
     except subprocess.CalledProcessError as exc:
         if not _push_was_rejected(exc):
             raise
@@ -236,12 +276,41 @@ def push_delivery_branch(worktree: Path, branch: str) -> None:
             branch=branch, returncode=exc.returncode,
             output=((exc.stderr or "") + (exc.stdout or "")).strip(),
         )
-        raise DeliveryBranchChangedError(
-            f"the delivery branch {branch} changed on GitHub while this "
-            "session ran, so the plain push was rejected: the branch "
-            "carries a commit this worktree does not",
-            branch=branch, stderr=exc.stderr,
-        ) from exc
+        if not absorb_pushed_commits(worktree, branch, repo_dir=repo_dir):
+            # Nothing the remote carries is missing here: this is not a
+            # moved branch (a repository rule refused the push), so its
+            # reason keeps today's classified failure.
+            raise DeliveryBranchChangedError(
+                f"the delivery branch {branch} changed on GitHub while this "
+                "session ran, so the plain push was rejected: the branch "
+                "carries a commit this worktree does not",
+                branch=branch, stderr=exc.stderr,
+            ) from exc
+        try:
+            _push(worktree, branch)
+        except subprocess.CalledProcessError as retry_exc:
+            if not _push_was_rejected(retry_exc):
+                raise
+            event(
+                "delivery_branch_push_rejected", level=logging.WARNING,
+                branch=branch, retry="exhausted",
+                returncode=retry_exc.returncode,
+                output=((retry_exc.stderr or "")
+                        + (retry_exc.stdout or "")).strip(),
+            )
+            raise DeliveryBranchPushDeferred(
+                f"the delivery branch {branch} moved again while this "
+                "session absorbed it; the one retry did not land and the "
+                "next tick resumes this delivery"
+            ) from retry_exc
+    return run_command(["git", "rev-parse", "HEAD"], cwd=worktree)
+
+
+def _push(worktree: Path, branch: str) -> None:
+    """The plain push command (never a force push)."""
+    run_git_network_command(
+        ["git", "push", "origin", f"HEAD:{branch}"], cwd=worktree,
+    )
 
 
 def _push_was_rejected(exc: subprocess.CalledProcessError) -> bool:
