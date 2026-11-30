@@ -1,11 +1,13 @@
-"""The repair hint a config diagnostic prints (Issue #2190).
+"""The config diagnostics `orbi` and the Runner print (Issues #2190/#2403).
 
-`cli.py` owns config path resolution and loading; this module owns the
-installed-unit repair hint those diagnostics carry: which config files the
-Orbi units installed for this user reference, and how a read-only command
-is pointed at one of them. It is deliberately pure text — the scan is
-`source_pool.installed_unit_configs` — and selecting a deployment stays the
-user's decision (Issue #1001): an invalid local config names the
+`cli.py` owns config path resolution and loading; this module owns the text
+of the config diagnostics, shared by every caller so one host condition has
+exactly one message (Issue #2403): the `config_not_found` line, and the
+installed-unit repair hint an INVALID config carries — which config files
+the Orbi units installed for this user reference, and how a read-only
+command is pointed at one of them. It is deliberately pure text — the scan
+is `source_pool.installed_unit_configs` — and selecting a deployment stays
+the user's decision (Issue #1001): an invalid local config names the
 candidates next to itself, it is never replaced by one of them.
 """
 from __future__ import annotations

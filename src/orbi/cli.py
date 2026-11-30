@@ -121,6 +121,10 @@ def load_command_config(args, candidates: tuple[tuple[Path, str], ...],
     # gone between the check and the read), and a handler that raised
     # NameError would replace the structured line with a traceback.
     note = ""
+    # One read-only decision for every diagnostic below: the caller of
+    # `config_hint` passes it, so the module stays importable by the Runner
+    # that prints the same `config_not_found` line (Issue #2403).
+    read_only = args.command in cli_commands.READ_ONLY_COMMANDS
     try:
         if args.command == "setup":
             note = setup_config.starter_config_note(
@@ -147,8 +151,7 @@ def load_command_config(args, candidates: tuple[tuple[Path, str], ...],
             print(f"setup_failed reason={exc}", file=sys.stderr)
         else:
             LOGGER.error(config_hint.invalid_config_message(
-                args, argv, f"reason={exc}",
-                args.command in cli_commands.READ_ONLY_COMMANDS,
+                args, argv, f"reason={exc}", read_only,
             ))
         return None
     except config_domain.ConfigFileMissingError as exc:
@@ -173,8 +176,7 @@ def load_command_config(args, candidates: tuple[tuple[Path, str], ...],
             )
         else:
             LOGGER.error(config_hint.invalid_config_message(
-                args, argv, f"reason=required path missing: {exc}",
-                args.command in cli_commands.READ_ONLY_COMMANDS,
+                args, argv, f"reason=required path missing: {exc}", read_only,
             ))
         return None
     return config
