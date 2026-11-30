@@ -502,10 +502,10 @@ def _update_reported_failure(*, number: int, source_repo: str,
                              reported_failure: dict, body: str) -> bool:
     """Report this occurrence by updating its existing comment (Issue #825).
 
-    Returns whether a NEW comment must be posted. `gh issue view --json
-    comments` returns a GraphQL node id while the PATCH route requires the
-    REST id, and the comment URL already carries that id, so no second API
-    request is made.
+    Returns whether a NEW comment must be posted. The one comment read
+    (Issue #2406) hands each record its numeric REST id — the value the
+    PATCH route takes — and the comment permalink carries the same number,
+    so no second API request is made.
     """
     comment_rest_id = rest_comment_id(reported_failure)
     if comment_rest_id is None:

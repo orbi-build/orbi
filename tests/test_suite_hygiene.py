@@ -306,7 +306,7 @@ def test_progress_gh_fake_answers_each_publisher_command(monkeypatch):
     install_progress_gh(monkeypatch, comments=[{"id": 1}])
     assert json.loads(seam.run_command(
         ["gh", "api", "repos/o/r/issues/1/comments"],
-    )) == [{"id": 1}]
+    )) == [[{"id": 1}]]
     assert seam.run_command([
         "gh", "api", "repos/o/r/issues/comments/1",
         "--method", "PATCH", "--field", "body=x",

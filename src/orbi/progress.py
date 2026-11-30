@@ -29,13 +29,14 @@ from orbi.failure import REASON_CODES, redact_local_paths
 # re-exported here because the marker below renders through it, so an
 # existing `monkeypatch.setattr(progress, "runner_fingerprint", ...)`
 # keeps working.
+from orbi import comment_format
+from orbi.github import issue_comments
 from orbi.runner_marker import runner_fingerprint  # noqa: F401
 from orbi.journal import (
     LOGGER,
     RUN_ID_PATTERN,
     event,
     issue_context,
-    redact_secrets,
     validate_run_id,
 )
 from orbi import language, user_summary
@@ -67,8 +68,6 @@ from orbi.progress_summary import (
 # binding owns the contract); they are re-exported here for callers.
 RUN_MARKER_PATTERN = re.compile(rf"<!-- orbi:run=({RUN_ID_PATTERN.pattern}) -->")
 RUN_MARKER_TEMPLATE = "<!-- orbi:run={run_id} -->"
-RUNNER_MARKER_TEMPLATE = "<!-- runner={fingerprint} -->"
-_RUNNER_MARKER_PATTERN = re.compile(r"<!-- runner=[^>]+ -->")
 # The progress comment's documented formal prefix: the run marker on the
 # first line followed immediately by the versioned summary block
 # (`docs/public-contracts.mdx`). A comment written before the block
@@ -97,10 +96,8 @@ def _has_progress_prefix(body: str, marker: str) -> bool:
 
 
 def _with_runner_marker(body: str) -> str:
-    """Append the runner identity as a hidden, machine-readable marker."""
-    body = _RUNNER_MARKER_PATTERN.sub("", body).rstrip()
-    marker = RUNNER_MARKER_TEMPLATE.format(fingerprint=runner_fingerprint())
-    return body + "\n\n" + marker
+    """Append the runner mark with this module's fingerprint seam."""
+    return comment_format.with_runner_marker(body, runner_fingerprint())
 
 
 def fenced(content: str, *, cap: int = 4000) -> str:
@@ -166,17 +163,13 @@ def field_block(run_id: str, headline: str, fields: dict[str, object], *,
 
 
 def format_status_comment(body: str) -> str:
-    """Prepare one comment for posting, exactly as its writer rendered it.
+    """Prepare one comment for posting through this module's seam.
 
-    The two cross-cutting steps every posted or edited comment shares live
-    here: secret redaction and the runner footer. Nothing else — a body is
-    never re-rendered, so both languages keep the line structure (and the
-    single headline) their writer produced (Issue #2054: the former English
-    one-line rewrite repeated the headline as a `- detail:` row).
+    The rendering itself is `orbi.comment_format` (one leaf for every
+    caller, Issue #2406); the progress publisher keeps its own wrapper so
+    its fingerprint reading point stays patchable.
     """
-    if not isinstance(body, str):
-        return body
-    return _with_runner_marker(redact_secrets(body))
+    return comment_format.format_status_comment(body, runner_fingerprint())
 
 
 def run_marker(run_id: object) -> str:
@@ -493,13 +486,10 @@ class ProgressPublisher:
         return f"repos/{self.repo}/issues/comments/{comment_id}"
 
     def list_comments(self) -> list[dict]:
-        raw = self._run_command([
-            "gh", "api", self._endpoint(), "--paginate",
-        ])
-        comments = json.loads(raw)
-        if not isinstance(comments, list):
-            raise ValueError("issue comments must be a JSON array")
-        return comments
+        # The ONE paginated Issue-comment read (Issue #2406).
+        return issue_comments(
+            self.issue, repo=self.repo, command_runner=self._run_command,
+        )
 
     def _post_comment(self, body: str) -> int:
         endpoint = self._endpoint()

@@ -961,6 +961,10 @@ def _gate_fake(merged: list[list[str]], comments: list[dict]):
         if (_starts_with(command, ["gh", "api"])
                 and "collaborators" in " ".join(command)):
             return json.dumps({"permission": "admin"})
+        if (_starts_with(command, ["gh", "api"])
+                and "/comments" in command[2]
+                and "--method" not in command):
+            return json.dumps([comments])
         if _starts_with(command, ["gh", "auth"]):
             return (
                 "github.com\n"

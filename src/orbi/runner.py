@@ -225,7 +225,6 @@ from orbi.github import (
     epic_issue_with_blockers,
     has_in_progress_label,
     issue_comments,
-    issue_comment_rest_id,
     issue_priority,
     issue_view,
     list_issues,

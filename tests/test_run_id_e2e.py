@@ -244,19 +244,6 @@ def install_fake_gh(monkeypatch, comments: list[str],
                     # is open in these scenes.
                     if command[-1] == "state":
                         return json.dumps({"state": "OPEN"})
-                    if command[-1] == "comments":
-                        # The thin-ticket gate's stop history (Issue
-                        # #1904): the real call returns the Issue's
-                        # comments oldest first, each with its author.
-                        return json.dumps({"comments": [
-                            {
-                                "body": body,
-                                "author": {
-                                    "login": FAKE_RUNNER_LOGIN[:-5],
-                                },
-                            }
-                            for body in comments
-                        ]})
                     tracked = (labels or {}).get(int(command[3]), [])
                     return json.dumps({"labels": [
                         {"name": label} for label in tracked
@@ -274,6 +261,23 @@ def install_fake_gh(monkeypatch, comments: list[str],
                         return "[]"
                     return "[]"
             if command[1] == "api":
+                if "/comments" in command[2] and "--method" not in command:
+                    # The ONE paginated comment read (Issue #2406) serves
+                    # the thin-ticket gate's stop history (Issue #1904) and
+                    # the progress publisher's tracked comment. Each comment
+                    # carries its author (the trust read) and, for a
+                    # posted comment, its REST id (the in-place PATCH).
+                    offset = len(comments) - len(comment_ids)
+                    page = [
+                        {
+                            "body": body,
+                            "user": {"login": FAKE_RUNNER_LOGIN[:-5]},
+                        }
+                        for body in comments
+                    ]
+                    for index, comment_id in enumerate(comment_ids):
+                        page[offset + index]["id"] = comment_id
+                    return json.dumps([page])
                 if command[2:4] == ["--method", "PUT"]:
                     # Issues #2369/#2426: the whole-set label replacement
                     # is the observable result of a label change.

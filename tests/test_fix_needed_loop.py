@@ -132,15 +132,15 @@ def make_wait_failure_fake(monkeypatch, *, labels=("ai-pr-opened",),
         if command[:2] == ["gh", "api"]:
             api_calls.append(command)
             if "--method" not in command:
-                return json.dumps(progress_comments)
+                # The ONE Issue-comment read serves both the publisher's
+                # progress lookup and the scene/review-round read.
+                return json.dumps([[*progress_comments, *scene]])
             method = command[command.index("--method") + 1]
             if method == "POST":
                 body = command[command.index("--field") + 1]
                 return json.dumps({"id": 78, "body": body[len("body="):],
                                    "url": "https://x/78"})
             return ""
-        if command[-1] == "comments":
-            return json.dumps({"comments": scene})
         return json.dumps({"labels": [{"name": name} for name in labels]})
 
     monkeypatch.setattr(seam, "run_command", fake_run)
@@ -530,8 +530,9 @@ def test_delivery_step_recoverable_failure_without_bound_run_id(
     assert "Orbi needs a fix:" in body
     assert "<!-- orbi:run=" not in body
     assert "run=-" in body
-    # No run id: no milestone, no progress scene at all.
-    assert api_calls == []
+    # No run id: no milestone and no progress WRITE at all. The review
+    # round still reads the Issue comments through the one reader.
+    assert [command for command in api_calls if "--method" in command] == []
 
 
 def test_delivery_step_unrecoverable_failure_marks_blocked_with_reason(
@@ -1459,22 +1460,26 @@ def make_report_fake(monkeypatch, *, history=None, labels=("ai-fix-needed",),
     def fake_run(command, **kwargs):
         # Single-element dispatch — no argv-shape asserts (Issue #789).
         if (command[0] == "gh" and command[1] == "api"
-                and "--paginate" in command):
-            return json.dumps([
-                {"id": comment.get("rest_id", comment.get("id")),
-                 "node_id": comment.get("id")}
-                for comment in store
-            ])
-        if command[0] == "gh" and command[1] == "api":
-            # The progress publisher (pure bypass): GET answers no
-            # tracked comment, POST/PATCH answer success shapes.
-            if "--method" not in command:
-                return json.dumps([])
-            return json.dumps({"id": 91, "body": "x", "url": "u"})
-        if command[-1] == "comments":
+                and "/comments" in command[2]
+                and "--method" not in command):
             if failing_history_read:
                 raise RuntimeError("history read unavailable")
-            return json.dumps({"comments": store})
+            # The ONE paginated Issue-comment read (Issue #2406): a REST
+            # page with the numeric id (`rest_id`) or, for a record that
+            # only has its GraphQL node id, the permalink the readers fall
+            # back to.
+            return json.dumps([[
+                {"id": comment.get("rest_id", comment.get("id")),
+                 "url": comment.get("url"),
+                 "body": comment.get("body"),
+                 "user": comment.get("author"),
+                 "created_at": comment.get("createdAt")}
+                for comment in store
+            ]])
+        if command[0] == "gh" and command[1] == "api":
+            # The progress publisher (pure bypass): POST/PATCH answer
+            # success shapes; its comment list read is answered above.
+            return json.dumps({"id": 91, "body": "x", "url": "u"})
         if command[-1] == "labels":
             return json.dumps({"labels": [{"name": name}
                                           for name in labels]})
@@ -1972,23 +1977,6 @@ def test_report_failure_repeat_with_malformed_comment_url_posts_new_comment(
     assert len(captured["comments"]) == 1
     assert captured["updates"] == []
     assert "failure_comment_id_unavailable" in caplog.text
-
-
-def test_issue_comment_rest_id_rejects_non_numeric_rest_id(monkeypatch):
-    monkeypatch.setattr(
-        seam, "run_command",
-        lambda command, **kwargs: json.dumps([[{
-            "node_id": "node-1", "id": "not-an-integer",
-        }]]),
-    )
-    with pytest.raises(ValueError, match="REST comment id not found"):
-        runner.issue_comment_rest_id(
-            39, repo="owner/repo", node_id="node-1",
-        )
-    with pytest.raises(ValueError, match="REST comment id not found"):
-        runner.issue_comment_rest_id(
-            39, repo="owner/repo", node_id="node-2",
-        )
 
 
 def test_report_failure_unsupported_comment_id_does_not_escape(

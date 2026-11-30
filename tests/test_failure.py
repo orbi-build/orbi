@@ -1183,7 +1183,8 @@ def test_a_failed_history_read_still_re_queues_once(monkeypatch):
         # Only the FIRST comment-history read fails: a plain gh failure is
         # not retried, so it raises at once, and the writes (with their own
         # idempotency read) still go through.
-        if tuple(command[1:3]) == ("issue", "view"):
+        if (command[1] == "api" and "/comments" in command[2]
+                and "--method" not in command):
             reads.append(command)
             if len(reads) == 1:
                 raise subprocess.CalledProcessError(
