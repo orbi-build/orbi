@@ -10,7 +10,7 @@ import re
 
 import pytest
 
-from orbi import comment_kind, progress, scene
+from orbi import comment_kind, comment_own, progress, scene
 from orbi.review_merge import merged_pr_comment_body
 from orbi.review_rounds import (
     current_review_round,
@@ -108,19 +108,20 @@ def test_the_kind_prefix_uses_the_journal_run_id_definition():
 
     The anchored prefix interpolates `journal.RUN_ID_PATTERN` instead of
     spelling the id out again, and it reads exactly the marker
-    `progress.run_marker` renders.
+    `progress.run_marker` renders. The prefix lives in the one
+    identification leaf (Issue #2409); `comment_kind` re-exports the reader.
     """
     from orbi import journal
 
-    assert comment_kind._KIND_PREFIX_RE.pattern == (
+    assert comment_own._KIND_PREFIX_RE.pattern == (
         r"\A<!-- orbi:run=" + journal.RUN_ID_PATTERN.pattern
         + r" -->\r?\n<!-- orbi:comment=([a-z-]+) -->"
     )
-    assert comment_kind.comment_kind(
+    assert comment_own.comment_kind(
         f"{progress.run_marker(RUN_ID)}\n{KIND_STARTED}\nbody"
     ) == "started"
     # An id the writer refuses is not read as official metadata either.
-    assert comment_kind.comment_kind(
+    assert comment_own.comment_kind(
         f"<!-- orbi:run=abc1234 -->\n{KIND_STARTED}\nbody"
     ) is None
 

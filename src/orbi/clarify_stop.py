@@ -14,39 +14,26 @@ authenticates its author, and marker-shaped text quoted in prose, a raw log
 or a code fence is not official metadata (docs/public-contracts.mdx).
 
 The module is a leaf of `clarify` (which imports it) so the gate keeps
-room for its judgment and rendering: it owns the marker, the digest and the
-one locator of the authoritative stop, nothing else.
+room for its judgment and rendering: it owns the digest and the one locator
+of the authoritative stop; the marker's formal prefix is read by the one
+identification decision in `orbi.comment_own` (Issue #2409).
 """
 from __future__ import annotations
 
 import hashlib
 import logging
-import re
 
 from orbi import issue_material
+# The stop marker's formal prefix lives in the one identification decision
+# (Issue #2409): the optional `@author` mention line, the run marker and
+# then the stop digest (Issue #1908). Marker-shaped text quoted deeper in a
+# comment — prose, a raw log or a code fence such as a failure comment's
+# `stdout_tail` — is not official metadata (docs/public-contracts.mdx).
+from orbi.comment_own import CLARIFY_STOP_MARKER, clarify_stop_digest
 from orbi.github import (
     authenticated_github_login, issue_comments, normalize_login,
 )
 from orbi.journal import event
-from orbi.progress import RUN_MARKER_PATTERN
-
-# The stop comment carries the digest of the exact text the gate judged
-# (Issue #1904). A re-readied ticket whose text still hashes to the newest
-# stop's digest is not judged again: the comment and notification already
-# on the Issue cover it. Hidden because it is machine state, never prose.
-CLARIFY_STOP_MARKER = "orbi:clarify-stop"
-# The marker counts only in the formal prefix `render_comment()` writes
-# (Issue #1908): the optional `@author` mention line, then the comment's
-# run marker and then the stop marker. Marker-shaped text quoted deeper in
-# a comment — prose, a raw log or a code fence such as a failure comment's
-# `stdout_tail` — is not official metadata (docs/public-contracts.mdx),
-# and honoring it would stop a ticket the gate never rejected.
-_CLARIFY_STOP_RE = re.compile(
-    r"\A(?:@[^\s\n]+\n)?"
-    + RUN_MARKER_PATTERN.pattern
-    + r"\n<!-- " + re.escape(CLARIFY_STOP_MARKER)
-    + r":(?P<digest>[0-9a-f]{64}) -->"
-)
 
 
 def build_context(issue: dict) -> str:
@@ -128,7 +115,7 @@ def authoritative_stop(
         body = comment.get("body")
         if not isinstance(body, str):
             continue
-        if _CLARIFY_STOP_RE.match(body) is None:
+        if clarify_stop_digest(body) is None:
             continue
         if own is None:
             own = _runner_login(issue)
@@ -151,8 +138,7 @@ def last_judged_digest(issue: dict, source_repo: str) -> str | None:
     comment = authoritative_stop(issue, source_repo)
     if comment is None:
         return None
-    match = _CLARIFY_STOP_RE.match(comment["body"])
-    return match.group("digest") if match is not None else None
+    return clarify_stop_digest(comment["body"])
 
 
 def already_stopped(issue: dict, source_repo: str) -> bool:

@@ -25,10 +25,11 @@ The answer is a RECORD command of the ticket-command layer
 hidden block, not a `/orbi` line, so it has no typed spelling and no CLI
 entry, and the layer's one receipt writer and idempotency rule are the ones
 it uses (`_post_command_receipt`, `runner_receipt`). Engine output is told
-apart by its RUN MARKER prefix (`ticket_command.carries_run_marker`) or its
-own command receipt (`ticket_command.carries_command_receipt`), never by the
-`<!-- orbi` marker the record itself carries -- otherwise the answer would
-be skipped exactly like engine output and never read at all.
+apart by the one identification decision (`orbi.comment_own`, Issue #2409):
+its run marker, progress prefix, clarification stop, trailing command receipt
+or trailing runner footer -- never by the `<!-- orbi` marker the record
+itself carries, otherwise the answer would be skipped exactly like engine
+output and never read at all.
 
 What the engine does with one answer, and nothing else:
 
@@ -69,6 +70,7 @@ from dataclasses import dataclass
 
 from orbi import acceptance_section, language, question
 from orbi.branch_reclaim import require_delivery_branch_deleted
+from orbi.comment_own import is_own_comment
 from orbi.comment_trust import comment_is_trusted
 from orbi import delivery_labels
 from orbi.comment_write import comment_issue
@@ -88,8 +90,6 @@ from orbi.ticket_command import (
     CommandSpec,
     TicketCommandError,
     _post_command_receipt,
-    carries_command_receipt,
-    carries_run_marker,
     command_comment_key,
     command_receipt_marker,
     failure_reason,
@@ -166,8 +166,8 @@ def answer_occurrences(body: object) -> list[str | None]:
     one readable receipt instead of silence. Two blocks in one comment are
     one unreadable occurrence: an answer comment carries ONE answer, the
     same rule the marker parser applies. The engine's own answer is engine
-    OUTPUT, which the scan skips by its run marker before reading a record
-    (`ticket_command.carries_run_marker`).
+    OUTPUT, which the scan skips by the one identification decision
+    (`orbi.comment_own.is_own_comment`) before reading a record.
     """
     if not isinstance(body, str):
         return []
@@ -773,10 +773,7 @@ def _pending(
     permissions: dict[str, str] = {}
     occurrences: list[tuple[dict, str | None]] = []
     for comment in comments:
-        if not isinstance(comment, dict) or carries_run_marker(comment):
-            continue
-        if carries_command_receipt(
-                comment, command_receipt_marker(ANSWER_COMMAND)):
+        if not isinstance(comment, dict) or is_own_comment(comment):
             continue
         if not _newer(comment, stop_comment, comments):
             continue
@@ -900,10 +897,7 @@ def apply_steering(
     """
     occurrences: list[tuple[dict, str | None]] = []
     for comment in fresh:
-        if not isinstance(comment, dict) or carries_run_marker(comment):
-            continue
-        if carries_command_receipt(
-                comment, command_receipt_marker(ANSWER_COMMAND)):
+        if not isinstance(comment, dict) or is_own_comment(comment):
             continue
         occurrences.extend(
             (comment, block)

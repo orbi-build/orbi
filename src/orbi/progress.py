@@ -33,7 +33,6 @@ from orbi.github import issue_comments
 from orbi.runner_marker import runner_fingerprint  # noqa: F401
 from orbi.journal import (
     LOGGER,
-    RUN_ID_PATTERN,
     event,
     issue_context,
     validate_run_id,
@@ -46,6 +45,12 @@ from orbi.comment_kind import (
     COMMENT_KIND_STARTED,
     comment_kind,
     comment_kind_marker,
+)
+from orbi.comment_own import (
+    OWN_KIND_PROGRESS,
+    RUN_MARKER_PATTERN,
+    RUN_MARKER_TEMPLATE,
+    own_comment_kind,
 )
 # The ONE comment post and edit (Issue #2407): the publisher's post needs
 # the created comment's record, so it takes the REST create route.
@@ -65,12 +70,9 @@ from orbi.progress_summary import (
     safe_activity,
 )
 
-# One marker per run: hidden in the rendered comment, exact for lookup.
-# The run-id pattern and its validator live in `orbi.journal` (the run
-# binding owns the contract); they are re-exported here for callers.
-RUN_MARKER_PATTERN = re.compile(rf"<!-- orbi:run=({RUN_ID_PATTERN.pattern}) -->")
-RUN_MARKER_TEMPLATE = "<!-- orbi:run={run_id} -->"
-# The progress comment's documented formal prefix: the run marker on the
+# The run marker pattern and template live in the one identification leaf
+# (`orbi.comment_own`, Issue #2409) and are re-exported here for callers.
+# The progress comment's documented formal prefix is the run marker on the
 # first line followed immediately by the versioned summary block
 # (`docs/public-contracts.mdx`). A comment written before the block
 # existed keeps the English-heading fallback.
@@ -93,8 +95,14 @@ DETAIL_VALUE_LENGTH = 200
 
 
 def _has_progress_prefix(body: str, marker: str) -> bool:
-    """True when the body's formal prefix is the run marker plus block."""
-    return body.startswith(f"{marker}\n{PROGRESS_PREFIX}")
+    """True when the body's formal prefix is the run marker plus block.
+
+    The shape itself is the one identification decision
+    (`orbi.comment_own`); this only adds "of THIS run".
+    """
+    return body.startswith(f"{marker}\n") and (
+        own_comment_kind(body) == OWN_KIND_PROGRESS
+    )
 
 
 def _with_runner_marker(body: str) -> str:
@@ -285,12 +293,13 @@ def find_progress_comment(
 
     A run's marker alone is not enough: the run's other comments
     (started Pi / opened PR scene comments, milestones) carry the same
-    marker. The canonical progress comment is the one whose formal
-    prefix is the run marker immediately followed by the
-    `orbi:progress:v1` block (`docs/public-contracts.mdx`); a comment
-    written before the block existed falls back to the English progress
-    heading. Only a trusted-shaped prefix qualifies, so a marker quoted
-    lower in a comment body is never selected.
+    marker. The canonical progress comment is the one whose official kind
+    is `progress` — the run marker immediately followed by the
+    `orbi:progress:v1` block, read by the one identification decision
+    (`orbi.comment_own`). A comment written before the block existed
+    falls back to the English progress heading. Only a trusted-shaped
+    prefix qualifies, so a marker quoted lower in a comment body is never
+    selected.
     """
     marker = run_marker(run_id)
     fallback = None

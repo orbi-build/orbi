@@ -4,9 +4,10 @@ Split out of `orbi.ticket_command` (Issue #2221) so the layer could take the
 record command's occurrence (`CommandSpec.occurrence`) and stay inside its
 recorded size ceiling (`tools/size_ratchet.py`). What lives here is exactly
 the spelling side of a command — the anchored matcher the layer compiles from
-a spec, the fenced-code filter, the receipt-line reader, and the per-comment
-parse — never a decision: `ticket_command` still owns which command wins and
-what it does.
+a spec, the fenced-code filter, and the per-comment parse — never a decision:
+`ticket_command` still owns which command wins and what it does. The receipt
+marker's trailing-line reader is part of the one identification decision
+(`orbi.comment_own`, Issue #2409).
 
 A command author supplies `subcommand` (`/orbi <subcommand>`) plus optional
 legacy `aliases` (`/milestone`), never a regex, so the anchor and the
@@ -51,41 +52,6 @@ def strip_fenced_code_blocks(text: str) -> str:
             continue
         kept.append(line)
     return "\n".join(kept)
-
-
-# The hidden runner footer every posted comment carries below its own
-# content (Issue #2407): the shared comment writer appends it after whatever
-# the writer rendered, a receipt's trailing marker included.
-RUNNER_FOOTER_RE = re.compile(r"^<!-- runner=[^>]+ -->$")
-
-
-def carries_command_receipt(comment: object, marker: str) -> bool:
-    """True when a comment body ends with one command receipt's marker.
-
-    `_post_command_receipt` writes the hidden marker as the receipt's last
-    line of content, and the shared comment writer appends the runner footer
-    below it (Issue #2407), so that footer is skipped before the check: the
-    marker is still the receipt's own trailing line. The receipt quotes the
-    occurrence it answers -- for the answer record that is the answer block
-    itself. Reading it back would make the engine answer its own receipt on
-    every tick (Issue #2295). Only that official trailing line counts, so a
-    person's longer comment quoting a receipt is still a person's comment.
-    """
-    if not isinstance(comment, dict):
-        return False
-    body = comment.get("body")
-    if not isinstance(body, str):
-        return False
-    lines = [line.strip() for line in body.splitlines() if line.strip()]
-    while lines and RUNNER_FOOTER_RE.match(lines[-1]):
-        lines.pop()
-    if not lines:
-        return False
-    last_line = lines[-1]
-    return (
-        last_line.startswith(f"<!-- {marker}")
-        and last_line.endswith("-->")
-    )
 
 
 def _command_pattern(spec: "CommandSpec") -> re.Pattern[str]:
