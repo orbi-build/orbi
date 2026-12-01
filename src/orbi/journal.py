@@ -191,6 +191,7 @@ JOURNAL_EVENTS: dict[str, str] = {
     "fresh_claim_route": "which ready-claim scan produced the pickup",
     "foreign_pr_ignored": "a cross-repository PR was ignored in a branch lookup",
     "claim_yield": "the claim was yielded to a concurrent claimant",
+    "claim_read_failed": "a claim-time GitHub read could not complete (fail open, the next tick retries)",
     "restart_scan_skipped": "an in-flight Issue was skipped: this deployment holds no worktree for it (Issue #2256)",
     "clarify_needs_detail": "the thin-ticket gate stopped the claim: the missing pieces are on the Issue",
     "clarify_already_stopped": "the thin-ticket gate saw an unchanged, already-stopped body: no model call, comment or notification",
@@ -523,8 +524,7 @@ def event(kind: str, scene: str | None = None, /, *,
 # (`transient_failure`, the release push-rejection markers) matches the
 # C-locale wording, so without this a Chinese-locale host would silently
 # stop recognising the same errors (Issue #1758). `LANGUAGE` outranks
-# `LC_ALL` in
-# gettext, so it is cleared for the child too. This is the message locale of
+# `LC_ALL` in gettext, so it is cleared for the child too. This is the locale of
 # Git only: Orbi's own comment language still follows `language.py`; every
 # Git call goes through this seam (`run_git_network_command` included).
 # The one deliberate exception is the best-effort

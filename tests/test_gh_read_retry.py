@@ -11,14 +11,17 @@ transient failure by a word in the error text. A rejected credential
 """
 
 import json
+import logging
 import subprocess
 
 import pytest
 
+import orbi.claim as claim
 import orbi.runner as runner
 import orbi.comment_write as comment_write
 import orbi.github as github
 import orbi.gh_rate_limit as gh_rate_limit
+from orbi import failure, gh_response
 from tests.fakes.rate_limit import fail_on_sleep
 from seam import seam
 
@@ -650,3 +653,169 @@ def test_list_issues_does_not_retry_a_rejected_credential(monkeypatch):
 def gh_response_status(exc):
     """The response status the adapter attached, or None."""
     return getattr(exc, "status", None)
+
+
+# --- Issue #2558: a timed-out read is a transient read failure --------------
+
+
+def test_gh_read_command_retries_a_timeout_then_succeeds(
+    monkeypatch, caplog,
+):
+    """A 30 s stall on a read is a transient failure: retry it within the
+    existing read budget instead of ending the tick with a traceback
+    (Issue #2558)."""
+    calls = []
+    sleeps = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        if len(calls) == 1:
+            raise subprocess.TimeoutExpired(command, kwargs.get("timeout"))
+        return "[]"
+
+    monkeypatch.setattr(runner.time, "sleep", sleeps.append)
+    with caplog.at_level("INFO"):
+        assert runner.run_gh_read_command(
+            ["gh", "pr", "list", "--state", "open", "--head", "b"],
+            command_runner=fake_run, timeout=30,
+        ) == "[]"
+
+    assert len(calls) == 2
+    assert sleeps == [1]
+    assert caplog.text.count("gh_read_retry") == 1
+
+
+def test_gh_read_command_exhausted_timeouts_raise_the_classified_failure(
+    monkeypatch,
+):
+    """When every attempt times out, the read raises the module's own
+    structured failure (never TimeoutExpired), which the failure
+    classifier records as the transient GitHub failure it is."""
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        raise subprocess.TimeoutExpired(command, kwargs.get("timeout"))
+
+    monkeypatch.setattr(runner.time, "sleep", lambda _: None)
+    with pytest.raises(gh_response.GitHubRequestFailed) as caught:
+        runner.run_gh_read_command(
+            ["gh", "pr", "list", "--state", "open", "--head", "b"],
+            command_runner=fake_run, timeout=30,
+        )
+
+    assert not isinstance(caught.value, subprocess.TimeoutExpired)
+    assert len(calls) == github.GH_READ_MAX_ATTEMPTS
+    record = failure.classify(
+        runner.failure_detail(caught.value), error=caught.value,
+    )
+    assert record.reason_code == "github_transient"
+    assert record.action_code == "requeue"
+    assert record.retry_safe is True
+
+
+def test_gh_read_command_does_not_retry_a_timed_out_write_command(
+    monkeypatch,
+):
+    """The read wrapper never retries a command that is not provably a
+    read: its side effect may already have happened (Issue #2558)."""
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        raise subprocess.TimeoutExpired(command, kwargs.get("timeout"))
+
+    monkeypatch.setattr(runner.time, "sleep", lambda _: pytest.fail("slept"))
+    with pytest.raises(gh_response.GitHubRequestFailed):
+        runner.run_gh_read_command(
+            ["gh", "pr", "merge", "12", "--squash"],
+            command_runner=fake_run,
+        )
+    assert len(calls) == 1
+
+
+def test_gh_write_command_does_not_retry_a_timeout(monkeypatch):
+    """A timed-out write has an unknown outcome, so it is never blindly
+    retried (Issue #2558: writes are unchanged)."""
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        raise subprocess.TimeoutExpired(command, kwargs.get("timeout"))
+
+    monkeypatch.setattr(github.time, "sleep", lambda _: pytest.fail("slept"))
+    with pytest.raises(subprocess.TimeoutExpired):
+        github.run_gh_write_command(
+            ["gh", "issue", "comment", "9", "--body", "x"],
+            command_runner=fake_run, timeout=30,
+        )
+    assert len(calls) == 1
+
+
+def test_a_tick_whose_claim_read_times_out_ends_without_a_traceback(
+    monkeypatch, tmp_path, caplog, capsys,
+):
+    """The traceback scene (Issue #2558): a claim-time read exhausts its
+    retries. The tick logs ONE structured line, exits 0 like the claim
+    fail-open path, and prints no traceback; the Issue was never claimed,
+    so the next tick starts normally."""
+    prompts = tmp_path / "prompts"
+    prompts.mkdir()
+    for name in ("prompt.md", "prompt_review.md"):
+        (prompts / name).write_text("prompt", encoding="utf-8")
+    config = tmp_path / "orbi.toml"
+    config.write_text('source_repos = ["owner/repo"]\n', encoding="utf-8")
+    issue = {
+        "number": 12, "title": "task", "body": "body",
+        "labels": [{"name": "ai-ready"}],
+    }
+    monkeypatch.setitem(
+        claim.__dict__, "pick_next_delivery",
+        lambda *args, **kwargs: ("owner/repo", issue, None),
+    )
+
+    def timed_out(command, **kwargs):
+        raise subprocess.TimeoutExpired(command, kwargs.get("timeout"))
+
+    monkeypatch.setattr(seam, "run_command", timed_out)
+    monkeypatch.setattr(runner.time, "sleep", lambda _: None)
+    with caplog.at_level(logging.ERROR):
+        assert runner.main(["--config", str(config)]) == 0
+
+    captured = capsys.readouterr()
+    assert "Traceback" not in captured.err
+    assert caplog.text.count("claim_read_failed") == 1
+    assert "issue=12" in caplog.text
+
+
+def test_a_rate_limited_claim_read_keeps_the_rate_limit_tick_ending(
+    monkeypatch, tmp_path, caplog,
+):
+    """A primary rate limit is NOT a claim read failure: it keeps the
+    dedicated tick ending of Issue #2482 and never writes a claim line."""
+    prompts = tmp_path / "prompts"
+    prompts.mkdir()
+    for name in ("prompt.md", "prompt_review.md"):
+        (prompts / name).write_text("prompt", encoding="utf-8")
+    config = tmp_path / "orbi.toml"
+    config.write_text('source_repos = ["owner/repo"]\n', encoding="utf-8")
+    issue = {
+        "number": 12, "title": "task", "body": "body",
+        "labels": [{"name": "ai-ready"}],
+    }
+    monkeypatch.setitem(
+        claim.__dict__, "pick_next_delivery",
+        lambda *args, **kwargs: ("owner/repo", issue, None),
+    )
+
+    def rate_limited(command, **kwargs):
+        raise gh_rate_limit.GitHubRateLimited(
+            1, command, status=403, ratelimit_remaining=0,
+            reset=1900000000,
+        )
+
+    monkeypatch.setattr(seam, "run_command", rate_limited)
+    with caplog.at_level(logging.WARNING):
+        assert runner.main(["--config", str(config)]) == 0
+    assert "claim_read_failed" not in caplog.text
+    assert "github_rate_limited" in caplog.text

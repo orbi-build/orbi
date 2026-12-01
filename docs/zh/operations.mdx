@@ -468,6 +468,7 @@ journalctl --user -u orbi@1.service -u orbi@2.service | grep e07383c2
 | `fresh_claim_route` | 产出本次领取的就绪扫描路线 |
 | `foreign_pr_ignored` | 分支查询忽略了一个跨仓库 PR |
 | `claim_yield` | 领取让位给并发的领取者 |
+| `claim_read_failed` | 领取阶段的 GitHub 读取失败（fail open，下一个 tick 重试） |
 | `restart_scan_skipped` | 跳过了一个在途的 `ai-in-progress` Issue：本部署没有它的 worktree + run state 文件——该 run 由另一个部署启动（Issue #2256），或本部署在认领后、建出 worktree 前被中断（#2332） |
 | `clarify_needs_detail` | 薄 ticket 闸门中止领取：缺失项已写在 Issue 上 |
 | `clarify_already_stopped` | 薄 ticket 闸门遇到未改动、已中止过的正文：不再调用模型、不发评论、不发通知 |

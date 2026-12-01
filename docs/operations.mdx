@@ -563,6 +563,7 @@ registry — in both directions (a name only in code or only in docs fails
 | `fresh_claim_route` | which ready-claim scan produced the pickup |
 | `foreign_pr_ignored` | a cross-repository PR was ignored in a branch lookup |
 | `claim_yield` | the claim was yielded to a concurrent claimant |
+| `claim_read_failed` | a claim-time GitHub read could not complete (fail open, the next tick retries) |
 | `restart_scan_skipped` | an in-flight `ai-in-progress` Issue was skipped: this deployment holds no worktree + run state file for it — another deployment started the run (Issue #2256), or this deployment's claim was interrupted before the worktree existed (#2332) |
 | `clarify_needs_detail` | the thin-ticket gate stopped the claim: the missing pieces are on the Issue |
 | `clarify_already_stopped` | the thin-ticket gate saw an unchanged, already-stopped body: no model call, comment or notification |
