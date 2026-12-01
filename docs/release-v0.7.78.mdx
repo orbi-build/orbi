@@ -1,0 +1,41 @@
+---
+title: "v0.7.78 release (latest)"
+description: "Orbi v0.7.78 release notes: The self-hosted e2e workflow fails the whole job when one engine tick exits non-zero, instead of carrying and 1 more change."
+---
+
+`v0.7.78` was published 2026-12-01T05:54:28Z as the GitHub Release [v0.7.78](https://github.com/orbi-build/orbi/releases/tag/v0.7.78) (release task: Issue #2560).
+
+## Tag state (verified against origin)
+
+| Ref | Object | Points at |
+|---|---|---|
+| `v0.7.78` | annotated tag `bd066e1b28d014f7eecfe32eb3c0c564bfa61f3d` | commit `3214e2c1c81eb4f23c58bc58e02613b6d7440e34` |
+
+## Release notes
+
+## Changelog
+
+### Deployment and operations
+
+- The self-hosted e2e workflow fails the whole job when one engine tick exits non-zero, instead of carrying on like the timer would ([Issue #2559](https://github.com/orbi-build/orbi/issues/2559); [PR #2563](https://github.com/orbi-build/orbi/pull/2563))
+
+### Bug fixes
+
+- A read-only gh call that times out ends the whole tick with a traceback instead of being retried as a transient failure ([Issue #2558](https://github.com/orbi-build/orbi/issues/2558); [PR #2562](https://github.com/orbi-build/orbi/pull/2562))
+
+## Contributors
+
+<a href="https://github.com/orbi-build"><img src="https://avatars.githubusercontent.com/in/4897724?v=4&s=48" width="32" height="32" alt="orbi-build" /></a>
+
+- tag: `v0.7.78`
+- release commit: `3214e2c1c81eb4f23c58bc58e02613b6d7440e34`
+- release task: Issue #2560
+
+## Tests
+
+- release tests gated by GitHub Actions CI on the release commit 3214e2c1c81eb4f23c58bc58e02613b6d7440e34 (the #268 CI-wait gate; no local test execution)
+
+
+Released by [Orbi](https://orbi.build/?ref=prfoot-orbi-build)
+
+[![Download Orbi](https://a.fsdn.com/con/app/sf-download-button)](https://sourceforge.net/projects/orbi/files/v0.7.78/v0.7.78%20source%20code.zip/download)
