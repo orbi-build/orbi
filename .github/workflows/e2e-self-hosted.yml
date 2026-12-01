@@ -46,7 +46,6 @@ jobs:
           - os: macos-15
             task_repo: orbi-build/orbi-e2e-macos
     env:
-      ORBI_HOME: ${{ runner.temp }}/orbi-home
       TASK_REPO: ${{ matrix.task_repo }}
       DEEPSEEK_API_KEY: ${{ secrets.E2E_DEEPSEEK_API_KEY }}
     steps:
@@ -60,6 +59,11 @@ jobs:
           E2E_APP_PRIVATE_KEY: ${{ secrets.E2E_APP_PRIVATE_KEY }}
         run: |
           set -euo pipefail
+          # ORBI_HOME is exported from a STEP: the `runner` context does not
+          # exist in a job-level `env`, and GitHub rejects the whole file at
+          # dispatch (Issue #2554). $GITHUB_ENV carries the value to every
+          # later step.
+          echo "ORBI_HOME=$RUNNER_TEMP/orbi-home" >> "$GITHUB_ENV"
           missing=0
           for name in E2E_DEEPSEEK_API_KEY E2E_APP_ID E2E_APP_PRIVATE_KEY; do
             if [ -z "${!name}" ]; then

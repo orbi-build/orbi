@@ -130,6 +130,27 @@ def test_missing_secret_fails_the_first_step_and_names_it():
         assert name in text, f"the workflow must reference the {name} secret"
 
 
+def test_orbi_home_is_exported_from_a_step_not_the_job_env():
+    # Issue #2554: the `runner` context is not available in a job-level
+    # `env` — GitHub rejected the whole file at dispatch with
+    # "Unrecognized named-value: 'runner'". A step exports it through
+    # $GITHUB_ENV, which every later step sees.
+    job = job_of(load_workflow())
+    env = job.get("env") or {}
+    assert "ORBI_HOME" not in env, (
+        f"ORBI_HOME must not live in the job-level env, got: {env!r}"
+    )
+    for name, value in env.items():
+        assert "runner." not in str(value), (
+            f"the runner context is not available in job-level env {name!r}: "
+            f"{value!r}"
+        )
+    commands = "\n".join(run_commands(load_workflow()))
+    assert 'echo "ORBI_HOME=$RUNNER_TEMP/orbi-home" >> "$GITHUB_ENV"' in commands, (
+        "a step must export ORBI_HOME through $GITHUB_ENV"
+    )
+
+
 def test_job_budget_and_installation_token_scope():
     job = job_of(load_workflow())
     assert job.get("timeout-minutes") == BUDGET_MINUTES, (
