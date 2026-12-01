@@ -86,7 +86,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          tag=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/cli/cli/releases/latest)
+          # Bounded network waits (Issue #95): the shim below does not exist
+          # yet, and a stalled TLS connection to the release CDN must fail
+          # THIS step instead of consuming the 45-minute job budget unnamed.
+          tag=$(curl -fsSL --max-time 60 -o /dev/null -w '%{url_effective}' https://github.com/cli/cli/releases/latest)
           version="${tag##*/}"
           version="${version#v}"
           case "$RUNNER_OS-$RUNNER_ARCH" in
@@ -99,7 +102,7 @@ jobs:
               ;;
           esac
           archive="$RUNNER_TEMP/$asset"
-          curl -fsSL "https://github.com/cli/cli/releases/download/v${version}/${asset}" -o "$archive"
+          curl -fsSL --max-time 300 "https://github.com/cli/cli/releases/download/v${version}/${asset}" -o "$archive"
           mkdir -p "$RUNNER_TEMP/gh"
           if [ "$RUNNER_OS" = "Linux" ]; then
             tar -xzf "$archive" -C "$RUNNER_TEMP/gh"
@@ -119,7 +122,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          echo "$HOME/.local/bin:$HOME/.npm-global/bin" >> "$GITHUB_PATH"
+          # $GITHUB_PATH takes ONE path per line; a colon-joined list would be
+          # a single non-existent directory.
+          printf '%s\n' "$HOME/.local/bin" "$HOME/.npm-global/bin" >> "$GITHUB_PATH"
           mkdir -p "$RUNNER_TEMP/orbi-timeout-bin"
           cat > "$RUNNER_TEMP/orbi-timeout-bin/timeout" <<'SH'
           #!/bin/sh
