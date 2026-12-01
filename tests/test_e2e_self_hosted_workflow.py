@@ -13,7 +13,9 @@ one of the three secrets or the 45-minute budget drifts, when the install step
 stops installing exactly this commit on the token-only path, when a named step
 disappears, or when the docs stop stating the hosted-macOS boundary.
 """
+import os
 import re
+import subprocess
 from pathlib import Path
 
 import yaml
@@ -329,4 +331,102 @@ def test_docs_state_what_the_hosted_macos_job_proves_and_does_not():
     assert "real Mac hardware" in en
     assert "GUI 会话" in zh and "真实 Mac 硬件" in zh, (
         "the Chinese page must carry the same hosted-macOS boundary"
+    )
+
+
+# Issue #2559: one engine tick exiting non-zero must not end the job. A
+# deployment's timer runs the next tick regardless; the job's verdict stays
+# on the Issue labels, the release and the 45-minute budget. The test runs
+# the delivery step's real script with a stubbed PATH: `orbi` fails once and
+# then succeeds, `gh` only reports ai-merged/released after that success, and
+# `timeout` is a pass-through (vanilla macOS has none, Issue #868).
+TICK_STUB = """#!/bin/sh
+state="$STUB_STATE"
+if [ ! -f "$state/tick-failed" ]; then
+  : > "$state/tick-failed"
+  echo "stub engine tick failed (network)" >&2
+  exit 1
+fi
+: > "$state/merged"
+exit 0
+"""
+
+GH_STUB = """#!/bin/sh
+state="$STUB_STATE"
+case "$1 $2" in
+  "issue list") exit 0 ;;
+  "issue create")
+    n=$(( $(cat "$state/creates" 2>/dev/null || echo 0) + 1 ))
+    echo "$n" > "$state/creates"
+    echo "https://github.com/orbi-build/orbi-e2e-linux/issues/$((10 + n))"
+    ;;
+  "issue edit") exit 0 ;;
+  "issue view")
+    if [ "$3" = "11" ] && [ -f "$state/merged" ]; then
+      echo ai-merged
+    else
+      echo ai-ready
+    fi
+    ;;
+  "release view")
+    [ -f "$state/merged" ] || exit 1
+    ;;
+  "api "*)
+    case "$*" in
+      *"state=all"*) exit 0 ;;
+      *milestones*) echo 1 ;;
+      *) exit 0 ;;
+    esac
+    ;;
+  *) exit 1 ;;
+esac
+"""
+
+
+def test_a_failed_tick_is_logged_and_the_loop_carries_on(tmp_path):
+    command = str(step_named(load_workflow(), "Deliver one Issue").get("run", ""))
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    state = tmp_path / "state"
+    state.mkdir()
+    (tmp_path / "home").mkdir()
+    (stubs / "timeout").write_text('#!/bin/sh\nshift\nexec "$@"\n', encoding="utf-8")
+    (stubs / "orbi").write_text(TICK_STUB, encoding="utf-8")
+    (stubs / "gh").write_text(GH_STUB, encoding="utf-8")
+    for stub in stubs.iterdir():
+        stub.chmod(0o755)
+    script = tmp_path / "deliver.sh"
+    script.write_text(command, encoding="utf-8")
+    env = {
+        **os.environ,
+        "PATH": f"{stubs}{os.pathsep}{os.environ.get('PATH', '')}",
+        # A throwaway HOME keeps a real ~/.local/bin/orbi from shadowing the stub.
+        "HOME": str(tmp_path / "home"),
+        "STUB_STATE": str(state),
+        "TASK_REPO": "orbi-build/orbi-e2e-linux",
+        "ORBI_HOME": str(tmp_path / "orbi-home"),
+        "GITHUB_RUN_NUMBER": "2559",
+        "GITHUB_RUN_ID": "1",
+        "E2E_APP_TOKEN": "stub-token",
+    }
+    result = subprocess.run(
+        ["/bin/bash", str(script)], env=env,
+        capture_output=True, text=True, timeout=120,
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, (
+        f"a failing tick aborted the delivery loop: rc={result.returncode}, "
+        f"output={output!r}"
+    )
+    assert "stub engine tick failed (network)" in output, (
+        f"the failed tick's own output must stay in the log: {output!r}"
+    )
+    assert "tick exited 1" in output, (
+        f"the failed tick's exit status must be logged: {output!r}"
+    )
+    assert (state / "merged").is_file(), (
+        f"the loop never ran a second tick after the failure: {output!r}"
+    )
+    assert "e2e passed" in output, (
+        f"the job's verdict must still come from the labels and release: {output!r}"
     )

@@ -188,7 +188,9 @@ engine ticks itself; file a small fix Issue and a release ticket in a fresh
 `v0.<run>` milestone in `orbi-build/orbi-e2e-linux` /
 `orbi-build/orbi-e2e-macos`, then tick until the fix is `ai-merged` and the
 release exists (failing on `ai-blocked`, `ai-needs-detail` or the 45-minute
-budget); and close the run's milestone.
+budget; a tick that exits non-zero is logged with its exit status and the loop
+carries on to the next tick, the way the timer would); and close the run's
+milestone.
 
 On hosted macOS this proves the real self-hosted path on the runner: the
 install, `orbi setup` including the launchd agent it installs, and a real

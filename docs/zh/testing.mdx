@@ -156,7 +156,8 @@ systemd timer / launchd agent，由 job 自己驱动 tick；在
 `orbi-build/orbi-e2e-linux` / `orbi-build/orbi-e2e-macos` 的新
 `v0.<run>` milestone 里提交一个小修复 Issue 和 release ticket，然后 tick
 到修复 `ai-merged` 且 release 存在（遇到 `ai-blocked`、
-`ai-needs-detail` 或 45 分钟预算即失败）；最后关闭该 milestone。
+`ai-needs-detail` 或 45 分钟预算即失败；tick 以非零状态退出时记录其退出
+状态并继续下一个 tick，与 timer 的行为一致）；最后关闭该 milestone。
 
 在 hosted macOS 上，它证明 runner 上真实的自托管路径：安装、包含所安装
 launchd agent 的 `orbi setup`，以及针对真实 GitHub、真实模型的完整
