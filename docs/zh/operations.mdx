@@ -662,9 +662,9 @@ journalctl --user -u orbi@1.service -u orbi@2.service | grep e07383c2
 | `worktree_reclaim_failed` | worktree 回收的一步失败（旁路；扫描继续） |
 | `branches_reclaimed` | 批量删除了已合并 PR 的远端交付分支 |
 | `branch_reclaim_failed` | 远端分支回收的一步失败（旁路；扫描继续） |
-| `delivery_branch_synced` | 本地交付分支已吸收远端分支已有的提交（Issue #2273） |
-| `delivery_branch_merge_conflict` | 远端已有的交付分支改动与本轮工作冲突，合并已回滚（Issue #2273） |
-| `delivery_branch_push_rejected` | 交付分支在本轮之外被改动，推送被拒绝（Issue #2273） |
+| `delivery_branch_synced` | 本地交付分支已吸收远端分支已有的提交：推送被拒后，Runner 取回该分支、合并这些提交并重推一次，交付自行继续（Issue #2273、#2530） |
+| `delivery_branch_merge_conflict` | 别人推到交付分支上的提交与本轮工作冲突，合并已回滚，交付停下由人决定保留哪边的改动（Issue #2273、#2530） |
+| `delivery_branch_push_rejected` | 交付分支推送被拒。若分支在 GitHub 上多了提交（有人点了「Update branch」，或在取回与推送之间又被推进），Runner 合并后重推（`delivery_branch_synced`）；同一轮再次被拒则等下一轮。没有可合并的提交时（仓库规则或受保护分支拒绝），交付按该原因停下（Issue #2273、#2530） |
 | `delivery_branch_deleted` | 交付的远端 head 分支已删除（合并清理，或 `cancel` 已确认的清理，Issue #2337） |
 | `delivery_branch_delete_failed` | 已合并交付的远端 head 分支删除失败（旁路；合并已经落地——`cancel` 被拒绝时改为失败的回答步骤，Issue #2337） |
 | `worktrees_exclude_added` | 一个 worktrees 路径已加入本地 git exclude |
