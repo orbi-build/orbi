@@ -192,18 +192,35 @@ if [ ! -e orbi.toml ]; then
   cp src/orbi/example_config.toml orbi.toml
 fi
 
+# The unattended form names the task-pool repository in ORBI_TASK_REPO
+# (CI, provisioning scripts). It never opens /dev/tty — not even to probe
+# it: there is no terminal, and the pass to setup must not try to redirect
+# from one (Issue #2525).
+if [ -n "${ORBI_TASK_REPO:-}" ]; then
+  unattended=1
+else
+  unattended=0
+fi
+
 # The example intentionally uses placeholders. Collect the first task-pool
-# repo before setup validates GitHub access; read from the terminal because
-# stdin is the installer itself in a curl | bash invocation.
+# repo before setup validates GitHub access. Without ORBI_TASK_REPO read it
+# from the terminal, because stdin is the installer itself in a curl | bash
+# invocation.
 if grep -q 'OWNER/PILOT-REPO' orbi.toml; then
-  # Open the terminal instead of testing `-r`: the device node is
-  # world-readable with or without a controlling terminal (Issue #322).
-  if ! { : </dev/tty; } 2>/dev/null; then
-    printf 'orbi install: cannot collect the GitHub repository without a terminal\n' >&2
-    exit 1
+  if [ "$unattended" = 1 ]; then
+    source_repo="$ORBI_TASK_REPO"
+    printf 'orbi install: task-pool repository from ORBI_TASK_REPO: %s\n' \
+      "$source_repo" >&2
+  else
+    # Open the terminal instead of testing `-r`: the device node is
+    # world-readable with or without a controlling terminal (Issue #322).
+    if ! { : </dev/tty; } 2>/dev/null; then
+      printf 'orbi install: cannot collect the GitHub repository without a terminal\n' >&2
+      exit 1
+    fi
+    printf 'GitHub task-pool repository (OWNER/REPO): ' >&2
+    IFS= read -r source_repo </dev/tty
   fi
-  printf 'GitHub task-pool repository (OWNER/REPO): ' >&2
-  IFS= read -r source_repo </dev/tty
   if [[ ! "$source_repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
     printf 'orbi install: invalid GitHub repository: %s\n' "$source_repo" >&2
     exit 1
@@ -232,4 +249,11 @@ fi
 # uv's tool bin directory may not be in PATH in the shell running curl|bash.
 export PATH="$HOME/.local/bin:$PATH"
 printf 'orbi install: starting interactive setup\n' >&2
-orbi setup </dev/tty
+# The unattended form runs setup with the installer's own stdin: there is
+# no terminal, and redirecting /dev/tty would abort the last step with
+# bash's own open error. The typed path keeps its terminal stdin.
+if [ "$unattended" = 1 ]; then
+  orbi setup
+else
+  orbi setup </dev/tty
+fi

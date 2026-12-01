@@ -22,6 +22,14 @@ config, and starts the interactive setup:
 curl -LsSf https://raw.githubusercontent.com/orbi-build/orbi/main/install.sh | bash
 ```
 
+Unattended installs (CI, provisioning scripts) have no terminal to answer the
+task-pool repository prompt: name it in `ORBI_TASK_REPO` on the shell that
+runs the installer. The variable goes on `bash`, not on `curl`:
+
+```bash
+curl -LsSf https://raw.githubusercontent.com/orbi-build/orbi/main/install.sh | ORBI_TASK_REPO=OWNER/REPO bash
+```
+
 For a reviewable alternative to `curl | bash`, download and inspect first:
 
 ```bash
