@@ -13,6 +13,7 @@ one of the three secrets or the 45-minute budget drifts, when the install step
 stops installing exactly this commit on the token-only path, when a named step
 disappears, or when the docs stop stating the hosted-macOS boundary.
 """
+import re
 from pathlib import Path
 
 import yaml
@@ -193,6 +194,46 @@ def test_workflow_installs_a_gh_that_meets_the_setup_floor():
     assert "gh_${version}_linux_amd64.tar.gz" in commands
     assert "gh_${version}_macOS_arm64.zip" in commands
     assert "$GITHUB_PATH" in commands
+
+
+def runner_os_case_arms(text: str) -> list[str]:
+    """Every arm of every `case "$RUNNER_OS-…"` block, in file order."""
+    arms: list[str] = []
+    in_case = False
+    for line in text.splitlines():
+        if not in_case:
+            in_case = re.search(r'case\s+"\$RUNNER_OS-[^"]*"\s+in\b', line) is not None
+            continue
+        if re.match(r"^\s*esac\b", line):
+            in_case = False
+            continue
+        match = re.match(r"^\s*([A-Za-z0-9_.*-]+)\)", line)
+        if match:
+            arms.append(match.group(1))
+    return arms
+
+
+def test_gh_install_case_arms_use_the_github_runner_os_names():
+    # Issue #2556: GitHub sets RUNNER_OS to Linux / Windows / macOS — never
+    # Darwin. The macOS arms said Darwin-ARM64 / Darwin-X64, so the hosted
+    # macOS job fell into *) and failed with "unsupported runner: macOS-ARM64"
+    # (run 46565153968) before the gh install completed.
+    text = WORKFLOW_FILE.read_text(encoding="utf-8")
+    arms = runner_os_case_arms(text)
+    assert arms, 'the gh install must pick its asset with case "$RUNNER_OS-…"'
+    assert {"macOS-ARM64", "macOS-X64"} <= set(arms), (
+        f"the macOS arms must be the RUNNER_OS name, got: {arms!r}"
+    )
+    for arm in arms:
+        if arm == "*":
+            continue
+        assert arm.startswith(("Linux-", "macOS-")), (
+            f"case arm {arm!r} cannot match a GitHub runner: RUNNER_OS is "
+            f"Linux, Windows or macOS, never Darwin; arms: {arms!r}"
+        )
+    assert '"Darwin"' not in text, (
+        "RUNNER_OS is never Darwin: the comparisons must use macOS"
+    )
 
 
 def test_install_step_installs_this_commit_on_the_token_only_path():
