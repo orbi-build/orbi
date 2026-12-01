@@ -1,0 +1,71 @@
+---
+title: "v0.7.77 发布（最新）"
+description: "Orbi v0.7.77 发布说明：One launcher for every model session (environment, logs, watch)，另有 21 项改动。"
+---
+
+`v0.7.77` 于 2026-12-01T04:03:51Z 发布为 GitHub Release [v0.7.77](https://github.com/orbi-build/orbi/releases/tag/v0.7.77)（release task：Issue #2495）。
+
+## Tag 状态（对 origin 验证）
+
+| Ref | 对象 | 指向 |
+|---|---|---|
+| `v0.7.77` | 注解 tag `4dea305c9da3128dde926cfe98cc03fcadfab678` | 提交 `3972b06eb2409352d0a0890dbaec2d30f825a814` |
+
+## Release notes
+
+## Changelog
+
+### Features
+
+- One launcher for every model session (environment, logs, watch) ([Issue #2391](https://github.com/orbi-build/orbi/issues/2391); [PR #2534](https://github.com/orbi-build/orbi/pull/2534))
+- One resolver for a repository's effective dispatch_label and active_milestone ([Issue #2396](https://github.com/orbi-build/orbi/issues/2396); [PR #2538](https://github.com/orbi-build/orbi/pull/2538))
+- One module for task worktrees; no global git worktree prune on the delivery path ([Issue #2397](https://github.com/orbi-build/orbi/issues/2397); [PR #2539](https://github.com/orbi-build/orbi/pull/2539))
+- One timestamp helper; steering compares parsed times ([Issue #2398](https://github.com/orbi-build/orbi/issues/2398); [PR #2540](https://github.com/orbi-build/orbi/pull/2540))
+- One version-file detector; an API failure is not reported as a missing version file ([Issue #2402](https://github.com/orbi-build/orbi/issues/2402); [PR #2542](https://github.com/orbi-build/orbi/pull/2542))
+- One missing-config message for orbi and the runner ([Issue #2403](https://github.com/orbi-build/orbi/issues/2403); [PR #2544](https://github.com/orbi-build/orbi/pull/2544))
+- One version-string parser; each caller keeps its own accept policy ([Issue #2404](https://github.com/orbi-build/orbi/issues/2404); [PR #2545](https://github.com/orbi-build/orbi/pull/2545))
+- Normalizing a comment author's login has one implementation: a comment authored app/orbi-build and one authored orbi-build[bot] are both recognized as the runner's own by comment trust, clarify stop, claim race and PR feedback. ([Issue #2408](https://github.com/orbi-build/orbi/issues/2408); [PR #2548](https://github.com/orbi-build/orbi/pull/2548))
+- Deciding whether a comment is Orbi's own output and which kind it is has one implementation in a low-level module with no business dependencies, used by every caller, so a maintainer's /orbi command that quotes an Orbi marker is treated as the person's command everywhere. ([Issue #2409](https://github.com/orbi-build/orbi/issues/2409); [PR #2549](https://github.com/orbi-build/orbi/pull/2549))
+
+### Reliability and recovery
+
+- Every lifecycle label change goes through apply_label_patch ([Issue #2395](https://github.com/orbi-build/orbi/issues/2395); [PR #2535](https://github.com/orbi-build/orbi/pull/2535))
+- Rewriting a state block inside an Orbi comment has one implementation in a low-level module with no business dependencies, used by every recovery scan, so a block whose JSON spacing or key order differs from the current renderer is still updated and the recovery state no longer stays waiting. ([Issue #2410](https://github.com/orbi-build/orbi/issues/2410); [PR #2550](https://github.com/orbi-build/orbi/pull/2550))
+- With the human-review gate on, the resume scan judges a per-repository base branch against the host base branch and skips a delivery the review round would review ([Issue #2522](https://github.com/orbi-build/orbi/issues/2522); [PR #2531](https://github.com/orbi-build/orbi/pull/2531))
+- A task worktree registration whose .git is missing cannot be removed without the old global prune, so re-queuing that Issue ends ai-blocked ([Issue #2541](https://github.com/orbi-build/orbi/issues/2541); [PR #2543](https://github.com/orbi-build/orbi/pull/2543))
+
+### Deployment and operations
+
+- The installer takes the task-pool repository from ORBI_TASK_REPO, so it installs without a terminal (unattended installs, hosted macOS CI) ([Issue #2525](https://github.com/orbi-build/orbi/issues/2525); [PR #2551](https://github.com/orbi-build/orbi/pull/2551))
+- Twice a day, the full self-hosted flow (install, setup, delivery to merge, release) runs on main's current commit on hosted Linux and macOS ([Issue #2526](https://github.com/orbi-build/orbi/issues/2526); [PR #2552](https://github.com/orbi-build/orbi/pull/2552))
+- The self-hosted e2e workflow's macOS job stops at the gh install: RUNNER_OS is macOS, not Darwin ([Issue #2556](https://github.com/orbi-build/orbi/issues/2556); [PR #2557](https://github.com/orbi-build/orbi/pull/2557))
+
+### Observability
+
+- Reading an Issue's comments has one implementation in the low-level GitHub module: every comment reader (progress publisher, comment trust, steering) reads a comment list spanning more than one REST page completely and identically. ([Issue #2406](https://github.com/orbi-build/orbi/issues/2406); [PR #2546](https://github.com/orbi-build/orbi/pull/2546))
+- Posting and editing an Orbi comment has one implementation: every path (status, progress, runner health, slash-command receipt) uses the shared formatting (secret redaction and runner fingerprint), write retry and duplicate check. ([Issue #2407](https://github.com/orbi-build/orbi/issues/2407); [PR #2547](https://github.com/orbi-build/orbi/pull/2547))
+
+### Documentation
+
+- docs: a rejected delivery-branch push is merged and pushed again (#2530) ([PR #2553](https://github.com/orbi-build/orbi/pull/2553))
+
+### Bug fixes
+
+- A delivery-branch delete refused with 422 (protected branch or ruleset) is reported as already deleted, and a cancel closes the Issue with the branch still present ([Issue #2524](https://github.com/orbi-build/orbi/issues/2524); [PR #2532](https://github.com/orbi-build/orbi/pull/2532))
+- A delivery-branch push rejected because the branch moved on GitHub stops the delivery for a person instead of fetching, merging and pushing again ([Issue #2530](https://github.com/orbi-build/orbi/issues/2530); [PR #2533](https://github.com/orbi-build/orbi/pull/2533))
+- The self-hosted e2e workflow does not parse: runner.temp in a job-level env, so no scheduled or manual run ever starts ([Issue #2554](https://github.com/orbi-build/orbi/issues/2554); [PR #2555](https://github.com/orbi-build/orbi/pull/2555))
+
+## Contributors
+
+<a href="https://github.com/orbi-build"><img src="https://avatars.githubusercontent.com/in/4897724?v=4&s=48" width="32" height="32" alt="orbi-build" /></a>
+
+- tag: `v0.7.77`
+- release commit: `3972b06eb2409352d0a0890dbaec2d30f825a814`
+- release task: Issue #2495
+
+## Tests
+
+- release tests gated by GitHub Actions CI on the release commit 3972b06eb2409352d0a0890dbaec2d30f825a814 (the #268 CI-wait gate; no local test execution)
+
+
+Released by [Orbi](https://orbi.build/?ref=prfoot-orbi-build)
