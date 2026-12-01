@@ -310,7 +310,17 @@ jobs:
               exit 1
             fi
 
+            # A failed tick is not a failed delivery: in a deployment the
+            # timer simply runs the next tick (Issue #2559). Capture the exit
+            # status, log it with the tick's output, and carry on; the
+            # verdict above stays on the labels, the release and the budget.
+            set +e
             timeout 1800 orbi --config "$ORBI_CONFIG"
+            tick_status=$?
+            set -e
+            if [ "$tick_status" -ne 0 ]; then
+              echo "orbi tick exited $tick_status; carrying on to the next tick" >&2
+            fi
           done
 
       # Step 4 of the run: close the run's milestone.
