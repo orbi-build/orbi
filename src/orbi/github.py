@@ -111,6 +111,22 @@ def _is_readonly_gh_command(command: list[str]) -> bool:
     return (command[1], command[2]) in GH_READ_SUBCOMMANDS
 
 
+class GitHubRequestTimedOut(gh_response.GitHubRequestFailed):
+    """A gh request that timed out on every attempt (Issue #2558)."""
+
+    def __str__(self) -> str:
+        return str(self.stderr)
+
+
+def _timeout_failure(
+    exc: subprocess.TimeoutExpired, command: list[str],
+) -> GitHubRequestTimedOut:
+    """The structured read failure one exhausted gh read timeout raises."""
+    detail = (f"gh: command timed out after {exc.timeout} seconds"
+              if exc.timeout is not None else "gh: command timed out")
+    return GitHubRequestTimedOut(1, list(command), stderr=detail)
+
+
 def run_gh_read_command(
     command: list[str], *, cwd: Path | None = None,
     timeout: int | None = None,
@@ -148,6 +164,16 @@ def run_gh_read_command(
             if failure_log_level != logging.ERROR:
                 kwargs["failure_log_level"] = failure_log_level
             return gh_response.response_parts(execute(command, **kwargs))[2]
+        except subprocess.TimeoutExpired as exc:
+            # A read that timed out received no response: retrying it is
+            # safe and it is the same transient failure a stalled network
+            # produces (Issue #2558). A non-read command is never
+            # retried — its side effect may already have happened.
+            failure = _timeout_failure(exc, command)
+            detail = str(failure.stderr)
+            retryable = _is_readonly_gh_command(command)
+            if attempt >= GH_READ_MAX_ATTEMPTS or not retryable:
+                raise failure from exc
         except subprocess.CalledProcessError as exc:
             detail = (exc.stderr or "").strip()
             failure = gh_response.failed_request(exc)

@@ -239,7 +239,7 @@ from orbi.github import (
     parse_paginated_issue_array,
 )
 from orbi.github_feedback import check_summaries, pr_delivery_status
-from orbi import gh_rate_limit
+from orbi import gh_rate_limit, gh_response
 from orbi import check_permission
 from orbi.checks import classify_checks
 from orbi.gitops import (
@@ -1528,7 +1528,21 @@ def process_issue(issue: dict, config: config_domain.RunnerConfig, source_repo: 
     task_handler = _TASK_TYPE_DISPATCH.get(ticket_scene)
     if task_handler is not None:
         return task_handler(issue, config, source_repo)
-    facts = _gather_claim_facts(issue, config, source_repo, repo_policy)
+    try:
+        facts = _gather_claim_facts(issue, config, source_repo, repo_policy)
+    except gh_rate_limit.GitHubRateLimited:
+        # The primary rate limit keeps its own tick ending (Issue #2482).
+        raise
+    except gh_response.GitHubRequestFailed as exc:
+        # A failed claim-time read is the same fail-open the claim scans
+        # already apply: the Issue is never claimed, the next tick retries
+        # it, and the tick ends with ONE structured line instead of a
+        # traceback (Issue #2558).
+        event(
+            "claim_read_failed", level=logging.ERROR, issue=number,
+            reason=failure_detail(exc),
+        )
+        return IssueResult("claim-read-failed", None)
     delivery = facts.classify_scene()
     handler = _DELIVERY_DISPATCH.get(delivery)
     if handler is None:
