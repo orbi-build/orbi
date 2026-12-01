@@ -39,7 +39,7 @@ from orbi.config import RunnerConfig
 from orbi.github import (
     authenticated_github_login,
     has_in_progress_label,
-    strip_bot_suffix,
+    normalize_login,
 )
 from orbi.gitops import stable_branch_exists
 from orbi.journal import event
@@ -76,13 +76,13 @@ def _author_login(comment: dict) -> str | None:
 
 
 def _comment_account(comment: dict) -> str:
-    """The account that wrote the comment, [bot] suffix normalized.
+    """The account that wrote the comment, login normalized.
 
     Both readers hand this only comments carrying an author login: the
     trusted mode refuses one without it (comment_is_trusted) and the
     untrusted mode filters on `_author_login`.
     """
-    return strip_bot_suffix(comment["author"]["login"])
+    return normalize_login(comment["author"]["login"])
 
 
 def other_executor_live_started(
@@ -145,7 +145,7 @@ def other_executor_live_started(
         # Nobody started: there is nothing to compare and no reason to
         # read the local identity at all (the common, uncontended claim).
         return None
-    own = strip_bot_suffix(authenticated_github_login())
+    own = normalize_login(authenticated_github_login())
     return next(
         (comment for account, comment in live.items() if account != own),
         None,

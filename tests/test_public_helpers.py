@@ -46,7 +46,7 @@ PUBLIC_HELPERS = {
     "github": {
         "pr_number",
         "authenticated_github_login",
-        "strip_bot_suffix",
+        "normalize_login",
     },
     # The Epic child outcomes moved with the verification (Issue #2356):
     # both sweeps and the runner read them from this one owner.

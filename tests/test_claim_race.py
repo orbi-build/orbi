@@ -120,6 +120,22 @@ def test_a_bot_suffixed_own_login_is_not_another_executor(github_state):
     assert _scan(github_state, rest=True) is None
 
 
+@pytest.mark.parametrize("rest", [False, True])
+def test_an_app_prefixed_own_login_is_not_another_executor(
+    github_state, rest,
+):
+    """The issue view's app/ prefix names the local account (Issue #2408).
+
+    The credential's login carries the [bot] suffix; the same account's
+    comments can arrive as app/<login>. Both are this executor, in the
+    GraphQL shape and in the REST (user.login) shape.
+    """
+    github_state.comment(5, _started_body("aaaa1111"),
+                         login="app/selfhosted")
+    github_state.login = "selfhosted[bot]"
+    assert _scan(github_state, rest=rest) is None
+
+
 # --- the list order is the timeline ---------------------------------------
 
 

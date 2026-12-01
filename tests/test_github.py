@@ -616,6 +616,36 @@ def test_pr_feedback_normalizes_rest_inline_shape_and_graphql_review_shape(
     assert "untrusted injection" not in block
 
 
+def test_normalize_login_maps_every_github_payload_shape():
+    """One normalization for the three shapes GitHub reports (Issue #2408).
+
+    REST's user.login keeps the App's [bot] suffix, a GraphQL author.login
+    drops it, and the issue view author field carries the app/ prefix. All
+    of them name the same credential, so every author comparison reads this
+    one function.
+    """
+    for spelling in (
+        "orbi-build", "orbi-build[bot]", "app/orbi-build",
+        "app/orbi-build[bot]",
+    ):
+        assert github.normalize_login(spelling) == "orbi-build"
+
+
+def test_pr_feedback_excludes_both_delivery_identity_spellings(permissions):
+    """The delivery account is excluded under either spelling and shape.
+
+    REST (user.login) keeps the [bot] suffix, the issue view carries the
+    app/ prefix, and a GraphQL feedback item (author.login) may drop the
+    suffix; all are the delivery identity (Issue #2408).
+    """
+    feedback = github_feedback.normalize_pr_feedback([
+        {"user": {"login": "orbi-bot[bot]"}, "body": "rest delivery"},
+        {"author": {"login": "app/orbi-bot"}, "body": "app delivery"},
+        {"user": {"login": "maintainer"}, "body": "human feedback"},
+    ])
+    assert [item["body"] for item in feedback] == ["human feedback"]
+
+
 def test_trusted_issue_comments_block_keeps_newest_and_states_omissions(
         permissions):
     permissions["a"] = "admin"

@@ -8,30 +8,23 @@ fingerprint, counts as a body the claim-time pre-work check already judged.
 The author rule lives here rather than beside the marker itself
 (`orbi.draft_marker`) so that module stays one file about the marker text and
 its fingerprint, and this one about the account — the same split-child rule
-`orbi.split_apply` reads, with the API's `app/<login>` prefix normalized.
+`orbi.split_apply` reads; the login normalization itself is
+`orbi.github.normalize_login`.
 """
 from __future__ import annotations
 
 import logging
 
 from orbi import draft_marker
-from orbi.github import authenticated_github_login, strip_bot_suffix
+from orbi.github import authenticated_github_login, normalize_login
 from orbi.journal import event
-
-# GitHub's view API reports an App's Issue author as "app/<login>" while the
-# same credential's comments and auth status say "<login>"/"<login>[bot]"
-# (the normalization `ticket_command.login_key` owns; repeated here because
-# that module imports `clarify`, which imports this one).
-_API_LOGIN_PREFIX = "app/"
 
 
 def _account_key(login: object) -> str | None:
     """The comparable login of one account, or None when unreadable."""
     if not isinstance(login, str) or not login:
         return None
-    if login.startswith(_API_LOGIN_PREFIX):
-        login = login[len(_API_LOGIN_PREFIX):]
-    return strip_bot_suffix(login)
+    return normalize_login(login)
 
 
 def own_draft_unchanged(issue: dict) -> bool:

@@ -849,8 +849,12 @@ class FakeGh:
             return self._api_patch(args[:index] + args[index + 2:])
         path = args[0]
         flags = self._flags(args[1:])
+        # The issue view can name an account as app/<login> (Issue #1927);
+        # GitHub answers 404 for that path, as it does for any login this
+        # token cannot see (Issue #2408).
         match = re.fullmatch(
-            r"repos/([^/]+/[^/]+)/collaborators/([^/]+)/permission", path,
+            r"repos/([^/]+/[^/]+)/collaborators/((?:app/)?[^/]+)/permission",
+            path,
         )
         if match:
             # The repository permission of one user (Issue #1806): the
