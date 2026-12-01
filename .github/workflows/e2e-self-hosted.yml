@@ -98,8 +98,8 @@ jobs:
           version="${version#v}"
           case "$RUNNER_OS-$RUNNER_ARCH" in
             Linux-X64) asset="gh_${version}_linux_amd64.tar.gz" ;;
-            Darwin-ARM64) asset="gh_${version}_macOS_arm64.zip" ;;
-            Darwin-X64) asset="gh_${version}_macOS_amd64.zip" ;;
+            macOS-ARM64) asset="gh_${version}_macOS_arm64.zip" ;;
+            macOS-X64) asset="gh_${version}_macOS_amd64.zip" ;;
             *)
               echo "unsupported runner: $RUNNER_OS-$RUNNER_ARCH" >&2
               exit 1
