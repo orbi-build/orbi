@@ -324,9 +324,34 @@ def spawn_install(
     )
 
 
-def run_install_at_a_terminal(tmp_path: Path, typed: str | None):
-    """`spawn_install` with the stubbed clone/setup contract: the
-    recorded clone arguments, the installed home and the setup marker."""
+def run_piped_install(
+    env: dict[str, str], task_repo: str, *, timeout: int = 60,
+) -> subprocess.CompletedProcess:
+    """Run the documented unattended form literally:
+
+        printf '' | ORBI_TASK_REPO=OWNER/REPO bash install.sh
+
+    The variable sits on `bash`, never on the command before the pipe.
+    `start_new_session=True` detaches the controlling terminal, so the
+    script has no /dev/tty to open — a tty read fails instead of hanging.
+    """
+    pipeline = (
+        f"printf '' | ORBI_TASK_REPO={shlex.quote(task_repo)} "
+        f"bash {shlex.quote(str(INSTALL_SH))}"
+    )
+    return subprocess.run(
+        ["/bin/bash", "-c", pipeline], env=env,
+        stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        timeout=timeout, start_new_session=True,
+    )
+
+
+def install_flow_harness(tmp_path: Path):
+    """The stubbed clone/setup contract of the repository-collection
+    scenes: the environment, the installed home, the clone log and the
+    setup marker. The scheduler stub pins Linux like the typed scenes do;
+    `orbi setup` itself is stubbed here, so these scenes are
+    platform-independent."""
     home = tmp_path / "home"
     home.mkdir()
     git_log = tmp_path / "git.log"
@@ -338,7 +363,9 @@ def run_install_at_a_terminal(tmp_path: Path, typed: str | None):
         "git": GIT_CLONE_STUB.format(log=git_log, example=EXAMPLE_CONFIG),
         "orbi": ORBI_SETUP_STUB.format(marker=setup_marker),
     }
-    bin_dir = make_stub_dir(tmp_path, stubs)
+    # The documented form runs `bash` from PATH: the stub PATH replaces
+    # the host PATH, so the real bash is linked in beside the stubs.
+    bin_dir = make_stub_dir(tmp_path, stubs, link_extra=("bash",))
     orbi_home = tmp_path / "orbi-home"
     env = {
         **os.environ,
@@ -346,12 +373,32 @@ def run_install_at_a_terminal(tmp_path: Path, typed: str | None):
         "ORBI_HOME": str(orbi_home),
         "HOME": str(home),
     }
-    result = spawn_install(env, typed)
+    return env, orbi_home, git_log, setup_marker
+
+
+def flow_result(result, orbi_home, git_log, setup_marker):
     clones = [
         line.split()[1:] for line in git_log.read_text().splitlines()
         if line.startswith("clone ")
     ]
     return result.returncode, result.stderr, orbi_home, clones, setup_marker
+
+
+def run_install_at_a_terminal(tmp_path: Path, typed: str | None):
+    """`spawn_install` with the stubbed clone/setup contract."""
+    env, orbi_home, git_log, setup_marker = install_flow_harness(tmp_path)
+    return flow_result(
+        spawn_install(env, typed), orbi_home, git_log, setup_marker,
+    )
+
+
+def run_install_with_task_repo_env(tmp_path: Path, task_repo: str):
+    """The unattended form with the stubbed clone/setup contract."""
+    env, orbi_home, git_log, setup_marker = install_flow_harness(tmp_path)
+    return flow_result(
+        run_piped_install(env, task_repo),
+        orbi_home, git_log, setup_marker,
+    )
 
 
 # Typing into the pty hangs on the hosted macos-15 runner: `read
@@ -386,6 +433,50 @@ def test_the_task_pool_repository_gets_its_own_checkout(tmp_path):
     assert f'workspace_root = "{orbi_home / "repos" / "acme"}"' in lines
     assert 'repo_dir = "."' not in lines
     assert setup_marker.read_text().strip() == "setup"
+
+
+def test_the_task_pool_repository_can_come_from_the_environment(tmp_path):
+    # Issue #2525: the unattended form `printf '' | ORBI_TASK_REPO=... bash`
+    # has no controlling terminal. The installer must do exactly what the
+    # typed answer does — clone the task-pool repository into the same
+    # path, rewrite the same orbi.toml lines, run setup — and never open
+    # /dev/tty.
+    returncode, stderr, orbi_home, clones, setup_marker = (
+        run_install_with_task_repo_env(tmp_path, "acme/widgets")
+    )
+    assert returncode == 0, stderr
+    assert "/dev/tty" not in stderr
+    task_checkout = orbi_home / "repos" / "acme" / "widgets"
+    assert clones == [
+        ["git@github.com:orbi-build/orbi.git", str(orbi_home / "src")],
+        ["git@github.com:acme/widgets.git", str(task_checkout)],
+    ]
+    config = (orbi_home / "src" / "orbi.toml").read_text(encoding="utf-8")
+    lines = config.splitlines()
+    assert '  "acme/widgets",' in lines
+    assert "OWNER/" not in config.split("\nrepo_dir", 1)[0]
+    assert f'repo_dir = "{task_checkout}"' in lines
+    assert f'deploy_home = "{orbi_home / "src"}"' in lines
+    assert f'workspace_root = "{orbi_home / "repos" / "acme"}"' in lines
+    assert 'repo_dir = "."' not in lines
+    assert setup_marker.read_text().strip() == "setup"
+
+
+def test_an_invalid_task_repo_from_the_environment_fails_like_typed(tmp_path):
+    # Acceptance 2: the same validation, message and exit code as the
+    # typed path — before any task-pool clone and before setup.
+    returncode, stderr, orbi_home, clones, setup_marker = (
+        run_install_with_task_repo_env(tmp_path, "acme")
+    )
+    assert returncode == 1
+    assert "orbi install: invalid GitHub repository: acme" in stderr
+    assert "/dev/tty" not in stderr
+    assert clones == [
+        ["git@github.com:orbi-build/orbi.git", str(orbi_home / "src")],
+    ]
+    config = (orbi_home / "src" / "orbi.toml").read_text(encoding="utf-8")
+    assert "OWNER/PILOT-REPO" in config
+    assert not setup_marker.exists()
 
 
 @_typed_terminal_linux_only
@@ -680,6 +771,30 @@ def test_install_script_exists(name):
     assert INSTALL_SH.is_file()
 
 
+def test_the_e2e_stubs_follow_the_platform_under_test():
+    # The real-setup scene must run setup's OWN platform branch: macOS
+    # CI needs launchctl (the launchd path), Linux needs the systemd
+    # stubs, and neither fakes `uname` since scheduler.detect reads
+    # platform.system() in-process.
+    linux = install_e2e_stubs("linux")
+    assert "systemctl" in linux and "loginctl" in linux
+    assert "launchctl" not in linux
+    darwin = install_e2e_stubs("darwin")
+    assert "launchctl" in darwin
+    assert "systemctl" not in darwin and "loginctl" not in darwin
+    for stubs in (linux, darwin):
+        assert "uname" not in stubs
+
+
+def test_docs_show_the_unattended_installer_form():
+    # Acceptance 5: both getting-started pages document the one-line
+    # unattended form next to the interactive one.
+    for page in ("getting-started.mdx", "zh/getting-started.mdx"):
+        text = (REPO_ROOT / "docs" / page).read_text(encoding="utf-8")
+        assert "ORBI_TASK_REPO=OWNER/REPO bash" in text, page
+        assert "ORBI_TASK_REPO" in text, page
+
+
 def test_make_stub_dir_fails_loudly_when_the_host_lacks_a_core_tool(
         tmp_path, monkeypatch):
     # A host without one of the core tools must fail the sandbox setup
@@ -750,6 +865,13 @@ esac
 exit 0
 """
 
+# The launchd side of setup (macOS CI): every launchctl query the adapter
+# makes (the gui-domain probe, print-disabled, the per-instance print,
+# enable and bootstrap) answers successfully. A `print` with no
+# `state =` line is the adapter's "not loaded yet" answer, so the setup
+# walks its own enable + bootstrap path without touching a real launchd.
+E2E_LAUNCHCTL_STUB = "#!/bin/sh\nexit 0\n"
+
 
 def make_task_pool_and_orbi_remotes(tmp_path: Path) -> Path:
     """The local GitHub the flow talks to; returns the data-plane root.
@@ -794,22 +916,29 @@ def make_task_pool_and_orbi_remotes(tmp_path: Path) -> Path:
     return remotes
 
 
-def install_e2e_stubs() -> dict[str, str]:
+def install_e2e_stubs(platform: str | None = None) -> dict[str, str]:
     """Every outside command of the install -> setup flow, stubbed or
-    local: the real `git` is linked from the host by `make_stub_dir`."""
-    return {
-        "uname": "#!/bin/sh\necho Linux\n",
+    local: the real `git`/`uname` are linked from the host by
+    `make_stub_dir`. The scheduler stub follows the platform the test
+    runs on (setup detects it with `platform.system()`), so macOS CI
+    exercises the launchd setup path instead of a faked Linux one.
+    `platform` is the test seam for both branches on any host."""
+    platform = platform or sys.platform
+    stubs = {
         "gh": E2E_GH_STUB,
-        "systemctl": E2E_SYSTEMCTL_STUB,
-        "loginctl": "#!/bin/sh\necho Linger=yes\n",
         "curl": "#!/bin/sh\nexit 0\n",
         "uv": "#!/bin/sh\nexit 0\n",
         "pi": "#!/bin/sh\nexit 0\n",
         "orbi": E2E_ORBI_STUB.format(python=shlex.quote(sys.executable)),
     }
+    if platform == "darwin":
+        stubs["launchctl"] = E2E_LAUNCHCTL_STUB
+    else:
+        stubs["systemctl"] = E2E_SYSTEMCTL_STUB
+        stubs["loginctl"] = "#!/bin/sh\necho Linger=yes\n"
+    return stubs
 
 
-@_typed_terminal_linux_only
 def test_the_real_setup_accepts_a_non_orbi_task_pool_repository(tmp_path):
     home = tmp_path / "home"
     home.mkdir()
@@ -824,7 +953,7 @@ def test_the_real_setup_accepts_a_non_orbi_task_pool_repository(tmp_path):
         encoding="utf-8",
     )
     bin_dir = make_stub_dir(
-        tmp_path, install_e2e_stubs(), link_extra=("git",),
+        tmp_path, install_e2e_stubs(), link_extra=("git", "bash"),
     )
     env = {
         **os.environ,
@@ -841,7 +970,10 @@ def test_the_real_setup_accepts_a_non_orbi_task_pool_repository(tmp_path):
     # A Runner host exports its own deployment config; the flow under test
     # must read the config install.sh WROTE, never the caller's.
     env.pop("ORBI_CONFIG", None)
-    result = spawn_install(env, f"{E2E_TASK_REPO}\n", timeout=180)
+    # The unattended form from the Issue, literally: the variable sits on
+    # bash, there is no controlling terminal, and the real `orbi setup`
+    # runs without /dev/tty as stdin.
+    result = run_piped_install(env, E2E_TASK_REPO, timeout=180)
     # The failure message carries what the user saw: a regression reports
     # `setup_failed reason=... origin remote repo mismatch` here.
     assert result.returncode == 0, (

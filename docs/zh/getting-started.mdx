@@ -19,6 +19,13 @@ Issue 被领取、实现、测试、开 PR、独立审查、合并。这里的�
 curl -LsSf https://raw.githubusercontent.com/orbi-build/orbi/main/install.sh | bash
 ```
 
+无人值守安装（CI、provisioning 脚本）没有终端可回答任务池仓库的提示：在运行安装器的
+shell 上用 `ORBI_TASK_REPO` 指定它。变量要放在 `bash` 上，不要放在 `curl` 上：
+
+```bash
+curl -LsSf https://raw.githubusercontent.com/orbi-build/orbi/main/install.sh | ORBI_TASK_REPO=OWNER/REPO bash
+```
+
 担心 `curl | bash` 时可先下载、检查，再执行：
 
 ```bash
