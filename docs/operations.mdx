@@ -757,9 +757,9 @@ registry — in both directions (a name only in code or only in docs fails
 | `worktree_reclaim_failed` | a worktree reclamation step failed (bypass; the pass continues) |
 | `branches_reclaimed` | merged-PR remote delivery branches were deleted in bulk |
 | `branch_reclaim_failed` | a remote-branch reclamation step failed (bypass; the pass continues) |
-| `delivery_branch_synced` | the local delivery branch absorbed commits the remote branch already carried (Issue #2273) |
-| `delivery_branch_merge_conflict` | the pushed delivery branch's changes conflict with this session's work; the merge was rolled back (Issue #2273) |
-| `delivery_branch_push_rejected` | the delivery branch push was rejected because the branch changed outside this run (Issue #2273) |
+| `delivery_branch_synced` | the local delivery branch absorbed commits the remote branch already carried — after a rejected push, the Runner fetches the branch, merges those commits and pushes again once, so the delivery continues on its own (Issues #2273, #2530) |
+| `delivery_branch_merge_conflict` | the commits someone else pushed to the delivery branch conflict with this session's work; the merge was rolled back and the delivery stops for a person to decide which changes stay (Issues #2273, #2530) |
+| `delivery_branch_push_rejected` | the delivery branch push was rejected. When the branch gained commits on GitHub (someone pressed "Update branch", or it moved between the fetch and the push), the Runner merges them and pushes again (`delivery_branch_synced`); a second rejection in the same attempt waits for the next tick. A rejection with nothing to merge (a repository rule or a protected branch) stops the delivery with that reason (Issues #2273, #2530) |
 | `delivery_branch_deleted` | a delivery's remote head branch was deleted (merge cleanup, or the confirmed cleanup of a `cancel`, Issue #2337) |
 | `delivery_branch_delete_failed` | a merged delivery's remote head branch could not be deleted (bypass; the merge already landed — a `cancel`'s denial is a failed answer step instead, Issue #2337) |
 | `worktrees_exclude_added` | a worktrees path was added to the local git exclude |
