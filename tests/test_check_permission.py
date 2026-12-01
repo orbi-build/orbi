@@ -409,6 +409,33 @@ def test_the_recovery_edits_the_real_gh_comment_shape(monkeypatch):
     assert len(_bodies(gh)) == 2
 
 
+def test_the_recovery_rewrites_a_block_with_other_spacing_and_key_order(
+        monkeypatch):
+    """Issue #2410: the block is located by its MARKER, not by the exact
+    text today's renderer produces. A block a human/older writer formatted
+    with pretty spacing and another key order must still be rewritten to
+    `resumed`; a text-exact replace silently left it `waiting` forever.
+    """
+    gh = _scene(monkeypatch)
+    body = _block_body()
+    rendered = check_permission.render(
+        check_permission.CheckPermission(pr=PR_NUMBER))
+    assert rendered in body
+    reordered = "\n".join([
+        "<!-- orbi:check-permission:v1 {",
+        '  "state": "waiting",',
+        f'  "pr": {PR_NUMBER},',
+        '  "schema": 1',
+        "} -->",
+    ])
+    _blocked_issue(gh, body=body.replace(rendered, reordered))
+    gh.set_check_read_failure(False)
+    assert check_permission.recover(REPO) == [ISSUE_NUMBER]
+    rewritten = _bodies(gh)[-1]
+    assert check_permission.parse(rewritten).state == "resumed"
+    assert rewritten.count("orbi:check-permission:v1") == 1
+
+
 def test_a_block_without_a_comment_id_is_not_edited(monkeypatch, caplog):
     """The in-place edit needs the REST id every real comment carries."""
     caplog.set_level("WARNING")

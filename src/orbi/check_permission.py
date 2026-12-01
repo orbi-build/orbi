@@ -44,7 +44,7 @@ import re
 import subprocess
 
 from orbi import (
-    blocked_scan, failure, gh_response, language, user_summary,
+    blocked_scan, failure, gh_response, language, state_block, user_summary,
 )
 from orbi.blocked_comment import post_blocked_comment
 from orbi.comment_kind import (
@@ -377,8 +377,9 @@ def _edit_state(repo: str, issue_number: int, comment: dict,
         return
     update_issue_comment(
         comment_id, repo=repo,
-        body=body.replace(render(record),
-                          render(with_state(record, STATE_RESUMED)), 1),
+        body=state_block.rewrite(
+            body, _MARKER, render(with_state(record, STATE_RESUMED)),
+        ),
     )
 
 

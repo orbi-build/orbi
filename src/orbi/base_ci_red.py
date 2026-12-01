@@ -42,10 +42,11 @@ import dataclasses
 import hashlib
 import json
 
-from orbi import comment_trust, failure, language, user_summary
+from orbi import (
+    comment_trust, failure, language, state_block, user_summary,
+)
 from orbi.comment_kind import (
     COMMENT_KIND_FAILURE, comment_kind, parse_versioned_block,
-    versioned_block_pattern,
 )
 from orbi.comment_rest_id import rest_comment_id
 from orbi.failure import redact_local_paths
@@ -586,8 +587,8 @@ def rewrite_state(body: str, state: str, *, language_code: str) -> str:
     )
     if line.strip() not in (text.strip() for text in lines[:marker_index]):
         lines[marker_index:marker_index] = [line, ""]
-    return versioned_block_pattern(_MARKER).sub(
-        lambda _match: render(updated), "\n".join(lines), count=1,
+    return state_block.rewrite(
+        "\n".join(lines), _MARKER, render(updated),
     ).rstrip() + "\n"
 
 
