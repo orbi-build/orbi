@@ -1,0 +1,270 @@
+"""Contract tests for the twice-daily self-hosted e2e workflow (Issue #2526).
+
+.github/workflows/e2e-self-hosted.yml runs the documented self-hosted path
+on hosted Linux and macOS: install this commit on the token-only HTTPS path,
+orbi setup (including the systemd timer / launchd agent), one Issue through
+PR, review and merge, then a release from a release ticket.
+
+The job is DELIBERATELY only scheduled twice a day and manually dispatchable:
+running on every push or pull request is too often and spends a real model key
+and real repository state. These tests fail when the workflow disappears, when
+a trigger is added or moved, when a runner image, the per-OS concurrency group,
+one of the three secrets or the 45-minute budget drifts, when the install step
+stops installing exactly this commit on the token-only path, when a named step
+disappears, or when the docs stop stating the hosted-macOS boundary.
+"""
+from pathlib import Path
+
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+WORKFLOW_FILE = REPO_ROOT / ".github" / "workflows" / "e2e-self-hosted.yml"
+
+SCHEDULES = ["15 22 * * *", "15 10 * * *"]
+SECRETS = ["E2E_DEEPSEEK_API_KEY", "E2E_APP_ID", "E2E_APP_PRIVATE_KEY"]
+OS_ENTRIES = {"ubuntu-latest", "macos-15"}
+BUDGET_MINUTES = 45
+
+
+def load_workflow() -> dict:
+    assert WORKFLOW_FILE.is_file(), f"missing self-hosted e2e workflow: {WORKFLOW_FILE}"
+    workflow = yaml.safe_load(WORKFLOW_FILE.read_text(encoding="utf-8"))
+    assert isinstance(workflow, dict), "workflow file is not a YAML mapping"
+    return workflow
+
+
+def on_section(workflow: dict) -> dict:
+    """The 'on:' key (YAML 1.1 parses the bare word 'on' as boolean True)."""
+    section = workflow.get("on", workflow.get(True))
+    assert isinstance(section, dict), "workflow has no 'on:' trigger section"
+    return section
+
+
+def job_of(workflow: dict) -> dict:
+    jobs = workflow.get("jobs")
+    assert isinstance(jobs, dict) and len(jobs) == 1, (
+        f"exactly one job carries the flow, got: {sorted(jobs or {})}"
+    )
+    return next(iter(jobs.values()))
+
+
+def steps_of(workflow: dict) -> list[dict]:
+    steps = job_of(workflow).get("steps")
+    assert isinstance(steps, list) and steps, "the job has no steps"
+    return steps
+
+
+def run_commands(workflow: dict) -> list[str]:
+    return [step["run"] for step in steps_of(workflow) if step.get("run")]
+
+
+def step_named(workflow: dict, keyword: str) -> dict:
+    matches = [
+        step for step in steps_of(workflow)
+        if keyword in str(step.get("name", ""))
+    ]
+    assert len(matches) == 1, (
+        f"exactly one step named after {keyword!r}, got: "
+        f"{[step.get('name') for step in steps_of(workflow)]}"
+    )
+    return matches[0]
+
+
+def test_workflow_triggers_only_twice_daily_and_manually():
+    section = on_section(load_workflow())
+    assert set(section) == {"schedule", "workflow_dispatch"}, (
+        "the job must run only on its twice-daily schedule and manual "
+        f"dispatch (never push/pull_request), got: {sorted(section)}"
+    )
+    assert section["schedule"] == [{"cron": cron} for cron in SCHEDULES], (
+        f"the schedule must be exactly {SCHEDULES!r} (06:15/18:15 Beijing, "
+        f"outside DeepSeek peak hours), got: {section['schedule']!r}"
+    )
+
+
+def test_matrix_runs_hosted_linux_and_macos():
+    job = job_of(load_workflow())
+    assert job.get("runs-on") == "${{ matrix.os }}", (
+        f"the runner must come from the matrix, got: {job.get('runs-on')!r}"
+    )
+    matrix = job.get("strategy", {}).get("matrix", {})
+    include = matrix.get("include")
+    assert isinstance(include, list), "the matrix must name its OS entries"
+    entries = [entry for entry in include if isinstance(entry, dict)]
+    assert {entry.get("os") for entry in entries} == OS_ENTRIES, (
+        f"the matrix must run ubuntu-latest and macos-15, got: {include!r}"
+    )
+    task_repos = {entry.get("task_repo") for entry in entries}
+    assert task_repos == {
+        "orbi-build/orbi-e2e-linux", "orbi-build/orbi-e2e-macos",
+    }, f"one task repository per OS, got: {task_repos!r}"
+    assert job.get("strategy", {}).get("fail-fast") is False, (
+        "one OS must not stop the other OS's result"
+    )
+    assert "macos-latest" not in WORKFLOW_FILE.read_text(encoding="utf-8")
+
+
+def test_per_os_concurrency_never_cancels_a_running_job():
+    concurrency = job_of(load_workflow()).get("concurrency")
+    assert isinstance(concurrency, dict), "the job must declare a concurrency group"
+    assert "matrix.os" in str(concurrency.get("group")), (
+        f"same-OS runs must share a group, got: {concurrency!r}"
+    )
+    assert concurrency.get("cancel-in-progress") is False, (
+        f"a running job is never cancelled, got: {concurrency!r}"
+    )
+
+
+def test_missing_secret_fails_the_first_step_and_names_it():
+    steps = steps_of(load_workflow())
+    first = steps[0]
+    assert first.get("name") == "Check required secrets", (
+        f"the secret check must be the FIRST step, got: {first.get('name')!r}"
+    )
+    command = str(first.get("run", ""))
+    assert "missing required secret" in command
+    for name in SECRETS:
+        assert name in command, f"the first step must check {name}"
+    text = WORKFLOW_FILE.read_text(encoding="utf-8")
+    for name in SECRETS:
+        assert name in text, f"the workflow must reference the {name} secret"
+
+
+def test_job_budget_and_installation_token_scope():
+    job = job_of(load_workflow())
+    assert job.get("timeout-minutes") == BUDGET_MINUTES, (
+        f"the run must finish inside the 45-minute budget (the App token "
+        f"lives one hour), got: {job.get('timeout-minutes')!r}"
+    )
+    token = [
+        step for step in steps_of(load_workflow())
+        if str(step.get("uses", "")).startswith("actions/create-github-app-token")
+    ]
+    assert len(token) == 1, "exactly one installation-token step"
+    config = token[0].get("with", {})
+    assert config.get("app-id") == "${{ secrets.E2E_APP_ID }}"
+    assert config.get("private-key") == "${{ secrets.E2E_APP_PRIVATE_KEY }}"
+    assert config.get("owner") == "orbi-build"
+    assert set(str(config.get("repositories", "")).split(",")) == {
+        "orbi-e2e-linux", "orbi-e2e-macos",
+    }, f"the token must be limited to the two task repositories, got: {config!r}"
+
+
+def test_the_four_steps_are_separately_named():
+    names = [str(step.get("name", "")) for step in steps_of(load_workflow())]
+    for keyword in (
+        "Install from this commit",
+        "Set up Orbi",
+        "Deliver one Issue",
+        "Close the run's milestone",
+    ):
+        assert any(keyword in name for name in names), (
+            f"a red run must name which step failed; {keyword!r} is missing "
+            f"from {names!r}"
+        )
+
+
+def test_workflow_installs_a_gh_that_meets_the_setup_floor():
+    # macos-15 currently ships gh 2.98.0 while orbi setup refuses anything
+    # below 2.99.0 (Issue #2497), so the job must install the official release.
+    commands = "\n".join(run_commands(load_workflow()))
+    assert "cli/cli/releases/latest" in commands
+    assert "gh_${version}_linux_amd64.tar.gz" in commands
+    assert "gh_${version}_macOS_arm64.zip" in commands
+    assert "$GITHUB_PATH" in commands
+
+
+def test_install_step_installs_this_commit_on_the_token_only_path():
+    step = step_named(load_workflow(), "Install from this commit")
+    command = str(step.get("run", ""))
+    # The installer's own source path holds THIS commit, so install.sh keeps it.
+    assert '"$ORBI_HOME/src"' in command
+    assert '"$GITHUB_SHA"' in command
+    assert "https://github.com/orbi-build/orbi.git" in command
+    # The token-only transport: gh credential helper, no SSH URL anywhere.
+    assert "gh auth login --hostname github.com --with-token" in command
+    assert "gh auth setup-git" in command
+    assert "git@github.com" not in WORKFLOW_FILE.read_text(encoding="utf-8"), (
+        "a hosted runner has no SSH key: the workflow must never clone over SSH"
+    )
+    # The only pre-placed config is the example with the three required changes.
+    assert 'cp "$ORBI_HOME/src/src/orbi/example_config.toml"' in command
+    assert 'git_transport = "https"' in command
+    assert "engine_source_track" in command and "sha:$GITHUB_SHA" in command
+    for line in (
+        'pi_provider = "deepseek"',
+        'pi_model = "deepseek-flash"',
+        'review_pi_provider = "deepseek"',
+        'review_pi_model = "deepseek-flash"',
+    ):
+        assert line in command, f"the install step must select {line!r}"
+    # The example's repository placeholders stay; the installer rewrites them.
+    assert "source_repos =" not in command
+    assert 'repo_dir = "' not in command
+    # The task repository is cloned over HTTPS where the installer expects it.
+    assert 'https://github.com/$TASK_REPO.git' in command
+    assert '"$ORBI_HOME/repos/$TASK_REPO"' in command
+    # The documented unattended form: this commit's install.sh, ORBI_TASK_REPO.
+    assert "install.sh" in command
+    assert "ORBI_TASK_REPO" in command
+    assert "| ORBI_TASK_REPO=" in command or (
+        '| ORBI_TASK_REPO="$2" bash' in command
+    )
+
+
+def test_setup_step_drives_ticks_itself_and_asserts_setup_ok():
+    step = step_named(load_workflow(), "Set up Orbi")
+    command = str(step.get("run", ""))
+    assert "setup=ok" in command
+    assert "systemctl --user disable --now" in command
+    assert "launchctl disable" in command
+    # The boundary every launchctl operation depends on is checked explicitly.
+    prepare = "\n".join(run_commands(load_workflow()))
+    assert 'launchctl print "gui/$(id -u)"' in prepare
+    # The engine is driven tick by tick by the job.
+    journey = step_named(load_workflow(), "Deliver one Issue")
+    assert "timeout 1800 orbi" in str(journey.get("run", ""))
+
+
+def test_journey_fails_on_blocked_states_and_the_45_minute_budget():
+    command = str(step_named(load_workflow(), "Deliver one Issue").get("run", ""))
+    assert "gh issue list --repo" in command and "--state open" in command
+    assert "gh api" in command and "milestones" in command
+    assert 'milestone="v0.${GITHUB_RUN_NUMBER}.0"' in command
+    assert "--label ai-release" in command, "the release ticket must carry ai-release"
+    assert "ai-blocked" in command
+    assert "ai-needs-detail" in command
+    assert "ai-merged" in command
+    assert "gh release view" in command
+    assert "SECONDS + 2400" in command, "the loop must enforce the run budget"
+
+
+def test_close_milestone_step_is_deterministic():
+    command = str(step_named(load_workflow(), "Close the run's milestone").get("run", ""))
+    assert "milestones?state=all" in command
+    assert "state=closed" in command
+
+
+def test_no_step_swallows_a_failure():
+    text = WORKFLOW_FILE.read_text(encoding="utf-8")
+    assert "continue-on-error" not in text
+    assert "|| true" not in text
+    assert "|| echo" not in text
+
+
+def test_docs_state_what_the_hosted_macos_job_proves_and_does_not():
+    en = (REPO_ROOT / "docs" / "testing.mdx").read_text(encoding="utf-8")
+    zh = (REPO_ROOT / "docs" / "zh" / "testing.mdx").read_text(encoding="utf-8")
+    for text in (en, zh):
+        assert "e2e-self-hosted.yml" in text, (
+            "testing must name the self-hosted e2e workflow file"
+        )
+        assert "ubuntu-latest" in text and "macos-15" in text
+        assert "launchd" in text
+    assert "logged-in GUI session" in en, (
+        "the EN page must state the real-Mac GUI boundary"
+    )
+    assert "real Mac hardware" in en
+    assert "GUI 会话" in zh and "真实 Mac 硬件" in zh, (
+        "the Chinese page must carry the same hosted-macOS boundary"
+    )

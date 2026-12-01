@@ -143,6 +143,28 @@ idle-recovery 场景与 runner 子进程 e2e 场景在 Darwin 上以明确理由
 以上面的 Ubuntu workflow 为准；macOS job 对任何测试、打包或安装器兼容
 性失败仍然变红——没有任何失败被吞掉或洗成通过。
 
+### 自托管端到端 workflow（每天两次）
+
+`.github/workflows/e2e-self-hosted.yml` 在 `main` 当前提交上每天两次运行
+文档描述的自托管路径（北京时间 06:15 与 18:15，避开 DeepSeek 的工作日峰时
+窗口），且只支持手动触发——绝不在每次 push 或 pull request 时运行。
+`ubuntu-latest` 与 `macos-15` 矩阵把四个步骤分别命名：用本提交的
+`install.sh` 在纯 token 的 HTTPS 路径安装（`git_transport = "https"`、
+`gh` credential helper、`engine_source_track = "sha:<commit>"`）到全新的
+`$ORBI_HOME`；运行 `orbi setup` 并断言 `setup=ok`，然后停用已安装的
+systemd timer / launchd agent，由 job 自己驱动 tick；在
+`orbi-build/orbi-e2e-linux` / `orbi-build/orbi-e2e-macos` 的新
+`v0.<run>` milestone 里提交一个小修复 Issue 和 release ticket，然后 tick
+到修复 `ai-merged` 且 release 存在（遇到 `ai-blocked`、
+`ai-needs-detail` 或 45 分钟预算即失败）；最后关闭该 milestone。
+
+在 hosted macOS 上，它证明 runner 上真实的自托管路径：安装、包含所安装
+launchd agent 的 `orbi setup`，以及针对真实 GitHub、真实模型的完整
+Issue→merge→release 旅程。它不能证明真实用户在真实 Mac 硬件上的登录
+GUI 会话（hosted runner 是一次性的，没有交互登录），不能证明调度器自行
+触发（job 会停用它并自己驱动 tick），也不覆盖长正文与图片场景。Ubuntu
+job 在 systemd 上证明同一条路径。
+
 CI 红的时候 PR 不可合并——Runner 的 merge 门禁也要求 PR mergeable。
 
 ## 测试覆盖什么

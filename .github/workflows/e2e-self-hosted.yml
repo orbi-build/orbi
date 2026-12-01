@@ -1,0 +1,323 @@
+# Twice-daily self-hosted end-to-end flow (Issue #2526).
+#
+# The documented self-hosted path runs on `main`'s current commit on
+# GitHub-hosted Linux and macOS: install from this commit on the token-only
+# HTTPS path, `orbi setup` (including the systemd timer / launchd agent it
+# installs), one Issue through PR/review/merge, and a release from a release
+# ticket. A red run names the failed step and marks the commit red.
+#
+# Deliberately NOT on push or pull_request: every commit would be too often
+# (twice a day is the maintainer decision), and this job spends a real model
+# key and real repository state. `workflow_dispatch` reruns it by hand.
+#
+# Schedule: 06:15 and 18:15 Beijing time (22:15 and 10:15 UTC), outside
+# DeepSeek's weekday peak windows (01:00-04:00 and 06:00-10:00 UTC, per
+# https://api-docs.deepseek.com/quick_start/pricing) and matching the
+# maintainer-side local gate's times.
+name: Self-hosted E2E
+
+on:
+  schedule:
+    - cron: "15 22 * * *"
+    - cron: "15 10 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  self-hosted-flow:
+    name: Self-hosted flow (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    # One hour is the App installation token lifetime; the run must finish
+    # inside it, so the job budget is 45 minutes.
+    timeout-minutes: 45
+    # Same-OS runs never overlap and a running job is never cancelled: a
+    # newer scheduled or manual run replaces a still-QUEUED older one.
+    concurrency:
+      group: e2e-self-hosted-${{ matrix.os }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            task_repo: orbi-build/orbi-e2e-linux
+          - os: macos-15
+            task_repo: orbi-build/orbi-e2e-macos
+    env:
+      ORBI_HOME: ${{ runner.temp }}/orbi-home
+      TASK_REPO: ${{ matrix.task_repo }}
+      DEEPSEEK_API_KEY: ${{ secrets.E2E_DEEPSEEK_API_KEY }}
+    steps:
+      # The FIRST step: a missing credential fails with one line naming it
+      # instead of a later step failing halfway through an installation.
+      - name: Check required secrets
+        shell: bash
+        env:
+          E2E_DEEPSEEK_API_KEY: ${{ secrets.E2E_DEEPSEEK_API_KEY }}
+          E2E_APP_ID: ${{ secrets.E2E_APP_ID }}
+          E2E_APP_PRIVATE_KEY: ${{ secrets.E2E_APP_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          missing=0
+          for name in E2E_DEEPSEEK_API_KEY E2E_APP_ID E2E_APP_PRIVATE_KEY; do
+            if [ -z "${!name}" ]; then
+              echo "missing required secret: $name" >&2
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - name: Set up Python 3.14 (the production interpreter)
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+
+      - name: Set up Node 22.19 (Pi's engine)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22.19.0"
+
+      # The hosted images drift below `orbi setup`'s gh floor (macos-15
+      # currently ships 2.98.0, the floor is 2.99.0, Issue #2497), so the job
+      # installs the official current release instead of trusting the image.
+      - name: Install the official gh CLI (setup's 2.99.0 floor)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Bounded network waits (Issue #95): the shim below does not exist
+          # yet, and a stalled TLS connection to the release CDN must fail
+          # THIS step instead of consuming the 45-minute job budget unnamed.
+          tag=$(curl -fsSL --max-time 60 -o /dev/null -w '%{url_effective}' https://github.com/cli/cli/releases/latest)
+          version="${tag##*/}"
+          version="${version#v}"
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            Linux-X64) asset="gh_${version}_linux_amd64.tar.gz" ;;
+            Darwin-ARM64) asset="gh_${version}_macOS_arm64.zip" ;;
+            Darwin-X64) asset="gh_${version}_macOS_amd64.zip" ;;
+            *)
+              echo "unsupported runner: $RUNNER_OS-$RUNNER_ARCH" >&2
+              exit 1
+              ;;
+          esac
+          archive="$RUNNER_TEMP/$asset"
+          curl -fsSL --max-time 300 "https://github.com/cli/cli/releases/download/v${version}/${asset}" -o "$archive"
+          mkdir -p "$RUNNER_TEMP/gh"
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            tar -xzf "$archive" -C "$RUNNER_TEMP/gh"
+            bindir="$RUNNER_TEMP/gh/gh_${version}_linux_amd64/bin"
+          else
+            unzip -q "$archive" -d "$RUNNER_TEMP/gh"
+            bindir="$RUNNER_TEMP/gh/${asset%.zip}/bin"
+          fi
+          echo "$bindir" >> "$GITHUB_PATH"
+          "$bindir/gh" --version
+
+      # Deterministic prerequisites only: the documented macOS limitation
+      # (no GNU coreutils timeout, Issue #868) gets the same perl shim
+      # ci-macos.yml uses, and the Linux user scheduler session must exist
+      # before install.sh's `orbi setup` probes it.
+      - name: Prepare the runner (timeout shim and user scheduler session)
+        shell: bash
+        run: |
+          set -euo pipefail
+          # $GITHUB_PATH takes ONE path per line; a colon-joined list would be
+          # a single non-existent directory.
+          printf '%s\n' "$HOME/.local/bin" "$HOME/.npm-global/bin" >> "$GITHUB_PATH"
+          mkdir -p "$RUNNER_TEMP/orbi-timeout-bin"
+          cat > "$RUNNER_TEMP/orbi-timeout-bin/timeout" <<'SH'
+          #!/bin/sh
+          exec perl -e 'alarm shift; exec @ARGV' "$@"
+          SH
+          chmod +x "$RUNNER_TEMP/orbi-timeout-bin/timeout"
+          echo "$RUNNER_TEMP/orbi-timeout-bin" >> "$GITHUB_PATH"
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            sudo loginctl enable-linger "$(id -un)"
+            export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+            echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+            for _ in $(seq 1 30); do
+              if timeout 10 systemctl --user show -p LoadState --value orbi@1.timer >/dev/null 2>&1; then
+                break
+              fi
+              sleep 1
+            done
+            timeout 30 systemctl --user show -p LoadState --value orbi@1.timer
+          else
+            "$RUNNER_TEMP/orbi-timeout-bin/timeout" 30 launchctl print "gui/$(id -u)" >/dev/null
+          fi
+
+      - name: Mint an installation token for both task repositories
+        id: token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.E2E_APP_ID }}
+          private-key: ${{ secrets.E2E_APP_PRIVATE_KEY }}
+          owner: orbi-build
+          repositories: orbi-e2e-linux,orbi-e2e-macos
+
+      # Step 1 of the run: install this commit on the token-only HTTPS path.
+      - name: Install from this commit (token-only HTTPS path)
+        shell: bash
+        env:
+          E2E_APP_TOKEN: ${{ steps.token.outputs.token }}
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$PATH"
+          printf '%s\n' "$E2E_APP_TOKEN" | gh auth login --hostname github.com --with-token
+          gh auth setup-git
+          export GH_TOKEN="$E2E_APP_TOKEN"
+          export GITHUB_TOKEN="$E2E_APP_TOKEN"
+
+          # install.sh keeps an existing checkout, so the run installs exactly
+          # this commit (no SSH clone: a hosted runner has no SSH key).
+          mkdir -p "$ORBI_HOME"
+          git clone --quiet https://github.com/orbi-build/orbi.git "$ORBI_HOME/src"
+          git -C "$ORBI_HOME/src" checkout --quiet "$GITHUB_SHA"
+          test "$(git -C "$ORBI_HOME/src" rev-parse HEAD)" = "$GITHUB_SHA"
+
+          # The ONLY pre-placed config: the example with the token-only
+          # transport, the exact-commit engine track and the model pair. The
+          # placeholders stay: the installer rewrites the repository lines.
+          cp "$ORBI_HOME/src/src/orbi/example_config.toml" "$ORBI_HOME/src/orbi.toml"
+          sed -i.bak \
+            -e 's|^# git_transport = "ssh"|git_transport = "https"|' \
+            -e "s|^engine_source_track = \"release\"|engine_source_track = \"sha:$GITHUB_SHA\"|" \
+            "$ORBI_HOME/src/orbi.toml"
+          rm -f "$ORBI_HOME/src/orbi.toml.bak"
+          printf '\npi_provider = "deepseek"\npi_model = "deepseek-flash"\nreview_pi_provider = "deepseek"\nreview_pi_model = "deepseek-flash"\n' >> "$ORBI_HOME/src/orbi.toml"
+          grep -qx 'git_transport = "https"' "$ORBI_HOME/src/orbi.toml"
+          grep -qx "engine_source_track = \"sha:$GITHUB_SHA\"" "$ORBI_HOME/src/orbi.toml"
+
+          # install.sh skips its own clone when .git exists. Cloning the task
+          # repository over HTTPS keeps the token-only transport and rewrites
+          # no URL.
+          mkdir -p "$(dirname "$ORBI_HOME/repos/$TASK_REPO")"
+          git clone --quiet "https://github.com/$TASK_REPO.git" "$ORBI_HOME/repos/$TASK_REPO"
+
+          # The documented unattended form (#2525): the installer never opens
+          # /dev/tty, and the real `orbi setup` runs as its last step.
+          timeout 3000 bash -c 'cat "$1/install.sh" | ORBI_TASK_REPO="$2" bash' _ "$ORBI_HOME/src" "$TASK_REPO" 2>&1 | tee "$RUNNER_TEMP/orbi-install.log"
+          grep -q '^setup=ok ' "$RUNNER_TEMP/orbi-install.log"
+          test "$(git -C "$ORBI_HOME/src" rev-parse HEAD)" = "$GITHUB_SHA"
+
+      # Step 2 of the run: `orbi setup` ran inside the installer; this job
+      # then drives the ticks itself, so it does not depend on scheduler
+      # timing on a hosted runner.
+      - name: Set up Orbi and take the installed timer/agent out of the loop
+        shell: bash
+        env:
+          E2E_APP_TOKEN: ${{ steps.token.outputs.token }}
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$PATH"
+          export GH_TOKEN="$E2E_APP_TOKEN"
+          export GITHUB_TOKEN="$E2E_APP_TOKEN"
+          grep -q '^setup=ok ' "$RUNNER_TEMP/orbi-install.log"
+          instances=$(sed -n 's/^timer=\([^ ]*\) .*/\1/p' "$RUNNER_TEMP/orbi-install.log")
+          test -n "$instances"
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            for instance in $instances; do
+              timeout 60 systemctl --user disable --now "$instance"
+              if timeout 30 systemctl --user is-enabled "$instance" >/dev/null 2>&1; then
+                echo "timer still enabled: $instance" >&2
+                exit 1
+              fi
+            done
+          else
+            for instance in $instances; do
+              timeout 30 launchctl disable "gui/$(id -u)/$instance"
+              timeout 30 launchctl print-disabled "gui/$(id -u)" | grep -q "\"$instance\".*=> disabled"
+              if timeout 30 launchctl print "gui/$(id -u)/$instance" >/dev/null 2>&1; then
+                timeout 30 launchctl bootout "gui/$(id -u)/$instance"
+              fi
+            done
+          fi
+
+      # Step 3 of the run: one Issue from `ai-ready` to `ai-merged`, then
+      # the release ticket's release. One tick per iteration (the systemd /
+      # launchd unit runs the same bare `orbi`).
+      - name: Deliver one Issue through merge and publish the release
+        shell: bash
+        env:
+          E2E_APP_TOKEN: ${{ steps.token.outputs.token }}
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$PATH"
+          export GH_TOKEN="$E2E_APP_TOKEN"
+          export GITHUB_TOKEN="$E2E_APP_TOKEN"
+          export ORBI_CONFIG="$ORBI_HOME/src/orbi.toml"
+          repo="$TASK_REPO"
+          milestone="v0.${GITHUB_RUN_NUMBER}.0"
+
+          # Leftovers of an earlier failed run of this OS are closed first, so
+          # the milestone gate never waits on a dead delivery.
+          for number in $(gh issue list --repo "$repo" --state open --limit 200 --json number --jq '.[].number'); do
+            gh issue close "$number" --repo "$repo" --comment "Closed by the next self-hosted e2e run (run $GITHUB_RUN_ID)."
+          done
+
+          # Idempotent on a re-run of the same workflow run (same run number):
+          # reuse the milestone when it already exists, otherwise create it.
+          milestone_number=$(gh api --paginate "repos/$repo/milestones?state=all&per_page=100" --jq ".[] | select(.title == \"$milestone\") | .number")
+          if [ -z "$milestone_number" ]; then
+            milestone_number=$(gh api "repos/$repo/milestones" -f title="$milestone" --jq .number)
+          fi
+
+          fix_body='## Outcome
+          `from app import farewell` returns `"Goodbye, Ada"` for `farewell("Ada")`.
+
+          ## Acceptance
+          - `farewell(name)` in `app.py` returns `f"Goodbye, {name}"`.
+          - `tests/test_app.py` gains a test for it and `python -m pytest -q` passes.'
+          fix_url=$(gh issue create --repo "$repo" --milestone "$milestone" --title "Add a farewell(name) helper" --body "$fix_body")
+          fix_number="${fix_url##*/}"
+          gh issue edit "$fix_number" --repo "$repo" --add-label ai-ready
+
+          release_body=$(printf '## Release\n\n- version: %s\n- base_branch: main\n- scope_from_milestone: %s\n' "$milestone" "$milestone")
+          release_url=$(gh issue create --repo "$repo" --milestone "$milestone" --title "Release $milestone" --body "$release_body" --label ai-ready --label ai-release)
+          release_number="${release_url##*/}"
+
+          # The job budget is 45 minutes; this loop reports exhaustion itself
+          # before the job timeout kills the step.
+          deadline=$((SECONDS + 2400))
+          while :; do
+            for number in "$fix_number" "$release_number"; do
+              labels=$(gh issue view "$number" --repo "$repo" --json labels --jq '.labels[].name')
+              for blocked in ai-blocked ai-needs-detail; do
+                if printf '%s\n' "$labels" | grep -qx "$blocked"; then
+                  echo "e2e failed: issue #$number is $blocked" >&2
+                  gh issue view "$number" --repo "$repo" --comments | tail -40 >&2
+                  exit 1
+                fi
+              done
+            done
+
+            fix_labels=$(gh issue view "$fix_number" --repo "$repo" --json labels --jq '.labels[].name')
+            if printf '%s\n' "$fix_labels" | grep -qx ai-merged \
+              && gh release view "$milestone" --repo "$repo" >/dev/null 2>&1; then
+              echo "e2e passed: issue #$fix_number ai-merged and release $milestone published"
+              exit 0
+            fi
+
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "e2e failed: the 45-minute budget ran out before issue #$fix_number was ai-merged and release $milestone existed" >&2
+              gh issue view "$fix_number" --repo "$repo" --json state,labels >&2
+              gh issue view "$release_number" --repo "$repo" --json state,labels >&2
+              exit 1
+            fi
+
+            timeout 1800 orbi --config "$ORBI_CONFIG"
+          done
+
+      # Step 4 of the run: close the run's milestone.
+      - name: Close the run's milestone
+        shell: bash
+        env:
+          E2E_APP_TOKEN: ${{ steps.token.outputs.token }}
+        run: |
+          set -euo pipefail
+          export GH_TOKEN="$E2E_APP_TOKEN"
+          milestone="v0.${GITHUB_RUN_NUMBER}.0"
+          number=$(gh api --paginate "repos/$TASK_REPO/milestones?state=all&per_page=100" --jq ".[] | select(.title == \"$milestone\") | .number")
+          test -n "$number"
+          gh api --method PATCH "repos/$TASK_REPO/milestones/$number" -f state=closed >/dev/null

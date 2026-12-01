@@ -173,6 +173,31 @@ changed-code gates stay authoritative in the Ubuntu workflow above; the
 macOS job still fails on any test, package, or installer compatibility
 failure — nothing is swallowed or converted into a pass.
 
+### Self-hosted end-to-end workflow (twice daily)
+
+`.github/workflows/e2e-self-hosted.yml` runs the documented self-hosted path
+on `main`'s current commit twice a day (06:15 and 18:15 Beijing time, outside
+DeepSeek's weekday peak windows) and on manual dispatch only — never on every
+push or pull request. A matrix of `ubuntu-latest` and `macos-15` runs four
+separately named steps: install this commit with `install.sh` on the
+token-only HTTPS path (`git_transport = "https"`, credentials from the `gh`
+credential helper, `engine_source_track = "sha:<commit>"`) into a fresh
+`$ORBI_HOME`; run `orbi setup`, assert `setup=ok` and then take the
+installed systemd timer / launchd agent out of the loop so the job drives the
+engine ticks itself; file a small fix Issue and a release ticket in a fresh
+`v0.<run>` milestone in `orbi-build/orbi-e2e-linux` /
+`orbi-build/orbi-e2e-macos`, then tick until the fix is `ai-merged` and the
+release exists (failing on `ai-blocked`, `ai-needs-detail` or the 45-minute
+budget); and close the run's milestone.
+
+On hosted macOS this proves the real self-hosted path on the runner: the
+install, `orbi setup` including the launchd agent it installs, and a real
+Issue-to-merge-to-release journey against real GitHub with a real model. It
+does NOT prove a real user's logged-in GUI session on real Mac hardware (the
+hosted runner is ephemeral and has no interactive login), the scheduler firing
+on its own (the job disables it and drives the ticks), or long-body and image
+scenarios. The Ubuntu job proves the same path on systemd.
+
 A PR is not mergeable while CI is red — the Runner's merge gate also
 requires a mergeable PR.
 
