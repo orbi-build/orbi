@@ -1014,6 +1014,35 @@ def _block_comment(gh, number=1825):
     ][-1]
 
 
+def test_the_scan_rewrites_a_block_with_other_spacing_and_key_order(
+        monkeypatch):
+    """Issue #2410: the base-CI-red scan locates the state block by its
+    marker, so a block a human/older writer formatted with pretty spacing
+    and another key order is still rewritten to `resuming`."""
+    gh = _scan_gh(monkeypatch, base_runs=[
+        {"id": 1, "name": CHECK, "status": "completed",
+         "conclusion": "success", "html_url": "", "output": {}},
+    ])
+    comment = _block_comment(gh)
+    rendered = base_ci_red.render(record())
+    assert rendered in comment["body"]
+    reordered = "\n".join([
+        "<!-- orbi:base-ci-red:v1 {",
+        f'  "pr": {PR_NUMBER},',
+        f'  "failing_checks": ["{CHECK}"],',
+        '  "state": "waiting",',
+        f'  "base_sha": "{BASE_SHA}",',
+        '  "schema": 1,',
+        f'  "base_branch": "{BASE_BRANCH}"',
+        "} -->",
+    ])
+    comment["body"] = comment["body"].replace(rendered, reordered)
+    assert base_ci_fix.recover(REPO, language_code="en") == [1825]
+    rewritten = _block_comment(gh)["body"]
+    assert base_ci_red.parse(rewritten).state == "resuming"
+    assert rewritten.count("orbi:base-ci-red:v1") == 1
+
+
 def test_the_scan_recovers_a_green_base_without_a_human(monkeypatch):
     gh = _scan_gh(monkeypatch, base_runs=[
         {"id": 1, "name": CHECK, "status": "completed",
