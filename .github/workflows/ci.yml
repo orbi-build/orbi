@@ -49,6 +49,29 @@ jobs:
       - name: Fetch release tags and base history for checks
         run: timeout 120 git fetch --no-tags --no-recurse-submodules --unshallow origin 'refs/heads/main:refs/remotes/origin/main' '+refs/tags/*:refs/tags/*'
 
+      # Workflow parse gate (Issue #2554): GitHub rejects the WHOLE file
+      # before any job starts when a job-level `env` uses a context that is
+      # not available there (the `runner` context, e.g. `runner.temp`): a
+      # dispatch returns HTTP 422 "Unrecognized named-value" and a schedule
+      # records a failed run with no job. actionlint reports these
+      # context-availability errors, which a YAML/text check cannot see.
+      # The version is PINNED and the download bounded (Issue #95).
+      - name: Install actionlint (pinned workflow parse gate)
+        run: |
+          set -euo pipefail
+          version="1.7.12"
+          asset="actionlint_${version}_linux_amd64.tar.gz"
+          curl -fsSL --max-time 120 "https://github.com/rhysd/actionlint/releases/download/v$version/$asset" -o "$RUNNER_TEMP/$asset"
+          mkdir -p "$RUNNER_TEMP/actionlint"
+          tar -xzf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP/actionlint" actionlint
+          "$RUNNER_TEMP/actionlint/actionlint" --version
+
+      # The external linters (shellcheck, pyflakes) are disabled so the
+      # gate is exactly the workflow-structure/context check and does not
+      # change with the runner image's preinstalled tools.
+      - name: Check the workflows with actionlint
+        run: timeout 120 "$RUNNER_TEMP/actionlint/actionlint" -shellcheck= -pyflakes=
+
       - name: Set up Python 3.14 (production minor version)
         uses: actions/setup-python@v6
         with:

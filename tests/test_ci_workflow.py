@@ -541,6 +541,25 @@ def test_ci_workflow_pins_the_mintlify_cli_without_the_fragile_connectivity_prob
         )
 
 
+def test_ci_workflow_runs_pinned_actionlint_on_the_workflows():
+    """Issue #2554: a workflow file that uses the `runner` context in a
+    job-level `env` does not parse — GitHub answers every dispatch with
+    HTTP 422 and the schedule never starts a job, while a YAML/text check
+    stays green. actionlint reports those context-availability errors, so
+    the existing CI job pins it and runs it over .github/workflows/."""
+    commands = "\n".join(step_commands(steps_of(load_workflow())))
+    assert 'version="1.7.12"' in commands, (
+        "the actionlint version must be pinned"
+    )
+    assert "actionlint/releases/download/v" in commands, (
+        "the pinned actionlint release must be the official download"
+    )
+    assert (
+        'timeout 120 "$RUNNER_TEMP/actionlint/actionlint" '
+        '-shellcheck= -pyflakes=' in commands
+    ), "CI must run the pinned actionlint over the workflow files"
+
+
 def test_testing_documents_remote_ci():
     """Issue #241: the remote CI contract lives in docs/testing.mdx
     (the README homepage keeps only the summary plus the docs link):
