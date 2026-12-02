@@ -34,6 +34,7 @@ from orbi import claim_race
 from orbi import config as config_domain
 from orbi import (
     failure_report,
+    fork_handover,
     issue_images,
     language,
     merge_exec,
@@ -608,6 +609,7 @@ def _closeout_implementation(attempt: _Attempt) -> IssueResult:
             attribution_footer=config.attribution_footer,
             attribution_link=config.attribution_link,
             issue_closed_stop=attempt.issue_closed_stop,
+            git_transport=config.git_transport,
         )
     )
     attempt.ctx = replace(attempt.ctx, pr=pr_url)
@@ -749,12 +751,15 @@ def _finish_pr_opened(attempt: _Attempt, pr_url: str, commit: str) -> None:
     # last report names the state left behind — the merge gate's
     # own `checks` stage, published through the same `step=`
     # path — instead of the finished `implement` action.
+    fork_record = fork_handover.read_record(attempt.worktree) or {}
     publish(
         action=lambda: publisher.finish(progress_body_with_outcome(
             progress_state(
                 ctx, title=title, role=ROLE_IMPLEMENT, started=attempt.started,
                 pr_url=pr_url, review_round=0, priority=attempt.priority,
                 language_code=language.of(config), step="checks",
+                checks=fork_record.get("checks"),
+                fork_parent=fork_record.get("parent_commit"),
                 status_url=config.status_url,
             ), outcome=language.text(
                 language.of(config), "delivery.outcome_pr_opened"))),

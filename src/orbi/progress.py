@@ -429,6 +429,11 @@ def progress_body(state: dict) -> str:
         row("tests", tests_value(language_code, value("tests"))),
         row("pr", value("pr")),
     ]
+    if state.get("fork_parent"):
+        lines.append(
+            f"- {language.text(language_code, 'progress.field.fork_parent')}: "
+            f"{state['fork_parent']}"
+        )
     # Exceptional state belongs with the at-a-glance status. A normal
     # first or second review round carries no useful signal on its own.
     if state.get("recovery"):
@@ -701,6 +706,7 @@ def progress_state(ctx: RunContext, *, title: str, role: str,
                    review_round: int, priority: str, language_code: str,
                    step: str | None = None,
                    checks: list | None = None,
+                   fork_parent: str | None = None,
                    activity: dict | None = None,
                    review: str = "pending",
                    status_url: str | None = None) -> dict:
@@ -751,6 +757,7 @@ def progress_state(ctx: RunContext, *, title: str, role: str,
         "step": step if step is not None else STEP_BY_ROLE.get(role),
         "activity": safe_activity(ctx.worktree, activity),
         "tests": test_status(checks),
+        "fork_parent": fork_parent,
         "review_round": review_round,
         "review": review,
         "branch": ctx.branch,

@@ -167,6 +167,7 @@ from orbi.pi_command import (
 # its own namespace (Article 3.3: `pi_session` imports no runner).
 from orbi import pi_session
 from orbi import delivery_push
+from orbi import fork_handover
 from orbi import review_merge
 # The ops-only branch of the implementation dispatch is its own module
 # (Issue #2006): the ops playbook and the evidence-only ops closeout live
@@ -1042,11 +1043,69 @@ def _agent_delivery_boundary(worktree: Path) -> tuple[str, str]:
     return head, dirty
 
 
+def _push_delivery(
+        worktree: Path, *, branch: str, base_branch: str, repo_dir: Path,
+        issue: int, source_repo: str, issue_closed_stop: bool,
+        git_transport: str = "ssh",
+) -> tuple[str, dict | None]:
+    """Absorb the bases and pushed commits, then push the delivery branch.
+
+    The ONE push sequence of the closeout: the pushed commits are absorbed
+    first (Issue #2273), a live delivery also absorbs the base branch and,
+    for a fork, the parent's current default branch (Issue #2536), then the
+    plain push lands and the remote head is verified. Returns the landed
+    head and the fork handover record (None for a non-fork delivery).
+    """
+    delivery_push.absorb_pushed_commits(
+        worktree, branch, repo_dir=repo_dir,
+    )
+    fork_record = None
+    if not issue_closed_stop:
+        # A stopped session's worktree carries uncommitted edits and a
+        # base merge needs a clean tree; this branch opens no PR.
+        delivery_push.absorb_advanced_base(
+            worktree, base_branch, branch, repo_dir=repo_dir,
+        )
+        # A fork delivery is handed upstream later: absorb the PARENT's
+        # current default branch before the push. A non-fork/unreadable
+        # parent is a no-op.
+        fork_record = fork_handover.bring_up_to_date(
+            worktree, repo=source_repo, repo_dir=repo_dir, issue=issue,
+            transport=git_transport,
+        )
+    # Plain push of the task branch (never a force push), then verify the
+    # remote head: the PR must be created from exactly this head, re-read
+    # after the absorb (a base merge advanced it). The remote is the
+    # authority (ls-remote, refspec independent: a `--single-branch`
+    # clone has no local remote-tracking ref, Issue #898).
+    # The leaf absorbs a moved branch and pushes once more (Issue #2530);
+    # the returned head is what actually landed.
+    local_head = delivery_push.push_delivery_branch(
+        worktree, branch, repo_dir=repo_dir,
+    )
+    remote_head = gitops.remote_branch_head(branch, cwd=worktree)
+    if remote_head != local_head:
+        event(
+            "remote_head_mismatch", level=logging.ERROR,
+            expected=local_head, actual=remote_head, branch=branch,
+        )
+        raise RuntimeError(
+            f"remote head {remote_head} does not match the local head "
+            f"{local_head} after push origin {branch}"
+        )
+    # This delivery's first engine-pushed head (Issue #833): the merge
+    # record's external_commits subtracts exactly the heads the Runner
+    # pushed, and this is the first of them.
+    run_state.record_pushed_head(worktree, local_head)
+    return local_head, fork_record
+
+
 def deliver_pr(ctx: RunContext, base_branch: str, base_sha: str, *,
                issue_title: str, repo_dir: Path, language_code: str,
                attribution_footer: bool = True,
                attribution_link: str = "https://github.com/orbi-build/orbi",
                issue_closed_stop: bool = False,
+               git_transport: str = "ssh",
                ) -> str | None:
     """The Runner completes the deterministic delivery closeout.
 
@@ -1067,8 +1126,9 @@ def deliver_pr(ctx: RunContext, base_branch: str, base_sha: str, *,
     3. push: the commits the delivery branch already carries are
        absorbed first (`orbi.delivery_push`, Issue #2273 — a
        restarted session's pushed commits must not be a rejected push),
-       then a plain push of the task branch (never a force push), verified
-       against the remote head;
+       the fork's parent default branch is absorbed for a fork
+       (`orbi.fork_handover`, Issue #2536), then a plain push of the task
+       branch (never a force push), verified against the remote head;
     4. PR: exactly one open PR of the branch — created by the Runner
        with the run marker and `Fixes #<issue>` in the body when absent,
        verified by `verify_pr` with `require_latest_base=False` (this
@@ -1124,44 +1184,14 @@ def deliver_pr(ctx: RunContext, base_branch: str, base_sha: str, *,
             worktree, local_head=local_head, base_sha=base_sha, branch=branch,
         )
         committed = True
+    fork_record = None
     if committed:
-        # The delivery branch may already carry pushed commits this worktree
-        # does not hold — a restarted (steered) session, a branch advanced on
-        # GitHub, an earlier run. Absorb them BEFORE the push, so the plain
-        # push below is a fast-forward (Issue #2273).
-        delivery_push.absorb_pushed_commits(
-            worktree, branch, repo_dir=repo_dir,
+        local_head, fork_record = _push_delivery(
+            worktree, branch=branch, base_branch=base_branch,
+            repo_dir=repo_dir, issue=issue, source_repo=source_repo,
+            issue_closed_stop=issue_closed_stop,
+            git_transport=git_transport,
         )
-        if not issue_closed_stop:
-            # A stopped session's worktree carries uncommitted edits and a
-            # base merge needs a clean tree; this branch opens no PR.
-            delivery_push.absorb_advanced_base(
-                worktree, base_branch, branch, repo_dir=repo_dir,
-            )
-        # Plain push of the task branch (never a force push), then verify the
-        # remote head: the PR must be created from exactly this head, re-read
-        # after the absorb (a base merge advanced it). The remote is the
-        # authority (ls-remote, refspec independent: a `--single-branch`
-        # clone has no local remote-tracking ref, Issue #898).
-        # The leaf absorbs a moved branch and pushes once more (Issue #2530);
-        # the returned head is what actually landed.
-        local_head = delivery_push.push_delivery_branch(
-            worktree, branch, repo_dir=repo_dir,
-        )
-        remote_head = gitops.remote_branch_head(branch, cwd=worktree)
-        if remote_head != local_head:
-            event(
-                "remote_head_mismatch", level=logging.ERROR,
-                expected=local_head, actual=remote_head, branch=branch,
-            )
-            raise RuntimeError(
-                f"remote head {remote_head} does not match the local head "
-                f"{local_head} after push origin {branch}"
-            )
-        # This delivery's first engine-pushed head (Issue #833): the merge
-        # record's external_commits subtracts exactly the heads the Runner
-        # pushed, and this is the first of them.
-        run_state.record_pushed_head(worktree, local_head)
     # The closed-Issue guard runs AFTER the push (the work stays on the
     # branch for the human) and BEFORE the PR creation. `gh issue view` is a
     # direct, strongly consistent read, as `has_in_progress_label` relies on.
@@ -1223,6 +1253,13 @@ def deliver_pr(ctx: RunContext, base_branch: str, base_sha: str, *,
         event(
             "pr_created", branch=branch, base_branch=base_branch,
             issue=issue,
+        )
+    if fork_record is not None:
+        # The SAME CI the delivery already merges on runs on the updated
+        # head; its result is recorded for the progress comment (#2536).
+        fork_handover.verify_updated_head(
+            worktree, repo=source_repo, head=local_head, issue=issue,
+            record=fork_record,
         )
     return pr_verification.verify_pr(
         ctx, base_branch, repo_dir=repo_dir, require_latest_base=False,

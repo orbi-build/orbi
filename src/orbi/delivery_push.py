@@ -92,19 +92,24 @@ class BaseMergeConflict(RuntimeError):
         self.base_sha = base_sha
 
 
-def merge_origin_base(worktree: Path, base_branch: str, *,
-                      base_sha: str | None = None, **fields) -> str:
-    """Plain-merge `origin/<base>` into the worktree head; return that head.
+def merge_base_ref(
+        worktree: Path, ref: str, *, base_branch: str,
+        base_sha: str | None = None, **fields,
+) -> str:
+    """Plain-merge one ref into the worktree head; return that head.
 
-    The ONE base merge every path uses. `fields` ride the journal line
-    (`pr`, `head`, `branch`), so the common fields are identical for
-    every caller and only that context differs (Issue #2401). A conflict
-    rolls the worktree back to the exact commit it had with
+    The ONE merge-into-the-delivery-branch primitive: the closeout's and
+    the merge gate's `origin/<base>` absorb (Issue #2401), and the fork
+    handover's fetched parent head (Issue #2536) call it, so a conflict is
+    rolled back, journaled and raised in exactly one place. `fields` ride
+    the journal line (`pr`, `head`, `branch`, `fork_parent`), so the common
+    fields are identical for every caller and only that context differs.
+    A conflict rolls the worktree back to the exact commit it had with
     `git merge --abort`, logs `base_merge_conflict` and raises
     `BaseMergeConflict`; no conflict is ever resolved here.
     """
     try:
-        run_command(["git", "merge", f"origin/{base_branch}"], cwd=worktree)
+        run_command(["git", "merge", ref], cwd=worktree)
     except subprocess.CalledProcessError as exc:
         run_command(["git", "merge", "--abort"], cwd=worktree)
         conflict_sha = base_sha or run_command(
@@ -119,6 +124,21 @@ def merge_origin_base(worktree: Path, base_branch: str, *,
         )
         raise BaseMergeConflict(base_branch, conflict_sha) from None
     return run_command(["git", "rev-parse", "HEAD"], cwd=worktree)
+
+
+def merge_origin_base(worktree: Path, base_branch: str, *,
+                      base_sha: str | None = None, **fields) -> str:
+    """Plain-merge `origin/<base>` into the worktree head; return that head.
+
+    The base-branch spelling of the ONE merge primitive `merge_base_ref`
+    (Issue #2401): every path that absorbs the base branch uses it, and
+    the fork handover reaches the same rollback/journal through the same
+    primitive for the parent head (Issue #2536).
+    """
+    return merge_base_ref(
+        worktree, f"origin/{base_branch}", base_branch=base_branch,
+        base_sha=base_sha, **fields,
+    )
 
 
 def absorb_origin_base(worktree: Path, base_branch: str, head_ref: str, *,
