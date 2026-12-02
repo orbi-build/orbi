@@ -106,6 +106,18 @@ def test_contributing_is_found_under_github_and_docs(tmp_path):
     assert policy.conventional_commits is True
 
 
+def test_contributing_rst_is_read(tmp_path):
+    """`CONTRIBUTING.rst` is a CONTRIBUTING file too (Django and other
+    Python projects): its DCO rule reaches the delivery."""
+    _write(tmp_path, "CONTRIBUTING.rst",
+           "Sign off every commit (git commit -s).\n")
+
+    policy = contribution_policy.read(tmp_path)
+
+    assert policy.sources == ("CONTRIBUTING.rst",)
+    assert policy.requires_signoff is True
+
+
 # --- AI disclosure ----------------------------------------------------------
 
 
@@ -142,6 +154,93 @@ def test_coauthored_by_ban_alone_adds_no_trailer(tmp_path):
     assert policy.ai_trailer is None
     assert policy.forbidden is None
     assert "Co-authored-by:" not in section
+
+
+def test_real_policy_coauthor_ban_is_detected(tmp_path):
+    """pip's own wording ("No LLM bots in `Co-authored-by:`s", "Pull
+    requests that have an LLM product listed as co-author can't be merged")
+    is a `Co-authored-by` ban — and is NOT a ban on AI contributions, which
+    the same policy allows ("you may still submit")."""
+    _write(tmp_path, "AI_POLICY.md", (
+        "# Generative AI / LLM Policy\n\n"
+        "- Every contribution has to be backed by a human who unequivocally "
+        "owns the copyright for all changes.\n"
+        "  No LLM bots in `Co-authored-by:`s.\n\n"
+        "- Pull requests that have an LLM product listed as co-author can't "
+        "be merged and will be closed without further discussion.\n\n"
+        "  If you used LLM tools during development, you may still submit – "
+        "but you must remove any LLM co-author tags.\n"
+    ))
+
+    policy = contribution_policy.read(tmp_path)
+
+    assert policy.forbids_ai_coauthor is True
+    assert policy.forbidden is None
+    section = contribution_policy.session_section(
+        tmp_path, source_repo="pypa/pip")
+    assert "never add a `Co-authored-by` trailer" in section
+
+
+def test_an_attribution_rule_that_asks_for_credit_is_no_ban(tmp_path):
+    """A policy that ASKS for the AI to be credited in `Co-authored-by` must
+    not be read as forbidding it."""
+    _write(tmp_path, "AI_POLICY.md",
+           "Credit AI tools with a `Co-authored-by:` trailer.\n")
+
+    policy = contribution_policy.read(tmp_path)
+
+    assert policy.forbids_ai_coauthor is False
+    assert "Co-authored-by" not in contribution_policy.session_section(
+        tmp_path, source_repo="o/r")
+
+
+def test_a_welcoming_policy_is_never_read_as_forbidding_ai(tmp_path):
+    """brig and Ghostty welcome AI-assisted work and state rules about
+    discussions and mentoring ("Do not use AI to generate high-volume or
+    non-responsive discussion", "then don't use AI, and we'll help you").
+    Neither sentence forbids the CONTRIBUTION, so neither stops a
+    delivery (the Issue's own upstreams)."""
+    _write(tmp_path, "AI_POLICY.md", (
+        "# AI policy\n\n"
+        "AI-assisted development is welcome in Brig.\n\n"
+        "Do not use AI to generate high-volume or non-responsive discussion.\n\n"
+        "## Disclosure is not required\n\n"
+        "You do not need to disclose that AI helped create a contribution.\n\n"
+        "We love to help junior developers learn and grow, but if you're "
+        "interested in that then don't use AI, and we'll help you.\n"
+    ))
+
+    policy = contribution_policy.read(tmp_path)
+
+    assert policy.forbidden is None
+    assert policy.requires_disclosure is False
+    section = contribution_policy.session_section(
+        tmp_path, source_repo="brig-sh/brig")
+    assert section.startswith(
+        "## The target repository's written contribution rules")
+
+
+def test_required_disclosure_reaches_the_session_and_the_pr_body(tmp_path):
+    """Ghostty's and pyinfra's policy form — "All AI usage in any form must
+    be disclosed" with no trailer named — is applied as the PR-body
+    disclosure the Issue names (Issue #2537 acceptance)."""
+    _write(tmp_path, "AI_POLICY.md", (
+        "# AI Usage Policy\n\n"
+        "- **All AI usage in any form must be disclosed.** You must state\n"
+        "  the tool you used (e.g. Claude Code, Cursor, Amp) along with\n"
+        "  the extent that the work was AI-assisted.\n"
+    ))
+
+    policy = contribution_policy.read(tmp_path)
+    section = contribution_policy.session_section(
+        tmp_path, source_repo="ghostty-org/ghostty")
+
+    assert policy.requires_disclosure is True
+    assert policy.forbidden is None
+    assert policy.ai_trailer is None
+    assert "requires that AI usage be disclosed" in section
+    body = contribution_policy.pr_body(tmp_path)
+    assert "AI disclosure: this change was produced with AI assistance" in body
 
 
 def test_the_first_forbidding_sentence_is_the_one_quoted(tmp_path):

@@ -18,21 +18,26 @@ files, and the one place that turns them into what the delivery applies:
 - `session_section` — the block the implementer prompt carries: the commit
   format, whether the change must be a single commit, the sign-off rule (a
   PERSON signs off; Orbi never adds a `Signed-off-by` trailer), the AI
-  disclosure trailer the policy names, the `Co-authored-by` ban, and the
-  repository every commit reference must point at. It also performs the one
+  disclosure the policy asks for (the trailer it names, or the AI-usage
+  disclosure it requires), the `Co-authored-by` ban, and the repository
+  every commit reference must point at. It also performs the one
   stop: an AI policy that forbids AI-generated contributions raises
   `Forbidden` BEFORE a Pi process starts, and the terminal blocked comment's
   Reason quotes the policy's own sentence.
 - `pr_body` — the Runner-owned PR body addition: the DCO notice (the delivery
-  says a person must add `Signed-off-by`) and the template's sections with
-  its placeholder comments, empty checklist and unnumbered `Fixes #` removed.
+  says a person must add `Signed-off-by`), the AI-usage disclosure when the
+  policy requires one, and the template's sections with its placeholder
+  comments, empty checklist and unnumbered `Fixes #` removed.
 
 The rules are read from the target repository's own files, so the text quotes
 their English wording and is not localized (`orbi.language` is at its size
 ceiling; a renderer of someone else's rules is the wrong place for a catalog).
 Detection is deliberately narrow: a rule is applied only when the file states
 it in the documented form, and a repository that words it differently keeps
-today's behaviour instead of getting a guessed rule.
+today's behaviour instead of getting a guessed rule. A prohibition on
+something other than the contribution — comments, discussions, attribution —
+is never read as a ban on contributions, because the policies that state one
+(brig, Ghostty, pip) welcome AI-assisted work.
 """
 from __future__ import annotations
 
@@ -47,6 +52,9 @@ CONTRIBUTING_PATHS = (
     "CONTRIBUTING.md",
     ".github/CONTRIBUTING.md",
     "docs/CONTRIBUTING.md",
+    "CONTRIBUTING.rst",
+    ".github/CONTRIBUTING.rst",
+    "docs/CONTRIBUTING.rst",
     "CONTRIBUTING",
 )
 AI_POLICY_PATHS = (
@@ -64,7 +72,7 @@ PR_TEMPLATE_PATHS = (
 # The commit-message rules a CONTRIBUTING file states in writing.
 CONVENTIONAL_COMMITS = re.compile(r"conventional commits?", re.IGNORECASE)
 SIGN_OFF = re.compile(
-    r"signed-off-by|signed?[- ]off|\bDCO\b|developer certificate of origin",
+    r"signed-off-by|sign(?:ed)?[- ]off|\bDCO\b|developer certificate of origin",
     re.IGNORECASE,
 )
 SINGLE_COMMIT = re.compile(
@@ -79,15 +87,47 @@ AI_WORD = re.compile(
     r"large language models?|generative",
     re.IGNORECASE,
 )
-PROHIBITION = re.compile(
-    r"not (?:be )?(?:accept|allow|permit|welcome)|"
-    r"never (?:be )?(?:accept|allow|permit|include)|"
-    r"(?:cannot|can't|won't|may not|must not|should not|do not|don't|"
-    r"does not) (?:be )?(?:accept|allow|permit|use|include|add|name|welcome)|"
-    r"will be rejected|are rejected|is rejected|forbidden|prohibited|banned",
+# A ban on the CONTRIBUTION: the sentence names what is submitted AND its
+# rejection. A rule about comments, discussions or attribution is not a ban
+# on contributions — brig ("Do not use AI to generate high-volume or
+# non-responsive discussion") and Ghostty ("don't use AI, and we'll help
+# you") state several while welcoming AI-assisted work, and reading one as
+# a ban stops every delivery to those repositories.
+CONTRIBUTION = re.compile(
+    r"contribut\w+|\bpull[- ]requests?\b|\bPRs?\b|\bpatches?\b|"
+    r"\bpatch sets?\b|\bcommits?\b",
     re.IGNORECASE,
 )
-COAUTHORED_BY = re.compile(r"co-authored-by", re.IGNORECASE)
+REJECTED = re.compile(
+    r"(?:\bnot|cannot|can't|won't|never|may not|must not|should not|"
+    r"do not|don't)\s+(?:be\s+)?"
+    r"(?:accept\w*|allow\w*|permit\w*|welcome|merg\w*)|"
+    r"will be (?:rejected|closed|refused)|(?:are|is) rejected|"
+    r"forbidden|prohibited|not welcome",
+    re.IGNORECASE,
+)
+COAUTHORED_BY = re.compile(r"co-authored-by|co-author", re.IGNORECASE)
+# The negative form of an attribution rule ("No LLM bots in
+# `Co-authored-by:`s", "an LLM listed as co-author can't be merged"): pip
+# states its ban this way, and an attribution rule is never a ban on the
+# contribution itself.
+NEGATIVE = re.compile(
+    r"\bno\b|\bnot\b|\bnever\b|n't\b|\bforbidden\b|\bprohibited\b|"
+    r"\bbanned\b|\bremove\b",
+    re.IGNORECASE,
+)
+# A policy that requires the AI use to be DISCLOSED (Ghostty, pyinfra: "All
+# AI usage in any form must be disclosed") — unless the same sentence says
+# the disclosure is optional (brig: "You do not need to disclose ...").
+DISCLOSURE = re.compile(
+    r"\bdisclos\w+|\bstate\b|\bmention\b|\bdeclare\b",
+    re.IGNORECASE,
+)
+OPTIONAL = re.compile(
+    r"\bnot (?:need|required|necessary)\b|\bno need\b|\bneed not\b|"
+    r"\bnot mandatory\b|\boptional\b",
+    re.IGNORECASE,
+)
 # The AI-disclosure trailers a project can ask for, in precedence order.
 AI_TRAILERS = ("Assisted-by", "Generated-by", "Co-developed-by")
 
@@ -116,6 +156,7 @@ class Policy:
     requires_signoff: bool = False
     ai_policy_source: str | None = None
     ai_trailer: str | None = None
+    requires_disclosure: bool = False
     forbids_ai_coauthor: bool = False
     forbidden: str | None = None
     pr_template: str = ""
@@ -161,25 +202,32 @@ def _sentences(text: str) -> list[str]:
     return [part.strip() for part in SENTENCE.split(text) if part.strip()]
 
 
-def _ai_rules(text: str) -> tuple[str | None, bool, str | None]:
-    """`(trailer, forbids Co-authored-by, forbidden sentence)` of one policy."""
+def _ai_rules(text: str) -> tuple[str | None, bool, bool, str | None]:
+    """`(trailer, requires disclosure, Co-authored-by ban, ban sentence)`."""
     trailer = next(
         (name for name in AI_TRAILERS
          if re.search(rf"\b{re.escape(name)}\b", text, re.IGNORECASE)),
         None,
     )
+    disclosure = False
     forbids_coauthor = False
     forbidden: str | None = None
     for sentence in _sentences(text):
-        if not AI_WORD.search(sentence) or not PROHIBITION.search(sentence):
+        if not AI_WORD.search(sentence):
             continue
         if COAUTHORED_BY.search(sentence):
-            # A trailer rule, not a ban on the contribution itself.
-            forbids_coauthor = True
+            # An attribution rule, never a ban on the contribution itself.
+            if NEGATIVE.search(sentence):
+                forbids_coauthor = True
             continue
-        if forbidden is None:
-            forbidden = sentence
-    return trailer, forbids_coauthor, forbidden
+        if CONTRIBUTION.search(sentence) and REJECTED.search(sentence):
+            if forbidden is None:
+                forbidden = sentence
+            continue
+        if DISCLOSURE.search(sentence) and trailer is None:
+            if not OPTIONAL.search(sentence):
+                disclosure = True
+    return trailer, disclosure, forbids_coauthor, forbidden
 
 
 def _without_placeholders(template: str) -> str:
@@ -198,7 +246,7 @@ def read(directory: Path) -> Policy:
     if ai_source is None:
         ai_text, ai_source = _ai_section(contributing, contributing_path)
     template, template_path = _read_first(root, PR_TEMPLATE_PATHS)
-    trailer, forbids_coauthor, forbidden = _ai_rules(ai_text)
+    trailer, disclosure, forbids_coauthor, forbidden = _ai_rules(ai_text)
     sources = tuple(
         name for name in (contributing_path, ai_source, template_path)
         if name is not None
@@ -210,6 +258,7 @@ def read(directory: Path) -> Policy:
         requires_signoff=bool(SIGN_OFF.search(contributing)),
         ai_policy_source=ai_source,
         ai_trailer=trailer,
+        requires_disclosure=disclosure,
         forbids_ai_coauthor=forbids_coauthor,
         forbidden=forbidden,
         pr_template=_without_placeholders(template),
@@ -263,6 +312,12 @@ def session_section(directory: Path, *, source_repo: str) -> str:
             f"commit message with one `{policy.ai_trailer}: Orbi (AI agent)` "
             "line."
         )
+    if policy.requires_disclosure:
+        lines.append(
+            "- The AI policy requires that AI usage be disclosed: the pull "
+            "request body carries that disclosure; say in your final response "
+            "that `Orbi` (an AI agent) produced the change."
+        )
     if policy.forbids_ai_coauthor:
         lines.append(
             "- The AI policy forbids naming an AI tool in `Co-authored-by`: "
@@ -284,6 +339,11 @@ def pr_body(directory: Path) -> str:
             "The repository's CONTRIBUTING requires a Developer Certificate of "
             "Origin sign-off. Orbi adds none: a person must add their own "
             "`Signed-off-by` (`git commit -s --amend`)."
+        )
+    if policy.requires_disclosure:
+        parts.append(
+            "AI disclosure: this change was produced with AI assistance "
+            "(`Orbi`, an autonomous delivery agent)."
         )
     if policy.pr_template:
         parts.append(policy.pr_template)
