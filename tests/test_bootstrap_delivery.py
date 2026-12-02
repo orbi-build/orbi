@@ -39,6 +39,7 @@ import pytest
 
 import orbi.claim as claim
 import orbi.failure_report as failure_report
+import orbi.fork_handover as fork_handover
 import orbi.implementation_delivery as implementation_delivery
 import orbi.runner as runner
 import orbi.pr_verification as pr_verification
@@ -50,7 +51,9 @@ import orbi.gitops as gitops
 import orbi.pi_session as pi_session
 import orbi.milestone as milestone
 from orbi import failure, gh_rate_limit, progress, provider_balance, scene
-from tests.fakes.github import FakeGh, install_fake_gh_repositories
+from tests.fakes.github import (
+    FakeGh, command_is, install_fake_gh_repositories, install_run_command,
+)
 from tests.fakes.gitops import remote_head_answer
 from tests.fakes.progress import patched_comment_bodies
 from tests.test_progress_wiring import is_blocked_scene
@@ -7116,3 +7119,168 @@ def test_claim_issue_is_one_whole_set_replacement(monkeypatch):
         "--include",
     ]]
     hooks.runner_health.record_pickup.assert_called_once_with(Path("/repo"))
+
+
+# --- Issue #2536: a fork delivery is updated to the parent default branch ---
+
+FORK_PARENT_SHA = "c" * 40
+
+
+def _fork_deliver_run(calls, *, check_runs):
+    """The real closeout with a fork answer and the same CI data the
+    merge gate reads, everything else delegated to the shared fake."""
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        if command_is(command, "gh", "api", "repos/o/r"):
+            return json.dumps({
+                "fork": True,
+                "parent": {
+                    "full_name": "up/repo", "default_branch": "trunk",
+                },
+            })
+        if command_is(
+                command, "git", "rev-parse",
+                "refs/orbi/fork-parent/up-repo"):
+            return FORK_PARENT_SHA
+        if command_is(command, "git", "merge-base", "--is-ancestor"):
+            if command[3] == FORK_PARENT_SHA:
+                raise subprocess.CalledProcessError(1, command)
+            return ""
+        if command_is(command, "git", "fetch"):
+            return ""
+        if command_is(command, "git", "merge", FORK_PARENT_SHA):
+            return ""
+        if (command_is(command, "gh", "api")
+                and command[2].startswith("repos/o/r/commits/")
+                and command[2].endswith("/check-runs")):
+            return json.dumps([{
+                "total_count": len(check_runs), "check_runs": check_runs,
+            }])
+        if (command_is(command, "gh", "api", "repos/o/r/issues/4/comments")):
+            return json.dumps([[]])
+        return fake_deliver_run(command, **kwargs)
+
+    return fake_run
+
+
+def test_deliver_pr_updates_a_fork_to_the_parent_head_before_the_push(
+        monkeypatch, tmp_path, caplog,
+):
+    """Acceptance 1: the branch is based on the parent's CURRENT default
+    branch, the same CI runs on the updated head, and both are recorded."""
+    calls = []
+    _seed_deliver_run_state(tmp_path)
+    install_run_command(monkeypatch, _fork_deliver_run(
+        calls,
+        check_runs=[{
+            "name": "tests", "status": "completed", "conclusion": "success",
+        }],
+    ))
+    with caplog.at_level(logging.INFO):
+        assert runner.deliver_pr(
+            RunContext(run_id=FAKE_RUN_ID, issue=4, branch=DELIVER_BRANCH,
+                       worktree=tmp_path, source_repo="o/r"),
+            "main", "9" * 40, issue_title="t", repo_dir=tmp_path,
+            language_code="en",
+        ) == FAKE_PR_URL
+    # The parent merge is pushed before the PR exists.
+    assert calls.index(["git", "merge", FORK_PARENT_SHA]) < calls.index(
+        ["git", "push", "origin", f"HEAD:{DELIVER_BRANCH}"],
+    )
+    record = run_state.read_run_state(tmp_path)["fork_handover"]
+    assert record["parent_repo"] == "up/repo"
+    assert record["parent_branch"] == "trunk"
+    assert record["parent_commit"] == FORK_PARENT_SHA
+    assert record["tests"] == "passed"
+    assert "base_absorbed" in caplog.text
+
+
+def test_deliver_pr_stops_a_fork_handover_on_a_parent_conflict(
+        monkeypatch, tmp_path,
+):
+    """Acceptance 2a: the conflict is rolled back and nothing is pushed."""
+    calls = []
+    _seed_deliver_run_state(tmp_path)
+
+    def fake_run(command, **kwargs):
+        if command_is(command, "git", "merge", FORK_PARENT_SHA):
+            calls.append(command)
+            raise subprocess.CalledProcessError(
+                1, command, stderr="CONFLICT (content): Merge conflict",
+            )
+        return _fork_deliver_run(calls, check_runs=[])(command, **kwargs)
+
+    install_run_command(monkeypatch, fake_run)
+    with pytest.raises(fork_handover.ForkHandoverStopped):
+        runner.deliver_pr(
+            RunContext(run_id=FAKE_RUN_ID, issue=4, branch=DELIVER_BRANCH,
+                       worktree=tmp_path, source_repo="o/r"),
+            "main", "9" * 40, issue_title="t", repo_dir=tmp_path,
+            language_code="en",
+        )
+    assert ["git", "merge", "--abort"] in calls
+    assert not any(
+        command_is(command, "git", "push") for command in calls
+    )
+    assert not any(
+        command_is(command, "gh", "pr", "create") for command in calls
+    )
+
+
+def test_deliver_pr_stops_a_fork_handover_on_a_failing_check(
+        monkeypatch, tmp_path,
+):
+    """Acceptance 2b: a check failing after the parent update stops the
+    delivery with the question instead of reporting it ready."""
+    calls = []
+    _seed_deliver_run_state(tmp_path)
+    install_run_command(monkeypatch, _fork_deliver_run(
+        calls,
+        check_runs=[{
+            "name": "tests", "status": "completed", "conclusion": "failure",
+        }],
+    ))
+    with pytest.raises(fork_handover.ForkHandoverStopped):
+        runner.deliver_pr(
+            RunContext(run_id=FAKE_RUN_ID, issue=4, branch=DELIVER_BRANCH,
+                       worktree=tmp_path, source_repo="o/r"),
+            "main", "9" * 40, issue_title="t", repo_dir=tmp_path,
+            language_code="en",
+        )
+    record = run_state.read_run_state(tmp_path)["fork_handover"]
+    assert record["tests"] == "failed: tests"
+
+
+def test_finish_pr_opened_names_the_parent_commit_and_test_result(tmp_path):
+    """Acceptance 1 evidence: the Issue's progress comment names the parent
+    commit and the test result on it."""
+    _seed_deliver_run_state(tmp_path)
+    fork_handover._write_record(tmp_path, {
+        "parent_repo": "up/repo", "parent_branch": "trunk",
+        "parent_commit": FORK_PARENT_SHA, "head": FAKE_HEAD_SHA,
+        "tests": "passed",
+        "checks": [{
+            "name": "tests", "status": "completed", "conclusion": "success",
+        }],
+    })
+    publisher = Mock()
+    attempt = implementation_delivery._Attempt(
+        issue={"number": 4, "title": "t"}, source_repo="o/r",
+        facts=DeliveryFacts(labels=frozenset()), hooks=Mock(), ops=False,
+        run_id=FAKE_RUN_ID,
+        config=config_domain.RunnerConfig(repo_dir=tmp_path),
+        priority="normal", started=0.0, branch=DELIVER_BRANCH,
+        worktree=tmp_path, ctx=RunContext(
+            run_id=FAKE_RUN_ID, issue=4, branch=DELIVER_BRANCH,
+            worktree=tmp_path, source_repo="o/r",
+        ),
+        publisher=publisher, publish=lambda action: action(),
+    )
+    attempt.hooks.format_end_scene.return_value = ""
+    implementation_delivery._finish_pr_opened(
+        attempt, FAKE_PR_URL, FAKE_HEAD_SHA,
+    )
+    body = publisher.finish.call_args.args[0]
+    assert "fork parent" in body
+    assert FORK_PARENT_SHA in body
+    assert "passed" in body

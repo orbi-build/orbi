@@ -28,6 +28,7 @@ import orbi.amend_command as amend_command
 import orbi.answer as answer
 import orbi.comment_trust as comment_trust
 import orbi.delivery_push as delivery_push
+import orbi.fork_handover as fork_handover
 import orbi.draft as draft
 import orbi.effective_config as effective_config
 import orbi.draft_author as draft_author
@@ -95,7 +96,7 @@ _MODULES = (
     review_rounds, run_state, claim,
     resume_scan, restart_scan, review_wait,
     pr_head_sync, pr_head_refresh, pr_verification, resume_verification,
-    delivery_push,
+    delivery_push, fork_handover,
     repo_config, clarify, claim_race, comment_trust, requeue, question,
     split_apply,
     draft, draft_marker, draft_author, branch_reclaim, failure_report,
