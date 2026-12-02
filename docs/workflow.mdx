@@ -470,6 +470,21 @@ the worktree legitimately starts on the contributor's head. Recording
 is bypass-safe: a missing or corrupt state file logs
 `pushed_head_unrecorded` and the delivery continues.
 
+## Delivering in a fork for an upstream PR
+
+When the task repository is a GitHub fork, Orbi still delivers and opens its
+own PR in the fork; a person opens the upstream pull request and talks to the
+maintainers. Before the handover push, the Runner reads the repository's
+`parent` from GitHub and brings the delivery branch up to date with the
+parent's CURRENT default branch (a plain merge, never a force push). It then
+re-reads the same GitHub checks the delivery already merges on, on the updated
+head, and the Issue's progress comment names the parent commit and the test
+result. A conflict with the parent, a failing check, or a check that does not
+conclude stops the delivery with one structured question; it never reports a
+branch that no longer applies as ready. A repository that is not a fork, or
+whose parent cannot be read, keeps the normal closeout unchanged. Orbi never
+pushes to, comments in, or opens a PR on the parent repository.
+
 ## Delivery labels
 
 GitHub labels are the external state machine. They are not created by

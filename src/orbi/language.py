@@ -306,6 +306,7 @@ MESSAGES: dict[str, tuple[str, str]] = {
     "progress.field.elapsed": ("elapsed", "已用时间"),
     "progress.field.branch": ("branch", "分支"),
     "progress.field.session": ("session", "会话"),
+    "progress.field.fork_parent": ("fork parent", "上游父仓库提交"),
     "progress.outcome_headline": (
         "**Orbi {outcome} — {disposition}**",
         "**Orbi {outcome} —— {disposition}**",

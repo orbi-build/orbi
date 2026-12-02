@@ -1226,6 +1226,8 @@ def live_pr_gh(real_run, *, pr_url: str, branch: str, run_id: str,
             return real_run(command, **kwargs)
         if command[1] == "issue" and command[2] == "view":
             return json.dumps({"state": "OPEN"})
+        if command[1] == "api" and command[2].startswith("repos/"):
+            return json.dumps({"fork": False, "parent": None})
         if command[1] == "pr" and command[2] == "list":
             return json.dumps([{
                 "url": pr_url,

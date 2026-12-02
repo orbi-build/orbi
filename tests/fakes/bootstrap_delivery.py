@@ -604,6 +604,10 @@ def fake_deliver_run(command, **kwargs):
     answer = remote_head_answer(command, FAKE_HEAD_SHA)
     if answer is not None:
         return answer
+    if command[:3] == ["gh", "api", "repos/o/r"]:
+        # Issue #2536: the closeout asks whether the task repository is a
+        # fork. The default scene is a normal repository.
+        return json.dumps({"fork": False, "parent": None})
     if command[:3] == ["gh", "issue", "view"] and command[-1] == "state":
         # Issue #746: the pre-PR closeout reads the source Issue state;
         # the default scene is an open Issue.

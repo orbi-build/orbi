@@ -255,6 +255,11 @@ def write_run_state(ctx: RunContext) -> None:
             )
             if isinstance(existing.get(key), str) and existing[key]
         })
+        # The fork handover's parent commit and CI result (Issue #2536)
+        # are the delivery's upstream-PR evidence: a resume keeps them.
+        fork_record = existing.get("fork_handover")
+        if isinstance(fork_record, dict):
+            state["fork_handover"] = fork_record
         # The review record's clock (Issue #2305) is a number, not a
         # string: it travels with the record it times, so a resumed run
         # keeps the remaining wait budget instead of an untimed pass.
