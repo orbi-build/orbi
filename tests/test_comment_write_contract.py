@@ -300,6 +300,25 @@ def test_the_command_receipt_redacts_a_token(monkeypatch):
     _assert_shared_rendering(_posted_body(fake))
 
 
+def test_a_transient_502_on_a_command_receipt_is_retried_once(monkeypatch):
+    """The receipt takes the shared write retry (Issue #2420): a transient
+    GitHub failure on the first write is retried and posts ONE receipt."""
+    fake = CommentSeam(failures=[_server_error])
+    monkeypatch.setattr(seam, "run_command", fake)
+    monkeypatch.setattr(github.time, "sleep", lambda _delay: None)
+    ticket_command._post_command_receipt(
+        REPO, 436, [], {"id": 11},
+        spec=milestone_command.MILESTONE_COMMAND,
+        marker="orbi-milestone-command-rejected",
+        summary="**`/orbi milestone` command not applied**",
+        argument="v9.9.9", reason="the milestone does not exist",
+        language_code="en",
+    )
+    assert len(fake.writes()) == 2, "the transient receipt write was not retried"
+    assert len(fake.comments) == 1, "the receipt was posted more than once"
+    assert "orbi-milestone-command-rejected" in _posted_body(fake)
+
+
 # --- 3. the shared write retry and the duplicate check ---------------------
 
 def test_a_transient_502_on_a_post_is_retried(monkeypatch):
