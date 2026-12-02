@@ -277,6 +277,25 @@ def test_ai_section_of_contributing_is_the_ai_policy(tmp_path):
 # --- forbidden AI contributions: the stop -----------------------------------
 
 
+def test_ai_section_keeps_its_nested_subsections(tmp_path):
+    """A CONTRIBUTING that writes its AI policy as sub-sections
+    ("## AI tools" / "### Disclosure") keeps them: a rule under a nested
+    heading is not dropped."""
+    _write(tmp_path, "CONTRIBUTING.md", (
+        "# Contributing\n\n"
+        "## AI tools\n\n"
+        "### Disclosure\n\n"
+        "All AI usage must be disclosed.\n\n"
+        "## Licence\n\n"
+        "AGPL-3.0.\n"
+    ))
+
+    policy = contribution_policy.read(tmp_path)
+
+    assert policy.ai_policy_source == "CONTRIBUTING.md#ai-tools"
+    assert policy.requires_disclosure is True
+
+
 def test_forbidding_policy_quotes_the_sentence_and_stops_the_session(
     tmp_path,
 ):

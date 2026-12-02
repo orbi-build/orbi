@@ -131,7 +131,7 @@ OPTIONAL = re.compile(
 # The AI-disclosure trailers a project can ask for, in precedence order.
 AI_TRAILERS = ("Assisted-by", "Generated-by", "Co-developed-by")
 
-HEADING = re.compile(r"^#{1,6}\s+(?P<title>.+?)\s*$")
+HEADING = re.compile(r"^(?P<level>#{1,6})\s+(?P<title>.+?)\s*$")
 SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
 # A template's placeholder text: HTML comments, unchecked checklist items
 # and a closing keyword with no number (the Runner writes the real one).
@@ -178,18 +178,26 @@ def _slug(heading: str) -> str:
 
 
 def _ai_section(text: str, source: str | None) -> tuple[str, str | None]:
-    """The AI section of `CONTRIBUTING`: a heading naming AI to the next one."""
+    """The AI section of `CONTRIBUTING`: a heading naming AI to the next
+    heading of the same or a higher level.
+
+    A policy written as sub-sections ("## AI tools" / "### Disclosure") keeps
+    them: stopping at the first nested heading would silently drop a rule the
+    project states.
+    """
     if source is None:
         return "", None
     title: str | None = None
+    level = 0
     body: list[str] = []
     for line in text.splitlines():
         heading = HEADING.match(line)
         if heading is not None:
-            if title is not None:
+            depth = len(heading.group("level"))
+            if title is not None and depth <= level:
                 break
-            if AI_WORD.search(heading.group("title")):
-                title = heading.group("title")
+            if title is None and AI_WORD.search(heading.group("title")):
+                title, level = heading.group("title"), depth
             continue
         if title is not None:
             body.append(line)
