@@ -243,6 +243,16 @@ def test_required_disclosure_reaches_the_session_and_the_pr_body(tmp_path):
     assert "AI disclosure: this change was produced with AI assistance" in body
 
 
+def test_a_ban_on_ai_generated_code_is_a_contribution_ban(tmp_path):
+    """A project that words the ban as "AI-generated code" forbids the
+    contribution just the same."""
+    _write(tmp_path, "AI_POLICY.md",
+           "AI-generated code is not accepted in this repository.\n")
+
+    assert contribution_policy.read(tmp_path).forbidden == (
+        "AI-generated code is not accepted in this repository.")
+
+
 def test_the_first_forbidding_sentence_is_the_one_quoted(tmp_path):
     """A policy with several bans stops once, quoting the first rule."""
     _write(tmp_path, "AI_POLICY.md", (

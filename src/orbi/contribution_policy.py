@@ -95,7 +95,7 @@ AI_WORD = re.compile(
 # a ban stops every delivery to those repositories.
 CONTRIBUTION = re.compile(
     r"contribut\w+|\bpull[- ]requests?\b|\bPRs?\b|\bpatches?\b|"
-    r"\bpatch sets?\b|\bcommits?\b",
+    r"\bpatch sets?\b|\bcommits?\b|\bcode\b",
     re.IGNORECASE,
 )
 REJECTED = re.compile(
