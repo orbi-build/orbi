@@ -117,6 +117,10 @@ def test_prompt_template_requires_fixes_keyword_for_the_source_issue():
         "BASE_SHA": "abc123",
         "RUN_ID": "a2241189",
         "BASE_SYNC_LOCK": "/checkout/.orbi/base-sync.lock",
+        # Issue #2537: the target repository's written contribution rules
+        # are the prompt's one new block; an empty block is the unchanged
+        # prompt for a repository that states none.
+        "CONTRIBUTION_POLICY": "",
     })
     assert "Fixes #53" in rendered
     # Issue #186: the implementer prompt no longer carries the base-sync

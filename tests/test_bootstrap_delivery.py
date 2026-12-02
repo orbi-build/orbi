@@ -109,6 +109,7 @@ from tests.fakes.bootstrap_delivery import (
     _review_round_env,
     _seed_deliver_run_state,
     fake_deliver_run,
+    install_deliver_pr_create_seam,
     fake_pr_view,
     fake_verify_pr_payload,
     fake_verify_run,
@@ -6265,6 +6266,44 @@ def test_deliver_pr_uses_the_bound_language_for_the_attribution_footer(
     assert "Fixes #4" in body
     assert f"(run_id={FAKE_RUN_ID})" in body
     assert link in body
+
+
+def test_deliver_pr_carries_the_repositorys_written_rules(
+    monkeypatch, tmp_path,
+):
+    """Issue #2537: the Runner-owned PR body carries the target
+    repository's written rules — the DCO notice (a person must add the
+    sign-off; Orbi adds no trailer) and its PR template with the
+    placeholder comments and the empty checklist removed."""
+    (tmp_path / "CONTRIBUTING.md").write_text(
+        "Every commit must be signed off (`git commit -s`).\n",
+        encoding="utf-8",
+    )
+    template = tmp_path / ".github" / "pull_request_template.md"
+    template.parent.mkdir(parents=True)
+    template.write_text(
+        "## Summary\n\n<!-- Describe your change. -->\n\n"
+        "- [ ] I ran the tests\n\nFixes #\n",
+        encoding="utf-8",
+    )
+    created = install_deliver_pr_create_seam(monkeypatch, tmp_path)
+    assert runner.deliver_pr(
+        RunContext(run_id=FAKE_RUN_ID, issue=4, branch=DELIVER_BRANCH,
+                   worktree=tmp_path, source_repo="o/r"),
+        "main", "9" * 40, issue_title="t", repo_dir=tmp_path,
+        language_code="en",
+    ) == FAKE_PR_URL
+    body = created[0]["body"]
+    assert "Fixes #4" in body
+    assert "Developer Certificate of Origin" in body
+    assert "a person must add their own `Signed-off-by`" in body
+    assert "Signed-off-by:" not in body
+    assert "## Summary" in body
+    assert "Describe your change" not in body
+    # The run marker is the body's only HTML comment: the template's
+    # placeholder comment did not survive.
+    assert body.count("<!--") == 1
+    assert "- [ ]" not in body
 
 
 def test_deliver_pr_fails_fast_when_pr_create_fails(monkeypatch, tmp_path):

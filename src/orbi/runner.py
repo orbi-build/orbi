@@ -52,7 +52,10 @@ from pathlib import Path
 # preflight stubs keep patching the module global below.
 from orbi import config_hint, language, timestamps, version_string
 from orbi import milestone as milestone_bookkeeping
-from orbi import claim, notify, tick_reads, user_summary, waiting_checks
+from orbi import (
+    claim, contribution_policy, notify, tick_reads, user_summary,
+    waiting_checks,
+)
 from orbi import config as config_domain
 from orbi.blocked_comment import post_blocked_comment
 from orbi.branch_reclaim import delete_merged_delivery_branch, reclaim_merged_delivery_branches
@@ -1230,7 +1233,7 @@ def deliver_pr(ctx: RunContext, base_branch: str, base_sha: str, *,
             f"{run_marker(run_id)}\n\n"
             f"Fixes #{issue}\n\n"
             f"{issue_title} (run_id={run_id})\n"
-        )
+        ) + contribution_policy.pr_body(worktree)
         if attribution_footer:
             body += "\n" + pr_attribution_footer(
                 issue, attribution_link, language_code=language_code,
