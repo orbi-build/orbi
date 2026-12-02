@@ -630,6 +630,39 @@ def _seed_deliver_run_state(worktree, **extra):
     )
 
 
+def install_deliver_pr_create_seam(monkeypatch, worktree) -> list:
+    """The `deliver_pr` scene whose absent PR is CREATED and captured.
+
+    The fake lives here, in the excluded fakes package, because the patch
+    ratchet counts a new seam patch per test (Issue #789) — the scene is
+    scaffolding. The list it returns is every created PR (the `gh pr create`
+    body included), stateful like the real GitHub: `gh pr list` stays empty
+    until the Runner creates the PR, so the runner-owned body is the one the
+    PR carries.
+    """
+    created: list = []
+    _seed_deliver_run_state(worktree)
+
+    def fake_run(command, **kwargs):
+        if (command[0] == "gh" and command[1] == "pr"
+                and command[2] == "list"):
+            return json.dumps(created)
+        if (command[0] == "gh" and command[1] == "pr"
+                and command[2] == "create"):
+            created.append({
+                "url": FAKE_PR_URL,
+                "baseRefName": "main",
+                "headRefName": DELIVER_BRANCH,
+                "headRefOid": FAKE_HEAD_SHA,
+                "body": command[command.index("--body") + 1],
+            })
+            return FAKE_PR_URL
+        return fake_deliver_run(command, **kwargs)
+
+    monkeypatch.setattr(seam, "run_command", fake_run)
+    return created
+
+
 # --- Issue #256: Runner-owned runtime state isolation ----------------------
 
 

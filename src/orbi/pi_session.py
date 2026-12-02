@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from orbi import config as config_domain
-from orbi import language, steering, timestamps
+from orbi import contribution_policy, language, steering, timestamps
 from orbi.body_steering import ignore_untrusted_body_edit, poll_body_edit
 from orbi.delivery_scene import RunContext
 from orbi.comment_trust import comment_is_trusted
@@ -573,6 +573,8 @@ def run_pi(issue: dict, ctx: RunContext, config: config_domain.RunnerConfig, *,
         "BASE_BRANCH": config.base_branch,
         "BASE_SHA": config.base_sha,
         "RUN_ID": config.run_id,
+        "CONTRIBUTION_POLICY": contribution_policy.session_section(
+            worktree, source_repo=source_repo),
         # The implementer prompt no longer carries the
         # base-sync lock (the base fetch is the Runner's operation);
         # the value stays available for custom prompt templates.

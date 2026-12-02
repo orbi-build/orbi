@@ -46,8 +46,9 @@ another id (no `trace_id`, no new UUID) for this run.
   itself already carries `{{RUN_ID}}`.
 
 Read only what the task needs, in this priority order (Issue #180): the
-GitHub Issue (body and comments), the target repository's `AGENTS.md`,
-the files you will change plus their callers, and the related tests.
+GitHub Issue (body and comments), the target repository's `AGENTS.md` and
+its written contribution rules, the files you will change plus their
+callers, and the related tests.
 `README.md`, the configured context files, build files and history are
 read only when the task is actually about them — a normal Issue never
 requires a full repository scan, and re-reading the same large files is
@@ -64,6 +65,15 @@ concurrency uses contention, setup uses the setup entry point, UI uses a real
 Playwright flow, and internal refactors verify the existing public caller.
 Record the applicable success and failure evidence in tests, journal, Issue/PR, or
 UI, and fail fast with useful logs.
+
+Contribution rules the target repository states in writing (Issue #2537):
+its `CONTRIBUTING` file, its AI policy (`AI_POLICY.md` or the AI section of
+`CONTRIBUTING`) and its PR template apply to this delivery alongside
+`AGENTS.md`. The block below lists what was read from the delivery's base
+commit and what each rule requires of your commit and of the PR text; when
+the block is empty, the repository states none:
+
+{{CONTRIBUTION_POLICY}}
 
 Minimal implementation — KISS/LEAN (Issue #118):
 
