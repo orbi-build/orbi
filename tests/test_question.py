@@ -719,3 +719,195 @@ def test_the_external_stop_reads_the_history_it_is_given():
         language_code="en", comments=(),
     )
     assert question.parse_question_block(segment).question.id == "q1"
+
+
+# --------------- Issue #2567: a plain consequence per option, one details field
+
+PROMPT_REVIEW = (
+    Path(__file__).resolve().parent.parent / "prompts" / "prompt_review.md"
+)
+CONSEQUENCES = (
+    "Orbi scopes the gate to first-party headings and restarts the delivery "
+    "on this branch; nothing is waiting on you.",
+    "Orbi keeps the gate as it is and has the proof cards reworked instead; "
+    "nothing is waiting on you.",
+)
+EVIDENCE = (
+    "Rounds 2 and 3 on head d7ca0a77ed86ce0524cf5098cacb306d3f8f1db8 ran "
+    "`pytest tests/test_seo.py` and exited 1."
+)
+
+
+def _with_consequences() -> dict:
+    """The same reviewer answer, with a plain consequence per option and the
+    evidence in its own field (Issue #2567)."""
+    payload = _payload()
+    for option, consequence in zip(payload["question"]["options"], CONSEQUENCES):
+        option["consequence"] = consequence
+    payload["question"]["details"] = EVIDENCE
+    return payload
+
+
+def _outside_and_fold(visible: str) -> tuple[str, str]:
+    """What the person reads collapsed, and everything outside that block.
+
+    The hidden `orbi:question:v1` line is not something the person reads:
+    it carries every field by contract, so it is dropped before the check.
+    """
+    shown = "\n".join(
+        line for line in visible.splitlines()
+        if not line.startswith(f"<!-- {question.QUESTION_MARKER} ")
+    )
+    head, _, rest = shown.partition("<details><summary>")
+    fold, _, tail = rest.partition("</details>")
+    return head + tail, fold
+
+
+@pytest.mark.parametrize("language_code,summary", [
+    ("en", "Evidence and acceptance criteria"),
+    ("zh", "证据与验收标准"),
+])
+def test_each_option_line_is_its_consequence_and_the_evidence_folds(
+        language_code, summary):
+    """Acceptance 1: each option's visible line is its consequence, and the
+    evidence and the acceptance criteria appear ONLY inside the collapsed
+    block — in the message language."""
+    stop = question.parse_verdict_question(_with_consequences())
+    written = stop.question
+    visible = question.render_visible(stop, language_code)
+    outside, fold = _outside_and_fold(visible)
+    assert f"<details><summary>{summary}</summary>" in visible
+    for option in written.options:
+        line = next(row for row in outside.splitlines() if option.label in row)
+        assert option.consequence in line
+        assert option.description not in line
+        assert option.description in fold
+        assert option.consequence not in fold
+    assert EVIDENCE in fold
+    assert "d7ca0a77" not in outside and "pytest" not in outside
+    assert written.options[0].reason in outside
+
+
+def test_a_question_without_the_new_fields_renders_exactly_as_today():
+    """Acceptance 2: the existing fixture carries neither field, so nothing
+    folds and each option line keeps its description."""
+    stop = _stop()
+    written = stop.question
+    assert question.render_visible(stop, "en") == "\n".join((
+        f"**Orbi needs one decision:** {written.text}",
+        f"- **{written.options[0].label}** — {written.options[0].description}"
+        f" *(Recommended: {written.options[0].reason})*",
+        f"- **{written.options[1].label}** — {written.options[1].description}",
+        "Not right? Reply with another option.",
+    ))
+    block = question.render_block(stop)
+    assert "consequence" not in block and "details" not in block
+
+
+@pytest.mark.parametrize("field,bad", [
+    ("consequence", ""), ("consequence", "   "), ("consequence", 3),
+    ("consequence", ["x"]), ("details", ""), ("details", False),
+])
+def test_an_invalid_consequence_or_details_is_refused(field, bad):
+    """Acceptance 3: both fields are optional text, refused exactly as the
+    other optional text fields are."""
+    payload = _with_consequences()
+    if field == "consequence":
+        payload["question"]["options"][0][field] = bad
+    else:
+        payload["question"][field] = bad
+    with pytest.raises(question.QuestionError, match=field):
+        _strict(payload["question"])
+
+
+def test_the_two_fields_round_trip_through_the_block():
+    """Acceptance: the parser re-emits both fields, so a reader of the block
+    (Orbi Cloud included) sees them unchanged."""
+    stop = question.parse_verdict_question(_with_consequences())
+    block = question.render_block(stop)
+    parsed = question.parse_question_block(block)
+    assert parsed is not None
+    assert parsed.question.details == EVIDENCE
+    assert [option.consequence for option in parsed.question.options] == list(
+        CONSEQUENCES)
+    assert question.render_block(parsed) == block
+
+
+@pytest.mark.parametrize("evidence,inside", [
+    ("head d7ca0a77ed86ce0524cf5098cacb306d3f8f1db8 --> the log continues",
+     "d7ca0a77"),
+    ("the log ends with </details> and the next line follows",
+     "the next line follows"),
+    ("a folded log: <details><summary>raw</summary> ran </details> twice",
+     "raw"),
+    ("a diff line <!-- an old comment --> and its </summary>", "an old comment"),
+])
+def test_the_evidence_cannot_escape_its_block(evidence, inside):
+    """Acceptance 4: a `-->` or a `</details>` inside the evidence still
+    closes BOTH blocks exactly once, and no evidence shows outside."""
+    payload = _with_consequences()
+    payload["question"]["details"] = evidence
+    stop = question.parse_verdict_question(payload)
+    body = question.render_stop(stop, "en")
+    outside, fold = _outside_and_fold(body)
+    block_line = next(
+        line for line in body.splitlines()
+        if line.startswith(f"<!-- {question.QUESTION_MARKER} ")
+    )
+    assert block_line.count("-->") == 1
+    assert body.count("</details>") == 1
+    assert question.parse_question_block(block_line).question.details == evidence
+    assert inside in evidence
+    assert inside not in outside
+    assert inside in fold
+
+
+def test_a_consequence_folds_its_criterion_without_any_evidence():
+    """A reviewer may write consequences and skip `details`: the fold then
+    carries only the criteria, and the option lines still read plainly."""
+    payload = _payload()
+    payload["question"]["options"][0]["consequence"] = CONSEQUENCES[0]
+    stop = question.parse_verdict_question(payload)
+    visible = question.render_visible(stop, "en")
+    outside, fold = _outside_and_fold(visible)
+    written = stop.question
+    assert written.details is None
+    assert CONSEQUENCES[0] in outside
+    assert written.options[0].description in fold
+    assert written.options[0].description not in outside
+    # The option WITHOUT a consequence keeps today's line.
+    assert written.options[1].description in outside
+
+
+def test_a_confirm_question_can_carry_evidence_without_options():
+    """`details` belongs to the question, so a confirm stop folds it too —
+    and has no option criterion to fold with it."""
+    stop = _strict({
+        "id": "q3", "kind": question.KIND_CONFIRM,
+        "summary": "The gate needs a decision.",
+        "question": "Scope the gate to first-party headings?",
+        "action": question.ACTION_AMEND_REQUEUE,
+        "criterion": "The homepage gate measures first-party headings.",
+        "details": "Round 2 on head abc1234 exited 1.",
+    })
+    visible = question.render_visible(stop, "en")
+    outside, fold = _outside_and_fold(visible)
+    assert "abc1234" in fold and "abc1234" not in outside
+    assert "The homepage gate measures first-party headings." in outside
+
+
+def test_the_review_prompt_asks_for_both_fields_and_plain_option_lines():
+    """Acceptance 1 + the prompt contract: the reviewer writes the two
+    fields, and keeps SHAs, commands, exit codes and internal step names out
+    of everything a person reads as a sentence."""
+    text = PROMPT_REVIEW.read_text(encoding="utf-8")
+    assert "`consequence`" in text
+    assert "`details`" in text
+    for phrase in ("SHAs", "commands", "exit codes", "internal step names"):
+        assert phrase in text, f"the review prompt misses {phrase!r}"
+    verdict_line = next(
+        line for line in text.splitlines() if line.startswith("REVIEW_VERDICT ")
+    )
+    assert '"consequence"' in verdict_line
+    assert '"details"' in verdict_line
+

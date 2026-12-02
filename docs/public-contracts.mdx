@@ -259,7 +259,7 @@ passed review — carries ONE hidden question beside the unchanged
 `orbi:failure:v1` record:
 
 ```html
-<!-- orbi:question:v1 {"schema":1,"decision_class":"pick_best","question":{"id":"q1","kind":"choice","summary":"...","question":"...","options":[{"label":"...","description":"...","action":"amend_requeue","recommended":true,"reason":"..."}]}} -->
+<!-- orbi:question:v1 {"schema":1,"decision_class":"pick_best","question":{"id":"q1","kind":"choice","summary":"...","question":"...","details":"...","options":[{"label":"...","description":"...","consequence":"...","action":"amend_requeue","recommended":true,"reason":"..."}]}} -->
 ```
 
 The shape is a superset of the drafting question in
@@ -275,11 +275,32 @@ The shape is a superset of the drafting question in
   drafting question reads today.
 - `summary` — one plain sentence with the real cause; the visible Reason
   line of the stop comment is the same text.
-- option — `label`, `description`, `action`, and on at most one option
-  `"recommended": true` with a one-line `reason`. For `amend_requeue` the
-  `description` is the exact acceptance criterion appended to the Issue
-  body, written as one verifiable sentence. A drafting option whose label
-  ends with `(Recommended)` reads as `recommended: true`.
+- `details` — optional: the evidence behind the decision (SHAs, commands,
+  exit codes, file paths, run ids). The stop comment renders it inside one
+  collapsed `<details>` block, so the sentences the person reads carry none
+  of it, and a `-->` or a `</details>` written inside the evidence never
+  closes the comment or the block early.
+- option — `label`, `description`, `consequence`, `action`, and on at
+  most one option `"recommended": true` with a one-line `reason`. For
+  `amend_requeue` the `description` is the exact acceptance criterion
+  appended to the Issue body, written as one verifiable sentence. The
+  optional `consequence` is the one or two plain sentences the person reads
+  instead of it: what picking the option authorizes, who acts next (Orbi,
+  the person, a reviewer) and what happens to the ticket afterwards — for
+  example "Orbi re-runs the checks on the current branch and restarts
+  delivery; nothing is waiting on you." When an option carries one, the
+  visible option line shows that consequence and the same option's
+  `description` moves into the collapsed block, so the criterion is never
+  printed twice; without one, the option line shows the `description` as
+  before. It applies only to questions with `options`: a `confirm` or
+  `text` question carries none. A drafting option whose label ends with
+  `(Recommended)` reads as `recommended: true`.
+
+Both fields are optional and additive: a question without them stays valid
+and renders exactly as before, and both are omitted from the block when
+absent. `summary`, `question` and every `consequence` carry no SHAs,
+commands, exit codes or internal step names — that is what `details` is
+for.
 
 The action set is closed:
 

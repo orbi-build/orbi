@@ -96,14 +96,28 @@ lets a person resolve it in one reply:
 - `summary`: one plain sentence with the real cause; it becomes the visible
   Reason line of the stop comment.
 - `question`: the decision itself, as one question.
-- per option: `label`, `description`, `action`, and on at most one option
-  `"recommended": true` with a one-line `reason`.
+- `details`: the evidence behind the decision — the SHAs, the commands and
+  exit codes, the file paths, the run ids. The stop comment renders it in a
+  collapsed block under the question, so the person opens it only when they
+  want to check the evidence.
+- per option: `label`, `description`, `consequence`, `action`, and on at
+  most one option `"recommended": true` with a one-line `reason`.
+
+Write `summary`, `question` and every `consequence` for a person who does
+not know Orbi's internal verification flow: no SHAs, no commands, no exit
+codes, no internal step names. Those belong in `details`.
 
 Every option of this verdict uses `"action": "amend_requeue"`: its
 `description` is the exact acceptance criterion appended to the Issue body,
-written as one verifiable sentence. Re-queueing with an unchanged body would
-hit the same wall again, and the next review session reads only the amended
-body.
+written as one verifiable sentence, and its `consequence` is the plain
+sentence the person reads in its place — what they authorize by picking it,
+who acts next (Orbi, the person, a reviewer) and what happens to this ticket
+afterwards, for example "Orbi re-runs the checks on the current branch and
+restarts delivery; nothing is waiting on you." The comment shows the
+`consequence` on the option line and folds the `description` away.
+`consequence` applies to questions with `options`; a `confirm` or `text`
+question carries none. Re-queueing with an unchanged body would hit the same
+wall again, and the next review session reads only the amended body.
 
 `decision_class` says who may answer:
 
@@ -331,7 +345,7 @@ PR **after** your in-session fixes: `pass` only when the PR is mergeable
 with 0 Blocker and 0 Major.
 
 ```
-REVIEW_VERDICT {"verdict":"pass|findings|blocked_on_human_decision","head":"<40-hex reviewed head SHA>","blockers":<int>,"majors":<int>,"minors":<int>,"findings":[{"level":"Blocker|Major|Minor","location":"path:line","note":"...","fix":"..."}],"question":{"kind":"choice|confirm|text","summary":"...","question":"...","options":[{"label":"...","description":"...","action":"amend_requeue","recommended":true,"reason":"..."}]},"decision_class":"pick_best|missing_info|authority"}
+REVIEW_VERDICT {"verdict":"pass|findings|blocked_on_human_decision","head":"<40-hex reviewed head SHA>","blockers":<int>,"majors":<int>,"minors":<int>,"findings":[{"level":"Blocker|Major|Minor","location":"path:line","note":"...","fix":"..."}],"question":{"kind":"choice|confirm|text","summary":"...","question":"...","details":"...","options":[{"label":"...","description":"...","consequence":"...","action":"amend_requeue","recommended":true,"reason":"..."}]},"decision_class":"pick_best|missing_info|authority"}
 ```
 
 - `head` is the exact full SHA of the head this verdict covers:
