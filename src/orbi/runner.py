@@ -1046,6 +1046,7 @@ def _agent_delivery_boundary(worktree: Path) -> tuple[str, str]:
 def _push_delivery(
         worktree: Path, *, branch: str, base_branch: str, repo_dir: Path,
         issue: int, source_repo: str, issue_closed_stop: bool,
+        git_transport: str = "ssh",
 ) -> tuple[str, dict | None]:
     """Absorb the bases and pushed commits, then push the delivery branch.
 
@@ -1070,6 +1071,7 @@ def _push_delivery(
         # parent is a no-op.
         fork_record = fork_handover.bring_up_to_date(
             worktree, repo=source_repo, repo_dir=repo_dir, issue=issue,
+            transport=git_transport,
         )
     # Plain push of the task branch (never a force push), then verify the
     # remote head: the PR must be created from exactly this head, re-read
@@ -1103,6 +1105,7 @@ def deliver_pr(ctx: RunContext, base_branch: str, base_sha: str, *,
                attribution_footer: bool = True,
                attribution_link: str = "https://github.com/orbi-build/orbi",
                issue_closed_stop: bool = False,
+               git_transport: str = "ssh",
                ) -> str | None:
     """The Runner completes the deterministic delivery closeout.
 
@@ -1123,8 +1126,9 @@ def deliver_pr(ctx: RunContext, base_branch: str, base_sha: str, *,
     3. push: the commits the delivery branch already carries are
        absorbed first (`orbi.delivery_push`, Issue #2273 — a
        restarted session's pushed commits must not be a rejected push),
-       then a plain push of the task branch (never a force push), verified
-       against the remote head;
+       the fork's parent default branch is absorbed for a fork
+       (`orbi.fork_handover`, Issue #2536), then a plain push of the task
+       branch (never a force push), verified against the remote head;
     4. PR: exactly one open PR of the branch — created by the Runner
        with the run marker and `Fixes #<issue>` in the body when absent,
        verified by `verify_pr` with `require_latest_base=False` (this
@@ -1186,6 +1190,7 @@ def deliver_pr(ctx: RunContext, base_branch: str, base_sha: str, *,
             worktree, branch=branch, base_branch=base_branch,
             repo_dir=repo_dir, issue=issue, source_repo=source_repo,
             issue_closed_stop=issue_closed_stop,
+            git_transport=git_transport,
         )
     # The closed-Issue guard runs AFTER the push (the work stays on the
     # branch for the human) and BEFORE the PR creation. `gh issue view` is a

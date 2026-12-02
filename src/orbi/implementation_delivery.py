@@ -609,6 +609,7 @@ def _closeout_implementation(attempt: _Attempt) -> IssueResult:
             attribution_footer=config.attribution_footer,
             attribution_link=config.attribution_link,
             issue_closed_stop=attempt.issue_closed_stop,
+            git_transport=config.git_transport,
         )
     )
     attempt.ctx = replace(attempt.ctx, pr=pr_url)

@@ -32,9 +32,10 @@ import subprocess
 import time
 from pathlib import Path
 
-from orbi import checks, failure, gitops, question, run_state
+from orbi import checks, delivery_push, failure, gitops, question, run_state
 from orbi.failure_report import UnrecoverableDeliveryError
 from orbi.github import commit_check_runs, run_gh_read_command
+from orbi.git_transport import https_url_for, ssh_url_for
 from orbi.journal import LOGGER, event, run_command, run_git_network_command
 
 #: The run-state field carrying the handover evidence (parent commit + CI).
@@ -103,24 +104,35 @@ def parent_repository(repo: str) -> dict | None:
 
 
 def bring_up_to_date(worktree: Path, *, repo: str, repo_dir: Path,
-                     issue: int, parent: dict | None = None) -> dict | None:
+                     issue: int, parent: dict | None = None,
+                     transport: str = "ssh") -> dict | None:
     """Merge the parent's current default-branch head into the worktree.
 
     Called by the closeout BEFORE the delivery push, so the pushed branch
-    is the one that contains the parent commit. Returns the record to keep
-    in the run state, or None when the repository is not a fork or the
-    parent head is already an ancestor.
+    is the one that contains the parent commit. `transport` is the
+    deployment's configured git transport (ssh/https), so the parent fetch
+    uses the same channel as every other git data operation of the
+    checkout. Returns the record to keep in the run state, or None when the
+    repository is not a fork or the parent head is already an ancestor.
     """
     parent = parent or parent_repository(repo)
     if parent is None:
         return None
     parent_ref = _parent_ref(parent)
-    with _base_sync_lock(repo_dir):
+    # The fetch writes a ref in the shared repository, so it holds the one
+    # base-sync lock every other fetch takes (the lock itself is
+    # orbi.gitops.acquire_base_sync_lock); the finally releases it even
+    # when the fetch fails.
+    fd = gitops.acquire_base_sync_lock(repo_dir, LOCK_TIMEOUT_SECONDS)
+    try:
         run_git_network_command(
-            ["git", "fetch", _parent_url(parent),
+            ["git", "fetch", _parent_url(parent, transport),
              f"+refs/heads/{parent['default_branch']}:{parent_ref}"],
             cwd=worktree,
         )
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
     parent_commit = run_command(
         ["git", "rev-parse", parent_ref], cwd=worktree,
     )
@@ -133,19 +145,17 @@ def bring_up_to_date(worktree: Path, *, repo: str, repo_dir: Path,
         # a fresh delivery that is already current has nothing to record.
         return read_record(worktree)
     try:
-        run_command(["git", "merge", parent_commit], cwd=worktree)
-    except subprocess.CalledProcessError as exc:
-        run_command(["git", "merge", "--abort"], cwd=worktree)
-        event(
-            "base_merge_conflict", level=logging.ERROR,
+        # The ONE merge-into-the-branch primitive (orbi.delivery_push):
+        # a parent conflict is rolled back and journaled there.
+        head = delivery_push.merge_base_ref(
+            worktree, parent_commit,
             base_branch=parent["default_branch"], base_sha=parent_commit,
             fork_parent=parent["full_name"],
-            output=((exc.stderr or "") + (exc.stdout or "")).strip(),
         )
+    except delivery_push.BaseMergeConflict:
         raise _conflict_stop(
             repo=repo, issue=issue, parent=parent, parent_commit=parent_commit,
         ) from None
-    head = run_command(["git", "rev-parse", "HEAD"], cwd=worktree)
     record = {
         "parent_repo": parent["full_name"],
         "parent_branch": parent["default_branch"],
@@ -257,8 +267,17 @@ def _record_result(worktree: Path, *, head: str, runs: list) -> None:
     })
 
 
-def _parent_url(parent: dict) -> str:
-    return f"https://github.com/{parent['full_name']}.git"
+def _parent_url(parent: dict, transport: str) -> str:
+    """The parent's git URL in the deployment's configured transport.
+
+    The one repo-name-to-URL derivation (orbi.git_transport), so the
+    parent fetch uses the same channel as every other git data operation
+    of the checkout: the machine SSH key in ssh mode, the gh credential
+    helper in https mode.
+    """
+    if transport == "https":
+        return https_url_for(parent["full_name"])
+    return ssh_url_for(parent["full_name"])
 
 
 def _parent_ref(parent: dict) -> str:
@@ -327,25 +346,3 @@ def _pending_stop(*, repo: str, issue: int, record: dict,
             "then re-queue the Issue so Orbi records the handover result."
         ),
     )
-
-
-class _BaseSyncLock:
-    """Hold the shared base-sync lock for one parent fetch."""
-
-    def __init__(self, repo_dir: Path) -> None:
-        self.repo_dir = repo_dir
-        self.fd: int | None = None
-
-    def __enter__(self):
-        self.fd = gitops.acquire_base_sync_lock(
-            self.repo_dir, LOCK_TIMEOUT_SECONDS,
-        )
-        return self
-
-    def __exit__(self, *exc_info):
-        fcntl.flock(self.fd, fcntl.LOCK_UN)
-        os.close(self.fd)
-
-
-def _base_sync_lock(repo_dir: Path) -> _BaseSyncLock:
-    return _BaseSyncLock(repo_dir)

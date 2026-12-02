@@ -7181,12 +7181,15 @@ def test_deliver_pr_updates_a_fork_to_the_parent_head_before_the_push(
             RunContext(run_id=FAKE_RUN_ID, issue=4, branch=DELIVER_BRANCH,
                        worktree=tmp_path, source_repo="o/r"),
             "main", "9" * 40, issue_title="t", repo_dir=tmp_path,
-            language_code="en",
+            language_code="en", git_transport="https",
         ) == FAKE_PR_URL
     # The parent merge is pushed before the PR exists.
     assert calls.index(["git", "merge", FORK_PARENT_SHA]) < calls.index(
         ["git", "push", "origin", f"HEAD:{DELIVER_BRANCH}"],
     )
+    # The parent fetch uses the deployment's configured transport.
+    assert ["git", "fetch", "https://github.com/up/repo.git",
+            "+refs/heads/trunk:refs/orbi/fork-parent/up-repo"] in calls
     record = run_state.read_run_state(tmp_path)["fork_handover"]
     assert record["parent_repo"] == "up/repo"
     assert record["parent_branch"] == "trunk"

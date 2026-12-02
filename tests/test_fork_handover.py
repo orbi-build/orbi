@@ -117,10 +117,22 @@ def test_an_unreadable_parent_is_not_a_fork_scene(monkeypatch, caplog):
     assert "fork_parent_unreadable" in caplog.text
 
 
+@pytest.mark.parametrize(
+    ("transport", "parent_url"),
+    [
+        ("ssh", "git@github.com:upstream/repo.git"),
+        ("https", "https://github.com/upstream/repo.git"),
+    ],
+)
 def test_the_branch_absorbs_the_parent_head_and_records_the_commit(
-        monkeypatch, tmp_path, caplog):
+        monkeypatch, tmp_path, caplog, transport, parent_url):
     """Acceptance 1: the parent moved; a plain merge brings the branch up to
-    date (never a rewrite/force push) and the parent commit is recorded."""
+    date (never a rewrite/force push) and the parent commit is recorded.
+
+    The parent fetch is a git data operation like every other one: it uses
+    the deployment's configured transport (Issue #114/#580), so the same
+    handover works in ssh mode and in https mode.
+    """
     calls = []
     _seed_run_state(tmp_path)
 
@@ -142,6 +154,7 @@ def test_the_branch_absorbs_the_parent_head_and_records_the_commit(
         record = fork_handover.bring_up_to_date(
             tmp_path, repo=REPO, repo_dir=tmp_path, issue=ISSUE,
             parent={"full_name": PARENT, "default_branch": "main"},
+            transport=transport,
         )
     assert record["parent_commit"] == PARENT_SHA
     assert record["parent_repo"] == PARENT
@@ -152,7 +165,7 @@ def test_the_branch_absorbs_the_parent_head_and_records_the_commit(
     # the one base-sync lock; the delivery branch is never rewritten.
     assert any(
         command_is(command, "git", "fetch")
-        and "https://github.com/upstream/repo.git" in command
+        and parent_url in command
         and "+refs/heads/main:refs/orbi/fork-parent/upstream-repo" in command
         for command in _commands(calls)
     )
