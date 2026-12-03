@@ -12,11 +12,13 @@ One rule, one implementation, two callers:
   calls the engine's own reporting code included).
 
 `gh api` is a read only when it carries no non-GET `--method`/`-X`
-override and no request parameter: per gh's own semantics the default
-method is GET normally and POST if any `-f`/`-F` parameter was added, so
-only an explicit `--method GET` keeps parameters on the query string — the
-flags are gh's read/write semantics, not a call-site list. Every other
-subcommand is a read only when its verb is in the fixed read set.
+override (in either the two-token or the attached `-XPUT` form gh's own
+flag parser accepts) and no request parameter or body: per gh's own
+semantics the default method is GET normally and POST if any `-f`/`-F`
+parameter was added, and `--input` supplies the request body, so only an
+explicit `--method GET` keeps parameters on the query string — the flags
+are gh's read/write semantics, not a call-site list. Every other subcommand
+is a read only when its verb is in the fixed read set.
 
 This module is a runtime leaf (standard library only): `journal` imports
 only pure leaves, and `github` keeps its retry through the same rule
@@ -77,9 +79,18 @@ def is_read_only(command: Sequence[str]) -> bool:
                 if argument.split("=", 1)[1].upper() != "GET":
                     return False
                 method_get = True
+            elif argument.startswith("-X") and len(argument) > 2:
+                # gh's flag parser binds the value attached to the
+                # shorthand (`-XPUT`), so that form overrides the method
+                # exactly like the two-token one — and a write must never
+                # classify as a read.
+                if argument[2:].upper() != "GET":
+                    return False
+                method_get = True
             elif (
-                argument in {"-f", "-F", "--raw-field", "--field"}
-                or argument.startswith(("--raw-field=", "--field="))
+                argument in {"-f", "-F", "--raw-field", "--field", "--input"}
+                or argument.startswith(
+                    ("--raw-field=", "--field=", "--input="))
                 or (argument.startswith(("-f", "-F")) and len(argument) > 2)
             ):
                 has_parameter = True

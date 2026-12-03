@@ -558,6 +558,7 @@ def test_is_readonly_gh_command_classifies_gh_api_reads():
     assert gh_read_surface.is_read_only(
         ["gh", "api", "repos/o/r", "--method=GET", "--jq", ".name"])
     assert gh_read_surface.is_read_only(["gh", "api", "-X", "GET", "repos/o/r"])
+    assert gh_read_surface.is_read_only(["gh", "api", "-XGET", "repos/o/r"])
     # The adapter's own --include flag never turns a read into a write.
     assert gh_read_surface.is_read_only(
         ["gh", "api", "repos/o/r", "--include"])
@@ -581,6 +582,14 @@ def test_is_readonly_gh_command_field_parameters_imply_post():
         ["gh", "api", "repos/o/r/labels", "--raw-field", "name=p0"],
         ["gh", "api", "repos/o/r/labels", "--field=name=p0"],
         ["gh", "api", "graphql", "-fquery=query { viewer { login } }"],
+        # gh's flag parser binds the value attached to the shorthand
+        # (-XPUT), so that form overrides the method too.
+        ["gh", "api", "-XPUT", "repos/o/r/issues/9/labels"],
+        ["gh", "api", "repos/o/r/issues/9/labels", "-XPATCH"],
+        # --input supplies the request body (gh api --help): a write.
+        ["gh", "api", "repos/o/r/issues/9/comments",
+         "--input", "/tmp/body.json"],
+        ["gh", "api", "repos/o/r/issues/9", "--input=/tmp/body.json"],
     ):
         assert not gh_read_surface.is_read_only(command), command
     # An explicit `--method GET` keeps the parameters on the query

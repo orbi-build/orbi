@@ -89,6 +89,25 @@ def test_session_cannot_set_an_issue_label(process_boundary, session_env):
     ]
 
 
+@pytest.mark.parametrize(
+    "command",
+    [
+        # gh's flag parser binds the value attached to the shorthand.
+        ["gh", "api", "-XPUT", f"repos/{REPO}/issues/{NUMBER}/labels"],
+        # --input carries the request body (gh api --help).
+        ["gh", "api", f"repos/{REPO}/issues/{NUMBER}/comments",
+         "--input", "/tmp/body.json"],
+    ],
+)
+def test_session_cannot_reach_a_write_through_another_gh_flag_form(
+    process_boundary, session_env, command,
+):
+    """Every gh write form is refused, not just the two-token `--method`."""
+    with pytest.raises(DeliverySessionWriteRefused):
+        journal.run_command(command)
+    assert [c for c in process_boundary if c[0] == "gh"] == []
+
+
 def test_runner_process_still_writes_the_comment_and_the_label(
     process_boundary,
 ):
