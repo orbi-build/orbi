@@ -14,6 +14,7 @@ One test file for the whole contract:
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -860,6 +861,25 @@ def test_the_model_instruction_is_appended_to_a_custom_template():
     assert prompt.startswith("CUSTOM SYSTEM PROMPT abcdef12")
     assert "## 消息语言" in prompt
     assert "verdict/severity/action/kind" in prompt
+
+
+def test_the_instruction_names_every_comment_facing_field():
+    """Issue #2567: a stop option's `consequence` is written in the message
+    language, so the boundary instruction names it beside the other
+    comment-facing fields — in both languages, on the real review prompt."""
+    english = language.model_instruction("en")
+    chinese = language.model_instruction("zh")
+    assert "consequence" in english
+    assert "consequence" in chinese
+    assert "consequence" in chinese.split("## 消息语言", 1)[1]
+    review = (
+        Path(__file__).resolve().parent.parent / "prompts" / "prompt_review.md"
+    )
+    rendered = re.sub(
+        r"\{\{[A-Z_]+\}\}", "x", review.read_text(encoding="utf-8"),
+    )
+    composed = language.with_model_instruction(rendered, "zh")
+    assert "consequence" in composed.split("## 消息语言", 1)[1]
 
 
 def test_run_pi_and_run_review_append_the_instruction(monkeypatch, tmp_path):

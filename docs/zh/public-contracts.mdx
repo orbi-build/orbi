@@ -244,7 +244,7 @@ GitHub Issue 与标签仍是唯一状态存储。
 `orbi:failure:v1` 记录旁携带**一个**隐藏问题：
 
 ```html
-<!-- orbi:question:v1 {"schema":1,"decision_class":"pick_best","question":{"id":"q1","kind":"choice","summary":"...","question":"...","options":[{"label":"...","description":"...","action":"amend_requeue","recommended":true,"reason":"..."}]}} -->
+<!-- orbi:question:v1 {"schema":1,"decision_class":"pick_best","question":{"id":"q1","kind":"choice","summary":"...","question":"...","details":"...","options":[{"label":"...","description":"...","consequence":"...","action":"amend_requeue","recommended":true,"reason":"..."}]}} -->
 ```
 
 它的形状是[起草命令契约](#起草命令契约)中草稿问题的超集，因此 `orbi draft`
@@ -258,10 +258,25 @@ GitHub Issue 与标签仍是唯一状态存储。
   草稿问题的读法完全一致。
 - `summary` —— 一句话的平实描述，说明真实原因；停止评论中可见的 Reason
   行就是同一句话。
-- 选项 —— `label`、`description`、`action`，并且至多一个选项带
-  `"recommended": true` 和一行 `reason`。对 `amend_requeue`，
-  `description` 就是写入工单正文的验收标准，写成一句可验证的话。标签以
-  `(Recommended)` 结尾的草稿选项读作 `recommended: true`。
+- `details` —— 可选：决定背后的证据（SHA、命令、退出码、文件路径、run id）。
+  停止评论会把它放进一个折叠的 `<details>` 块，因此人读到的句子不含这些
+  细节；即使证据里写了 `-->` 或 `</details>`，也不会提前关闭评论或该块。
+- 选项 —— `label`、`description`、`consequence`、`action`，并且至多
+  一个选项带 `"recommended": true` 和一行 `reason`。对 `amend_requeue`，
+  `description` 就是写入工单正文的验收标准，写成一句可验证的话。可选的
+  `consequence` 才是人读到的一到两句平实描述：选择该选项即授权什么、下一
+  步由谁执行（Orbi、当事人、评审者），以及工单之后会怎样——例如
+  “Orbi 会在当前分支上重新运行检查并重新开始交付；无需您做任何事。”选项带
+  `consequence` 时，可见的选项行显示这条后果，同一选项的 `description`
+  移入折叠块，验收标准不会重复出现；没有 `consequence` 时，选项行与以往
+  一样显示 `description`。它只用于带 `options` 的问题：`confirm` 或
+  `text` 问题不带它。标签以 `(Recommended)` 结尾的草稿选项读作
+  `recommended: true`。
+
+两个字段都是可选的新增字段：不带它们的问题依然合法、渲染结果与以往完全
+一致；不存在时也不会写入块中。`summary`、`question` 和每条
+`consequence` 都不含 SHA、命令、退出码或内部步骤名称——这些属于
+`details`。
 
 动作集合是封闭的：
 

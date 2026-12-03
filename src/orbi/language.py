@@ -741,6 +741,8 @@ MESSAGES: dict[str, tuple[str, str]] = {
     ),
     "question.option_line": ("- **{label}** — {description}",
                              "- **{label}** —— {description}"),
+    "question.details_summary": ("Evidence and acceptance criteria", "证据与验收标准"),
+    "question.folded_criterion": ("- **{label}**: {criterion}", "- **{label}**：{criterion}"),
     "question.recommended": (" *(Recommended: {reason})*",
                              "（推荐：{reason}）"),
     "question.confirm_yes": ("- **Yes** — {criterion}", "- **是** —— {criterion}"),
@@ -965,20 +967,20 @@ def term(language: str, key: str, default: str) -> str:
 # BOUNDARY (never inside a shipped template), so a custom prompt template
 # receives exactly the same effective instruction. It applies only to the
 # comment-facing natural-language fields the session produces (questions,
-# summary, note, fix): code, paths, commands, URLs, error codes, raw logs,
+# summary, consequence, note, fix): code, paths, commands, URLs, error codes,
 # JSON keys, enum values, labels and test names stay verbatim.
 _INSTRUCTION_EN = (
     "## Message language\n\n"
     "Some natural-language fields this session produces (questions, "
-    "summary, notes, fix explanations) are published directly into GitHub "
-    "comments by Orbi. Write those fields in English -- nothing else "
-    "changes. Keep code, paths, commands, URLs, error codes, raw logs, "
+    "summary, consequences, notes, fix explanations) are published directly "
+    "into GitHub comments by Orbi. Write those fields in English -- nothing "
+    "else changes. Keep code, paths, commands, URLs, error codes, raw logs, "
     "JSON keys, enum values such as verdict/severity/action/kind, labels "
     "and test names exactly as they are; never translate them."
 )
 _INSTRUCTION_ZH = (
     "## 消息语言\n\n"
-    "本次会话产生的一部分自然语言字段（提问、总结、说明、修复解释）会被 Orbi "
+    "本次会话产生的一部分自然语言字段（提问、总结、选项后果 consequence、说明、修复解释）会被 Orbi "
     "直接发布到 GitHub 评论。请用简体中文撰写这些字段，其余一切不变。代码、"
     "路径、命令、URL、错误码、原始日志、JSON 键、verdict/severity/action/kind "
     "等枚举值、标签和测试名称保持原样，不要翻译。"

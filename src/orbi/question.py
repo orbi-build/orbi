@@ -116,7 +116,13 @@ class QuestionError(ValueError):
 
 @dataclass(frozen=True)
 class Option:
-    """One choice: a short label, what it means, and what taking it does."""
+    """One choice: a short label, what it means, and what taking it does.
+
+    'description' is the acceptance criterion the option appends to the
+    Issue body; 'consequence' (Issue #2567) is what the person reads
+    instead — a plain sentence naming what picking the option authorizes,
+    who acts next and what happens to the ticket afterwards.
+    """
 
     label: str
     description: str
@@ -124,9 +130,12 @@ class Option:
     url: str | None = None
     recommended: bool = False
     reason: str | None = None
+    consequence: str | None = None
 
     def as_json(self) -> dict:
         data: dict = {"label": self.label, "description": self.description}
+        if self.consequence is not None:
+            data["consequence"] = self.consequence
         if self.action is not None:
             data["action"] = self.action
         if self.url is not None:
@@ -150,6 +159,7 @@ class Question:
     action: str | None = None
     criterion: str | None = None
     header: str | None = None
+    details: str | None = None
 
     def as_json(self) -> dict:
         data: dict = {}
@@ -159,6 +169,8 @@ class Question:
         if self.summary is not None:
             data["summary"] = self.summary
         data["question"] = self.text
+        if self.details is not None:
+            data["details"] = self.details
         if self.header is not None:
             data["header"] = self.header
         if self.action is not None:
@@ -229,6 +241,8 @@ def _option(entry: object, position: int, *, strict: bool) -> Option:
     if recommended is not None and not isinstance(recommended, bool):
         raise QuestionError(f"option {position} recommended must be a boolean")
     reason = _optional_text(entry.get("reason"), f"option {position} reason")
+    consequence = _optional_text(
+        entry.get("consequence"), f"option {position} consequence")
     # The drafting mark reads as the field (Issue #2198): one shape for
     # drafting and stops.
     if recommended is None:
@@ -237,7 +251,7 @@ def _option(entry: object, position: int, *, strict: bool) -> Option:
         raise QuestionError(f"option {position} recommendation needs a reason")
     return Option(
         label=label, description=description, action=action, url=url,
-        recommended=recommended, reason=reason,
+        recommended=recommended, reason=reason, consequence=consequence,
     )
 
 
@@ -293,6 +307,7 @@ def parse_question(payload: object, *, strict: bool = False) -> Question:
         id=_optional_text(payload.get("id"), "id"), kind=kind,
         summary=_optional_text(payload.get("summary"), "summary"), text=text,
         options=options, action=action, criterion=criterion, header=header,
+        details=_optional_text(payload.get("details"), "details"),
     )
 
 
@@ -509,17 +524,73 @@ def next_id(comments: Sequence[dict] | None) -> str:
     return f"q{max(numbers, default=0) + 1}"
 
 
+# A fold never opens half a tag inside its own block: what the evidence
+# shows as text cannot close (or comment out) the '<details>' it sits in.
+_FOLD_TAG = re.compile(r"<(/?)(details|summary)|(<!--)", re.IGNORECASE)
+
+
+def _fold_text(text: str) -> str:
+    """Evidence kept INSIDE the collapsed block (Issue #2567).
+
+    A '</details>', a '<details>' or an HTML comment opener written in the
+    evidence is part of what the person reads, never markup: shown as the
+    literal it is, the block it sits in still closes exactly once and no
+    evidence escapes it.
+    """
+    def literal(match: re.Match) -> str:
+        if match.group(3) is not None:
+            return "&lt;!--"
+        return f"&lt;{match.group(1)}{match.group(2)}"
+
+    return _FOLD_TAG.sub(literal, text)
+
+
+def _fold(question: Question, criteria: list[str],
+          language_code: str) -> list[str]:
+    """The collapsed block: the evidence and the folded criteria, or ()."""
+    if question.details is None and not criteria:
+        return []
+    lines = [
+        "<details><summary>"
+        f"{language.text(language_code, 'question.details_summary')}"
+        "</summary>",
+        "",
+    ]
+    if question.details is not None:
+        lines.extend([_fold_text(question.details), ""])
+    if criteria:
+        lines.extend(_fold_text(line) for line in criteria)
+        lines.append("")
+    lines.append("</details>")
+    return lines
+
+
 def render_visible(stop: StopQuestion, language_code: str) -> str:
-    """What the person reads: the question, every option and the way back."""
+    """What the person reads: the question, every option and the way back.
+
+    An option that carries a 'consequence' (Issue #2567) shows it on its
+    line, and the acceptance criterion it appends moves into the collapsed
+    block with the evidence — the person reads consequences, the block
+    carries the machine detail. Without the two fields this is exactly the
+    comment the stop comment has always shown.
+    """
     def message(key: str, **fields: object) -> str:
         return language.text(language_code, key, **fields)
 
     question = stop.question
     lines = [message("question.visible_title", question=question.text)]
+    folded: list[str] = []
     for option in question.options:
+        if option.consequence is not None:
+            shown = option.consequence
+            folded.append(message(
+                "question.folded_criterion", label=option.label,
+                criterion=option.description,
+            ))
+        else:
+            shown = option.description
         line = message(
-            "question.option_line", label=option.label,
-            description=option.description,
+            "question.option_line", label=option.label, description=shown,
         )
         if option.recommended:
             line += message(
@@ -531,6 +602,11 @@ def render_visible(stop: StopQuestion, language_code: str) -> str:
             "question.confirm_yes", criterion=question.criterion or "",
         ))
         lines.append(message("question.confirm_no"))
+    fold = _fold(question, folded, language_code)
+    if fold:
+        # Its own block: a fold glued to the list would read as part of the
+        # last option, and markdown needs the blank line after it too.
+        lines.extend(["", *fold, ""])
     lines.append(message("question.answer_hint"))
     return "\n".join(lines)
 
