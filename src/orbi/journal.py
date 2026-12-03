@@ -1,14 +1,13 @@
 """Runner journal kernel: logging, run binding, and the subprocess seam.
 
-Every journal line of a task attempt starts with `[run_id]`;
-this module owns the logger that enforces it, the run-id binding the
-filter reads, and the in-flight delivery scene the stop handler reports.
-It also owns the ONE subprocess seam of Article 3.4: ``run_command`` and
-its bounded git network retry.
+Every journal line of a task attempt starts with `[run_id]`; this module
+owns the logger that enforces it, the run-id binding the filter reads, the
+in-flight delivery scene the stop handler reports, and the ONE subprocess
+seam of Article 3.4: ``run_command`` and its bounded git network retry.
 
-This module is the lowest leaf: it imports only the pure wording table
-`transient_failure`, so `github` / `gitops` / `progress` / the extracted
-modules share one seam and one logger without importing `runner`.
+This module is the lowest leaf: it imports only pure leaves
+(`transient_failure`, `gh_read_surface`), so the modules above share one
+seam and one logger without importing `runner`.
 """
 from __future__ import annotations
 
@@ -23,6 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from orbi import transient_failure
+from orbi.gh_read_surface import refuse_session_write
 
 if TYPE_CHECKING:
     # Annotation-only: this module stays the runtime leaf (no `orbi`
@@ -527,9 +527,8 @@ def event(kind: str, scene: str | None = None, /, *,
 # `LC_ALL` in gettext, so it is cleared for the child too. This is the locale of
 # Git only: Orbi's own comment language still follows `language.py`; every
 # Git call goes through this seam (`run_git_network_command` included).
-# The one deliberate exception is the best-effort
-# `progress.runner_fingerprint` probe: its output is a commit SHA, which is
-# never translated, and any failure already degrades to `unknown`.
+# The one exception is the best-effort `progress.runner_fingerprint` probe:
+# its commit SHA output is never translated; a failure degrades to `unknown`.
 GIT_MESSAGE_LOCALE = {"LC_ALL": "C", "LANGUAGE": ""}
 
 
@@ -569,6 +568,7 @@ def run_command(command: list[str], *, cwd: Path | None = None,
     process is returned in that mode; normal callers retain the historical
     stripped stdout return value and fail-fast behavior.
     """
+    refuse_session_write(command)
     LOGGER.info(
         "command=%s cwd=%s",
         single_line(" ".join(log_command or command)), cwd or Path.cwd(),

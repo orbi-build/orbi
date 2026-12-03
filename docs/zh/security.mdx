@@ -18,6 +18,10 @@ Orbi 在你的机器上运行一个带 GitHub token 的自主 coding agent。
 
 ## AI 从不 merge 或 push 保护分支
 
+- **交付 session 从不写 GitHub**：实现者与审查 session 读取 Issue、
+  label 和评论并产出证据，但 session 发起的写入——评论、label、merge——
+  会在发出任何请求之前就地失败，因为只有 Runner 记录交付状态
+  （Issue #2572）。session 仍可读取 GitHub 并推送它自己的 task branch。
 - 实现者 Pi **在提交的交付处停止**：不 fetch base、不 push、不创建
   PR——Runner 推送 task branch（普通 push，从不 force）并开一个 PR
   （Issue #186）。Pi 不 merge、不 push `main`/`master`、不 force

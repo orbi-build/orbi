@@ -26,6 +26,7 @@ from typing import NoReturn
 
 from orbi import provider_balance
 from orbi.delivery_scene import RunContext
+from orbi.gh_read_surface import SESSION_ENV
 from orbi.journal import (
     RunIdFilter,
     event,
@@ -668,14 +669,15 @@ def _stream_pi_once(
     # `pi_env` carries the per-run Pi agent dir
     # (`PI_CODING_AGENT_DIR`, verified against real Pi 0.84.3) so the
     # configured provider file is visible to Pi. Absent -> the child gets
-    # the Runner's environment minus the notification token.
+    # the Runner's environment minus the notification token; the session
+    # boundary (Issue #2572) is set LAST so an extension cannot clear it.
     process = subprocess.Popen(
         command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        # Pi's print mode reads piped stdin until it closes and prepends
-        # it to the prompt (Issue #1562): the child must get /dev/null,
-        # never the Runner's possibly-open stdin pipe.
+        # Pi's print mode reads piped stdin until it closes and prepends it
+        # to the prompt (Issue #1562): the child gets /dev/null, not a pipe.
         stdin=subprocess.DEVNULL,
-        env={k: v for k, v in {**os.environ, **(pi_env or {})}.items() if k != "ORBI_TELEGRAM_BOT_TOKEN"},
+        env={**{k: v for k, v in {**os.environ, **(pi_env or {})}.items()
+              if k != "ORBI_TELEGRAM_BOT_TOKEN"}, SESSION_ENV: "1"},
     )
     # Track the live Pi child for the stop handler: a
     # SIGTERM during this window must shut the child down, never
