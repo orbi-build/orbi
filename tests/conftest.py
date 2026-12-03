@@ -21,6 +21,7 @@ import pytest
 
 import orbi.journal as journal
 import orbi.runner as runner
+from orbi.gh_read_surface import SESSION_ENV
 from external_guard import (
     ExternalCallGuard, assert_no_offline_sentinel_calls, mirror_installed_cli,
 )
@@ -125,6 +126,11 @@ def _refuse_unstubbed_external_commands(monkeypatch, tmp_path_factory):
     guard = ExternalCallGuard(
         seam.run_command, temp_root=tmp_path_factory.getbasetemp(),
     )
+    # The suite itself frequently runs inside a delivery session, where the
+    # seam refuses GitHub writes (Issue #2572). The tests' own fake gh
+    # paths below the seam are not session writes, so the marker is cleared
+    # for every test; the boundary's own test sets it explicitly.
+    monkeypatch.delenv(SESSION_ENV, raising=False)
     monkeypatch.setattr(seam, "run_command", guard.run)
     yield guard
     guard.assert_no_unexpected_calls()

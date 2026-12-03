@@ -64,7 +64,10 @@ def _verb_offenders(src_dir: Path) -> dict[str, list[str]]:
     """Every module in `src_dir` that still assembles one of the verbs."""
     offenders: dict[str, list[str]] = {}
     for path in sorted(src_dir.glob("*.py")):
-        if path.name == "github.py":
+        # `github` assembles every command; `gh_read_surface` owns the read
+        # verb table the delivery-session boundary consults (Issue #2572) and
+        # assembles none — neither is a second command implementation.
+        if path.name in {"github.py", "gh_read_surface.py"}:
             continue
         source = path.read_text(encoding="utf-8")
         found = [

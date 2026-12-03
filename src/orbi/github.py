@@ -32,6 +32,7 @@ from urllib.parse import quote
 from orbi import checks, gh_rate_limit, gh_response, merge_gate_reads, notify
 from orbi.delivery_labels import label_name_set, label_patch
 from orbi import delivery_labels
+from orbi.gh_read_surface import is_read_only
 from orbi.journal import LOGGER, event, run_command, single_line
 from orbi.milestone_errors import MilestoneReconcileError, classify_milestone_error
 
@@ -43,18 +44,6 @@ GH_READ_BACKOFF_SECONDS = 1
 GH_WRITE_MAX_ATTEMPTS = 3
 GH_WRITE_BACKOFF_SECONDS = 1
 GH_WRITE_MAX_SECONDS = 30
-# The read-only gh subcommand surface (the maintainer comment's
-# enumerated read table). A verb missing from the set simply gets no
-# retry — today's behavior — while a write verb can never classify as
-# retryable, so a retried write can never duplicate a side effect.
-GH_READ_SUBCOMMANDS = {
-    ("issue", "list"), ("issue", "view"),
-    ("pr", "list"), ("pr", "view"),
-    ("release", "view"),
-    ("repo", "view"),
-    ("label", "list"),
-    ("auth", "status"), ("auth", "token"),
-}
 RESUME_PR_STATE_TIMEOUT_SECONDS = 30
 # The one wall-clock bound of a creating/closing Issue write (Issue #2394):
 # a hung `gh` fails fast instead of stalling the tick.
@@ -73,42 +62,6 @@ def merge_gate_preflight(repo: str, branch: str) -> list[str]:
     return merge_gate_reads.merge_gate_preflight(
         repo, branch, read=run_gh_read_command,
     )
-
-
-def _is_readonly_gh_command(command: list[str]) -> bool:
-    """Return whether a gh command is provably read-only.
-
-    `gh api` is a read only when it carries no non-GET `--method`/`-X`
-    override and no request parameter: per gh's own semantics the
-    default method is GET normally and POST if any `-f`/`-F` parameter
-    was added, so only an explicit `--method GET` keeps parameters on
-    the query string — the flags are gh's read/write semantics, not a
-    call-site list. Every other subcommand is a read only when its verb
-    is in the fixed read set.
-    """
-    if command[:1] != ["gh"] or len(command) < 3:
-        return False
-    if command[1] == "api":
-        args = command[2:]
-        method_get = False
-        has_parameter = False
-        for index, argument in enumerate(args):
-            if argument in {"-X", "--method"} and index + 1 < len(args):
-                if args[index + 1].upper() != "GET":
-                    return False
-                method_get = True
-            elif argument.startswith("--method="):
-                if argument.split("=", 1)[1].upper() != "GET":
-                    return False
-                method_get = True
-            elif (
-                argument in {"-f", "-F", "--raw-field", "--field"}
-                or argument.startswith(("--raw-field=", "--field="))
-                or (argument.startswith(("-f", "-F")) and len(argument) > 2)
-            ):
-                has_parameter = True
-        return method_get or not has_parameter
-    return (command[1], command[2]) in GH_READ_SUBCOMMANDS
 
 
 class GitHubRequestTimedOut(gh_response.GitHubRequestFailed):
@@ -139,7 +92,7 @@ def run_gh_read_command(
     tick that was only reading. A PRIMARY rate limit is not retried:
     `gh_rate_limit` raises it with the reset, so the tick ends instead
     of failing a finished delivery (Issue #2482). Only provably
-    read-only commands (`_is_readonly_gh_command`) whose response
+    read-only commands (`gh_read_surface.is_read_only`) whose response
     carries a transient status are retried; a status-less `gh`
     subcommand keeps GitHub's own server sentence, so the retry Issue
     #738 added survives for every read. No write path can reach this
@@ -171,7 +124,7 @@ def run_gh_read_command(
             # retried — its side effect may already have happened.
             failure = _timeout_failure(exc, command)
             detail = str(failure.stderr)
-            retryable = _is_readonly_gh_command(command)
+            retryable = is_read_only(command)
             if attempt >= GH_READ_MAX_ATTEMPTS or not retryable:
                 raise failure from exc
         except subprocess.CalledProcessError as exc:
@@ -183,7 +136,7 @@ def run_gh_read_command(
                     execute, failure, command,
                 )
             retryable = (
-                _is_readonly_gh_command(command)
+                is_read_only(command)
                 and gh_response.transient_command(failure)
             )
             if attempt >= GH_READ_MAX_ATTEMPTS or not retryable:

@@ -15,7 +15,9 @@ from pathlib import Path
 import pytest
 
 import orbi.github_feedback as github_feedback
-from orbi import comment_trust, comment_write, github, release_git
+from orbi import (
+    comment_trust, comment_write, gh_read_surface, github, release_git,
+)
 from seam import seam
 
 from tests.fakes.github import FakeGh
@@ -100,15 +102,15 @@ def test_run_gh_read_command_never_retries_a_write(monkeypatch):
 
 
 def test_is_readonly_gh_command_table():
-    assert github._is_readonly_gh_command(
+    assert gh_read_surface.is_read_only(
         ["gh", "issue", "list", "--repo", "o/r"]) is True
-    assert github._is_readonly_gh_command(
+    assert gh_read_surface.is_read_only(
         ["gh", "api", "repos/o/r", "--method", "GET", "-f", "x=1"]) is True
-    assert github._is_readonly_gh_command(
+    assert gh_read_surface.is_read_only(
         ["gh", "api", "repos/o/r", "--method", "POST"]) is False
-    assert github._is_readonly_gh_command(
+    assert gh_read_surface.is_read_only(
         ["gh", "pr", "merge", "5"]) is False
-    assert github._is_readonly_gh_command(["gh"]) is False
+    assert gh_read_surface.is_read_only(["gh"]) is False
 
 
 def test_parse_paginated_issue_array_validates_the_shape():
