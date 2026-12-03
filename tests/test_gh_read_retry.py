@@ -21,6 +21,7 @@ import orbi.runner as runner
 import orbi.comment_write as comment_write
 import orbi.github as github
 import orbi.gh_rate_limit as gh_rate_limit
+from orbi import gh_read_surface
 from orbi import failure, gh_response
 from tests.fakes.rate_limit import fail_on_sleep
 from seam import seam
@@ -549,23 +550,24 @@ def test_gh_read_command_does_not_retry_gh_api_writes(monkeypatch):
 
 
 def test_is_readonly_gh_command_classifies_gh_api_reads():
-    assert github._is_readonly_gh_command(["gh", "api", "repos/o/r"])
-    assert github._is_readonly_gh_command(
+    assert gh_read_surface.is_read_only(["gh", "api", "repos/o/r"])
+    assert gh_read_surface.is_read_only(
         ["gh", "api", "repos/o/r", "--paginate", "--slurp"])
-    assert github._is_readonly_gh_command(
+    assert gh_read_surface.is_read_only(
         ["gh", "api", "repos/o/r", "--method", "GET"])
-    assert github._is_readonly_gh_command(
+    assert gh_read_surface.is_read_only(
         ["gh", "api", "repos/o/r", "--method=GET", "--jq", ".name"])
-    assert github._is_readonly_gh_command(["gh", "api", "-X", "GET", "repos/o/r"])
+    assert gh_read_surface.is_read_only(["gh", "api", "-X", "GET", "repos/o/r"])
+    assert gh_read_surface.is_read_only(["gh", "api", "-XGET", "repos/o/r"])
     # The adapter's own --include flag never turns a read into a write.
-    assert github._is_readonly_gh_command(
+    assert gh_read_surface.is_read_only(
         ["gh", "api", "repos/o/r", "--include"])
     # A trailing -X with no value is malformed; no method override was
     # parsed, so the command is still classified as a read (gh rejects it).
-    assert github._is_readonly_gh_command(["gh", "api", "repos/o/r", "-X"])
-    assert not github._is_readonly_gh_command(["gh", "api"])
-    assert not github._is_readonly_gh_command(["git", "push", "origin", "main"])
-    assert not github._is_readonly_gh_command(
+    assert gh_read_surface.is_read_only(["gh", "api", "repos/o/r", "-X"])
+    assert not gh_read_surface.is_read_only(["gh", "api"])
+    assert not gh_read_surface.is_read_only(["git", "push", "origin", "main"])
+    assert not gh_read_surface.is_read_only(
         ["timeout", "30", "gh", "issue", "list"])
 
 
@@ -580,8 +582,16 @@ def test_is_readonly_gh_command_field_parameters_imply_post():
         ["gh", "api", "repos/o/r/labels", "--raw-field", "name=p0"],
         ["gh", "api", "repos/o/r/labels", "--field=name=p0"],
         ["gh", "api", "graphql", "-fquery=query { viewer { login } }"],
+        # gh's flag parser binds the value attached to the shorthand
+        # (-XPUT), so that form overrides the method too.
+        ["gh", "api", "-XPUT", "repos/o/r/issues/9/labels"],
+        ["gh", "api", "repos/o/r/issues/9/labels", "-XPATCH"],
+        # --input supplies the request body (gh api --help): a write.
+        ["gh", "api", "repos/o/r/issues/9/comments",
+         "--input", "/tmp/body.json"],
+        ["gh", "api", "repos/o/r/issues/9", "--input=/tmp/body.json"],
     ):
-        assert not github._is_readonly_gh_command(command), command
+        assert not gh_read_surface.is_read_only(command), command
     # An explicit `--method GET` keeps the parameters on the query
     # string (gh's documented escape hatch) — a read again.
     for command in (
@@ -590,7 +600,7 @@ def test_is_readonly_gh_command_field_parameters_imply_post():
         ["gh", "api", "repos/o/r/issues", "-X", "GET", "-f", "state=open"],
         ["gh", "api", "repos/o/r/issues", "--method=GET", "-fstate=open"],
     ):
-        assert github._is_readonly_gh_command(command), command
+        assert gh_read_surface.is_read_only(command), command
 
 
 def test_is_readonly_gh_command_classifies_subcommands():
@@ -605,12 +615,12 @@ def test_is_readonly_gh_command_classifies_subcommands():
         ["gh", "auth", "status"],
         ["gh", "auth", "token"],
     ):
-        assert github._is_readonly_gh_command(command), command
+        assert gh_read_surface.is_read_only(command), command
     for command in (
         ["gh", "issue", "close", "9"],
         ["gh", "issue"],
     ):
-        assert not github._is_readonly_gh_command(command), command
+        assert not gh_read_surface.is_read_only(command), command
 
 
 def test_list_issues_does_not_retry_a_rejected_credential(monkeypatch):
