@@ -344,6 +344,23 @@ def test_the_no_change_request_question_is_documented():
         assert marker in text, f"no-change question contract misses: {marker!r}"
 
 
+def test_the_choice_handover_question_is_documented():
+    """Issue #2573: a request that hands the choice to Orbi gets the same
+    pick-one question as a request that names no change, and prose is never
+    its final answer."""
+    text = public_contracts_text()
+    for marker in (
+        "hands the choice to Orbi",
+        "take a look and tell me what else to improve",
+        "not sure what to change, you pick",
+        "帮我看看这个项目还能改点啥",
+        "asked once more",
+        "`invalid_draft`",
+    ):
+        assert marker in text, f"choice-handover contract misses: {marker!r}"
+    assert "把选择交给 Orbi" in ZH_PUBLIC_CONTRACTS.read_text(encoding="utf-8")
+
+
 def test_the_screenshot_reference_rule_is_documented():
     """Issue #2485: referents on an attached image are read from the image
     first, repository text never overrides it, and more than one matching

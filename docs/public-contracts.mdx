@@ -736,14 +736,19 @@ the session (so the Issue records it under `Assumptions`), and `reply` names eve
 option taken. Only a question with no recommended option is returned to the
 person: the request is empty, contradicts itself, names no change at all, or
 refers to an attached image in a way that matches more than one set of elements
-on that image. A request that names no change at all (`21`, `hello`, `test`) is answered with
-exactly one question, asked after the repository is read, whose 2 to 4 options are
-tasks that repository needs — the `label` is the task in a few words and the
-`description` one sentence naming what changes — and no option is marked
+on that image. A request that names no change at all (`21`, `hello`, `test`), or
+that hands the choice to Orbi (`take a look and tell me what else to improve`,
+`not sure what to change, you pick`, `帮我看看这个项目还能改点啥`), is answered
+with exactly one question, asked after the repository is read, whose 2 to 4
+options are tasks that repository needs — the `label` is the task in a few words
+and the `description` one sentence naming what changes — and no option is marked
 `(Recommended)` or `"recommended": true`, so the question comes back to the person
 and the engine never picks a task itself. In a repository with no code yet, the
 options are tasks that build a first version, taken from the README when it
-describes what to build. There is no `Other` option: the
+describes what to build. A reply that carries no question for such a request is
+never the round's final answer: the drafting session is asked once more for the
+one question, and a second prose reply fails the round with `invalid_draft` at
+the `read the draft` step. There is no `Other` option: the
 person's own answer is always allowed. A question is always returned in the shape it
 was accepted in, so a bare string comes back as `{"question": "..."}`.
 
