@@ -24,6 +24,7 @@ import pytest
 import orbi.clarify as clarify
 import orbi.cli_commands as cli_commands
 import orbi.draft as draft
+import orbi.draft_choice as draft_choice
 import orbi.draft_cli as draft_cli
 import orbi.draft_document as draft_document
 import orbi.draft_marker as draft_marker
@@ -2470,3 +2471,140 @@ def test_a_claimed_ticket_is_never_requeued_by_the_draft_retry(gh, recorder):
     assert claimed["labels"] == [IN_PROGRESS_LABEL]
     assert OUTCOME in queued["body"]
     assert queued["labels"] == [READY_LABEL]
+
+
+# --- a request that hands the choice to Orbi gets the same question ---
+# (Issue #2573)
+
+# The two production requests from the Issue, plus the explicit hand-over in
+# the Issue's own words. Each one asks Orbi to choose instead of naming a
+# change, so it must end with the #2472 pick-one question.
+CHOICE_TO_ORBI_REQUESTS = (
+    "Take a look and tell me what else to improve",
+    "Not sure what to change, you pick",
+    "帮我看看这个项目还能改点啥",
+)
+
+CHOICE_PROSE = (
+    "I read the footer and the labels. Orbi delivers each of these by "
+    "opening a pull request - name the one item you want it to fix first "
+    "and I'll turn that into an Issue."
+)
+
+
+def test_the_requests_that_hand_the_choice_to_orbi_are_recognized():
+    """Issue #2573: a request that asks Orbi to choose names no change, so
+    the engine's backstop recognizes it. An explicit no-code request stays
+    on the reply-only route (Issue #2201)."""
+    for request in CHOICE_TO_ORBI_REQUESTS:
+        assert draft_choice.hands_choice_to_orbi(request), request
+    for request in (
+        "Suggest improvements for the setup docs",
+        "看看有什么可以改进",
+    ):
+        assert draft_choice.hands_choice_to_orbi(request), request
+    for request in (
+        "just review it, don't touch the code",
+        "only explain what you would fix",
+        "review it and tell me what to improve, don't change any code",
+        "不要改代码，只解释一下",
+        "add tags to notes",
+        "",
+    ):
+        assert not draft_choice.hands_choice_to_orbi(request), request
+
+
+@pytest.mark.parametrize("message", CHOICE_TO_ORBI_REQUESTS)
+def test_a_choice_handover_answered_with_the_question_is_the_round_result(
+    message, config, sessions, monkeypatch, tmp_path,
+):
+    """Issue #2573: when the model follows the rule, the round ends with the
+    one question of 2 to 4 repository tasks and no preselected option, and
+    the engine asks nothing more."""
+    draft_fakes.judge_passing(monkeypatch)
+    fixture = model_answer("no-change-request.en.json")
+    sessions.queue(fixture)
+    code, out, err = run_round_cli(
+        config, {"message": message}, tmp_path / "session",
+    )
+    assert code == 0, err
+    answer = json.loads(out)
+    assert answer["issues"] == []
+    assert answer["questions"] == fixture["questions"]
+    assert 2 <= len(answer["questions"][0]["options"]) <= 4
+    assert recommended_options(fixture) == []
+    assert len(sessions.calls) == 1
+    assert sessions.fidelity_calls == []
+
+
+@pytest.mark.parametrize("message", CHOICE_TO_ORBI_REQUESTS)
+def test_a_prose_answer_to_a_choice_handover_is_asked_again(
+    message, config, sessions, monkeypatch, tmp_path,
+):
+    """Issue #2573: prose is never the final answer for a request that hands
+    the choice to Orbi. The engine asks once more with the #2472 rule, and
+    the person sees the question with 2 to 4 tasks and no default."""
+    draft_fakes.judge_passing(monkeypatch)
+    fixture = model_answer("no-change-request.en.json")
+    sessions.queue({"kind": "reply", "reply": CHOICE_PROSE}, fixture)
+    code, out, err = run_round_cli(
+        config, {"message": message}, tmp_path / "session",
+    )
+    assert code == 0, err
+    answer = json.loads(out)
+    assert answer["issues"] == []
+    assert answer["questions"] == fixture["questions"]
+    assert 2 <= len(answer["questions"][0]["options"]) <= 4
+    assert recommended_options(fixture) == []
+    assert answer["reply"] != CHOICE_PROSE
+    # The second session read the person's request and the explicit
+    # pick-one instruction the engine sent instead of the prose.
+    assert message in sessions.calls[1].context
+    assert "hands the choice to Orbi" in sessions.calls[1].context
+    assert sessions.fidelity_calls == []
+
+
+def test_a_second_prose_answer_to_a_choice_handover_fails_classified(
+    config, sessions, monkeypatch, tmp_path,
+):
+    """Issue #2573: when the model answers with prose again, the round fails
+    with the classified error other unusable draft answers use, and the
+    prose is never printed as the final answer."""
+    draft_fakes.judge_passing(monkeypatch)
+    sessions.queue(
+        {"kind": "reply", "reply": CHOICE_PROSE},
+        {"kind": "reply", "reply": CHOICE_PROSE},
+    )
+    code, out, err = run_round_cli(
+        config, {"message": "Take a look and tell me what else to improve"},
+        tmp_path / "session",
+    )
+    assert code == 1
+    failure = json.loads(err)
+    assert failure["code"] == "invalid_draft"
+    assert failure["step"] == "read the draft"
+    assert "prose reply" in failure["detail"]
+    assert CHOICE_PROSE not in out
+
+
+# The rule is stated in every text the model reads: the drafting prompt, the
+# ask_user tool (the answer it must give) and the reply tool (the answer it
+# must not give).
+CHOICE_HANDOVER_RULE = "hands the choice to Orbi"
+CHOICE_HANDOVER_EN = "take a look and tell me what else to improve"
+CHOICE_HANDOVER_ZH = "帮我看看这个项目还能改点啥"
+CHOICE_NO_PROSE_LIST = "never with a reply that lists findings"
+
+
+def test_the_choice_handover_rule_reaches_the_prompt_and_both_tools():
+    """Issue #2573: the prompt and both answer tools say a request that
+    hands the choice to Orbi gets the pick-one question, never the prose
+    reply that lists findings and asks the person to name one."""
+    prompt = draft.draft_system_prompt()
+    source = flattened(draft.DRAFT_EXTENSION)
+    for text in (
+        CHOICE_HANDOVER_RULE, CHOICE_HANDOVER_EN, CHOICE_HANDOVER_ZH,
+        CHOICE_NO_PROSE_LIST,
+    ):
+        assert text in prompt, text
+        assert text in source, text

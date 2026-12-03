@@ -46,6 +46,11 @@ from orbi.config import RunnerConfig
 from orbi.delivery_labels import label_names
 from orbi import delivery_labels
 from orbi.delivery_scene import RunContext
+from orbi.draft_choice import (
+    CHOICE_INSTRUCTION,
+    CHOICE_PROSE_DETAIL,
+    hands_choice_to_orbi,
+)
 from orbi.draft_document import (
     TAKEN_ROUNDS,
     Creation,
@@ -670,10 +675,13 @@ def _answered_round(
     person's answer. Returns the payload the draft was written from, the
     answer, and the options taken on the way.
     """
-    message = str(payload["message"]).strip()
+    request = str(payload["message"]).strip()
+    message = request
     turns = payload.get("conversation")
     turns = list(turns) if isinstance(turns, list) else []
     taken: list[Option] = []
+    choice_request = hands_choice_to_orbi(request)
+    choice_prose = False
     for _round in range(TAKEN_ROUNDS):
         round_payload = {**payload, "message": message, "conversation": turns}
         _run_answer_session(
@@ -686,7 +694,21 @@ def _answered_round(
         )
         answer = read_answer(out_path)
         if not answer.questions:
-            return round_payload, answer, tuple(taken)
+            if answer.issues or not choice_request:
+                return round_payload, answer, tuple(taken)
+            if choice_prose:
+                raise DraftError(
+                    "invalid_draft", "read the draft", CHOICE_PROSE_DETAIL,
+                )
+            # Issue #2573: the model answered a request that hands the
+            # choice to Orbi with prose. Put that prose in the
+            # conversation and ask once more, explicitly, for the pick-one
+            # question; the person never sees the prose as the answer.
+            choice_prose = True
+            turns = [*turns, {"role": "person", "text": message},
+                     {"role": "orbi", "text": answer.reply}]
+            message = CHOICE_INSTRUCTION.format(request=request)
+            continue
         chosen, waiting = taken_options(answer.questions)
         taken.extend(chosen)
         if waiting:

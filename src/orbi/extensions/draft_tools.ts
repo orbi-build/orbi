@@ -331,7 +331,13 @@ export const askUserTool = {
 		"never mark one as the recommended default, so the question comes " +
 		"back to the person to pick. In a repository with no code yet, " +
 		"offer tasks that build a first version, and take them from the " +
-		"README when it describes what to build. This also applies to an " +
+		"README when it describes what to build. A request that hands " +
+		"the choice to Orbi (\"take a look and tell me what else to " +
+		"improve\", \"not sure what to change, you pick\", " +
+		"\"帮我看看这个项目还能改点啥\") names no change too: answer it " +
+		"the same way, with the one question of repository tasks, and " +
+		"never with a reply that lists findings and asks the person to " +
+		"name one. This also applies to an " +
 		"attached image: when the person refers to things on it by the " +
 		"words shown on screen or by the kind of control, read those " +
 		"referents from the image first, by the visible text and the kind " +
@@ -366,7 +372,11 @@ export const replyTool = {
 		"route. Write the reply in the person's language, one line for each " +
 		"thing the reading found worth fixing, and say that Orbi delivers by " +
 		"opening a pull request, so the person can name one item for Orbi to " +
-		"fix. The nearest-deliverable rule applies only to a request that " +
+		"fix. A request that hands the choice to Orbi (\"take a look and " +
+		"tell me what else to improve\", \"not sure what to change, you " +
+		"pick\") is not such a request: call ask_user with one question " +
+		"of tasks from the repository instead of this reply. The " +
+		"nearest-deliverable rule applies only to a request that " +
 		"asks for a change. Call this exactly once when the answer is that " +
 		"reply, and never in the same turn as write_draft or ask_user.",
 	parameters: replyParameters,

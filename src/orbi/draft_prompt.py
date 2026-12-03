@@ -72,7 +72,12 @@ NO_CHANGE_QUESTION_RULE = (
     "naming what changes), and never mark one as the recommended default, "
     "so the question comes back to the person to pick. In a repository with "
     "no code yet, offer tasks that build a first version, and take them "
-    "from the README when it describes what to build."
+    "from the README when it describes what to build. A request that hands "
+    "the choice to Orbi (\"take a look and tell me what else to improve\", "
+    "\"not sure what to change, you pick\", \"帮我看看这个项目还能改点啥\") "
+    "names no change too: answer it the same way, with the one question of "
+    "repository tasks, and never with a reply that lists findings and asks "
+    "the person to name one."
 )
 
 # The one thing a draft may classify, and the closed set of names it may
@@ -127,7 +132,8 @@ DRAFTING_RULES = (
     "alone, never a draft. In the person's language, list in one line each "
     "what your reading found worth fixing and say that Orbi delivers by "
     "opening a pull request, so the person can name one item for Orbi to "
-    "fix.\n"
+    "fix. A request that hands the choice to Orbi is not that route: it "
+    "gets the one question of repository tasks below.\n"
     "- The nearest-deliverable rule applies only to a request that asks "
     "for a change: when the code cannot deliver such a request as asked, "
     "draft the nearest version it can deliver and record the change under "
