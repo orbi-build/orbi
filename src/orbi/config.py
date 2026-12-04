@@ -48,6 +48,7 @@ RELEASE_VERSION_FILE_OPTIONS = (
     "composer.json", "pubspec.yaml", "none",
 )
 
+
 def _config_path(value: str, base: Path) -> Path:
     path = Path(os.path.expandvars(os.path.expanduser(value)))
     return (path if path.is_absolute() else base / path).resolve()
