@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from orbi import journal, pi_activity, timestamps
+from orbi import activity_contract, journal, pi_activity, timestamps
 
 
 @pytest.mark.parametrize(
@@ -1074,21 +1074,21 @@ def test_parse_scene_round_trips_run_scene():
 def test_activity_kind_whitelist_maps_tools_to_the_documented_kinds():
     """Only the whitelisted tool names produce an activity kind; a
     read/edit names its target, a command does not."""
-    assert pi_activity.activity_kind_for(
+    assert activity_contract.activity_kind_for(
         "read", {"path": "/w/src/login.ts", "offset": 3},
     ) == ("read", "/w/src/login.ts")
-    assert pi_activity.activity_kind_for(
+    assert activity_contract.activity_kind_for(
         "edit", {"path": "/w/src/login.ts"},
     ) == ("edit", "/w/src/login.ts")
-    assert pi_activity.activity_kind_for(
+    assert activity_contract.activity_kind_for(
         "write", {"path": "/w/docs/x.mdx"},
     ) == ("edit", "/w/docs/x.mdx")
-    assert pi_activity.activity_kind_for(
+    assert activity_contract.activity_kind_for(
         "bash", {"command": "pytest -q"},
     ) == ("command", None)
     # The reviewed deployment runs the sandbox code-execution tool
     # (.orbi/pi-agent/settings.json); its arguments are never carried.
-    assert pi_activity.activity_kind_for(
+    assert activity_contract.activity_kind_for(
         "codemode", {"code": "return 1"},
     ) == ("command", None)
 
@@ -1096,18 +1096,46 @@ def test_activity_kind_whitelist_maps_tools_to_the_documented_kinds():
 def test_activity_kind_is_none_for_an_unknown_tool():
     """The whitelist is closed: an unmapped tool publishes no activity
     kind at all, never a guessed one and never its arguments."""
-    assert pi_activity.activity_kind_for(
+    assert activity_contract.activity_kind_for(
         "mystery_tool", {"path": "/w/secret"},
     ) == (None, None)
 
 
 def test_activity_kind_keeps_the_kind_without_a_usable_path_argument():
-    assert pi_activity.activity_kind_for("read", {"offset": 3}) == (
+    assert activity_contract.activity_kind_for("read", {"offset": 3}) == (
         "read", None,
     )
-    assert pi_activity.activity_kind_for("edit", {"path": ""}) == (
+    assert activity_contract.activity_kind_for("edit", {"path": ""}) == (
         "edit", None,
     )
+
+
+def test_content_activity_folds_one_record_for_both_readers():
+    """The single fold both the progress writer and `orbi status` read
+    (Issue #2577): a record with no activity-bearing item keeps the
+    previous activity, the newest one decides, and a tool outside the
+    whitelist clears it."""
+    assert activity_contract.content_activity("x") is None
+    assert activity_contract.content_activity([]) is None
+    assert activity_contract.content_activity(
+        ["raw", {"type": "other"}],
+    ) is None
+    assert activity_contract.content_activity([{"type": "toolCall"}]) == (
+        None, None,
+    )
+    assert activity_contract.content_activity([
+        {"type": "toolCall", "name": "mystery_tool"},
+    ]) == (None, None)
+    assert activity_contract.content_activity([
+        {"type": "thinking", "thinking": "..."},
+        {"type": "toolCall", "name": "read",
+         "arguments": {"path": "src/a.ts"}},
+    ]) == ("read", "src/a.ts")
+    assert activity_contract.content_activity([
+        {"type": "toolCall", "name": "read",
+         "arguments": {"path": "src/a.ts"}},
+        {"type": "text", "text": "..."},
+    ]) == ("analysis", None)
 
 
 def test_watcher_state_carries_activity_kind_and_target(tmp_path):

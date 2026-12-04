@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 import orbi.status_observe as observe
-from orbi import cli, cli_status
+from orbi import cli, cli_status, pi_activity, progress_summary
 from orbi.config import RunnerConfig
 from seam import seam
 
@@ -369,11 +369,12 @@ def test_activity_of_classifies_command_without_target():
     assert observe.activity_of(record) == ("command", None)
 
 
-def test_activity_of_skips_a_tool_outside_the_whitelist():
+def test_activity_of_clears_a_tool_outside_the_whitelist():
     """A tool the progress whitelist does not carry publishes no
-    activity, exactly as the published activity does."""
+    activity: the record clears the activity, exactly as the published
+    activity does (Issue #2577)."""
     record = _assistant([{"type": "toolCall", "name": "webfetch"}])
-    assert observe.activity_of(record) is None
+    assert observe.activity_of(record) == (None, None)
 
 
 def test_activity_of_takes_the_newest_content_item():
@@ -408,6 +409,88 @@ def test_activity_of_ignores_non_activity_records():
         "type": "message", "message": {"role": "assistant", "content": "x"},
     }) is None
     assert observe.activity_of(_assistant(["raw", {"type": "other"}])) is None
+    assert observe.activity_of(_assistant([])) is None
+
+
+# --- one fold for both readers (Issue #2577) -------------------------------
+
+
+def test_status_observation_matches_the_published_activity_every_record(
+    tmp_path,
+):
+    """The same session record publishes the same kind and target through
+    the progress writer and through `orbi status` (Issue #2577).
+
+    Each side reads the same JSONL through its own entry: the session
+    watcher that feeds the progress comment, and the status observer's
+    record handling. One assistant record with no activity-bearing item
+    (only text-less content) keeps the previous activity; otherwise the
+    newest item decides — a whitelisted tool or text/thinking sets that
+    activity, a tool outside the whitelist clears it.
+    """
+    tree = _worktree(tmp_path, "orbi-acme-shop-issue-1-aaaaaaaa")
+    session_dir = tree / ".pi-session"
+    session_dir.mkdir()
+    path = session_dir / "s.jsonl"
+    path.write_text("", encoding="utf-8")
+    watcher = pi_activity.SessionWatcher(session_dir, now=lambda: 1_000_000.0)
+    observer = observe.LocalObserver(tmp_path)
+    records = [
+        (
+            _assistant([
+                {"type": "thinking", "thinking": "..."},
+                {"type": "toolCall", "name": "read",
+                 "arguments": {"path": "src/a.ts"}},
+            ]),
+            ("read", "src/a.ts"),
+        ),
+        (
+            _assistant([
+                {"type": "toolCall", "name": "edit",
+                 "arguments": {"path": "src/b.ts"}},
+                {"type": "text", "text": "..."},
+            ]),
+            ("analysis", None),
+        ),
+        (
+            _assistant([
+                {"type": "thinking", "thinking": "..."},
+                {"type": "toolCall", "name": "webfetch"},
+            ]),
+            (None, None),
+        ),
+        (
+            _assistant([
+                {"type": "toolCall", "name": "read",
+                 "arguments": {"path": "src/c.ts"}},
+            ]),
+            ("read", "src/c.ts"),
+        ),
+        (
+            _assistant([{"type": "toolCall", "name": "webfetch"}]),
+            (None, None),
+        ),
+        (
+            _assistant([
+                {"type": "toolCall", "name": "edit",
+                 "arguments": {"path": "src/d.ts"}},
+            ]),
+            ("edit", "src/d.ts"),
+        ),
+        (_assistant([]), ("edit", "src/d.ts")),
+        (_assistant([{"type": "text", "text": "..."}]), ("analysis", None)),
+    ]
+    for index, (record, expected) in enumerate(records):
+        record = dict(record, timestamp=f"2026-12-04T09:00:{index:02d}Z")
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record) + "\n")
+        published = progress_summary.safe_activity(tree, watcher.poll())
+        published_pair = (
+            (published["kind"], published["target"]) if published
+            else (None, None)
+        )
+        entry = observer.observations("acme/shop", {1})[1][0]
+        assert published_pair == (entry.kind, entry.target) == expected
 
 
 # --- local observation -----------------------------------------------------

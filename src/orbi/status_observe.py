@@ -41,7 +41,8 @@ from pathlib import Path
 from orbi.delivery_labels import label_names
 from orbi import delivery_labels
 from orbi.github import issue_view, parse_paginated_issue_array, run_gh_read_command
-from orbi.pi_activity import activity_kind_for, read_new_events
+from orbi.activity_contract import content_activity
+from orbi.pi_activity import read_new_events
 from orbi.progress_summary import safe_target as shared_safe_target
 
 # The two read cycles of the contract (seconds).
@@ -69,13 +70,13 @@ def active_delivery_labels() -> tuple[str, ...]:
 # The run id carried by a task worktree name is the legal eight-hex id.
 RUN_ID_PATTERN = re.compile(r"^[0-9a-f]{8}$")
 
-# The activity kinds, as the progress contract publishes them. The
-# tool -> kind mapping is NOT repeated here: the progress whitelist
-# (`pi_activity.ACTIVITY_KIND_BY_TOOL`, read through `activity_kind_for`)
-# stays the single source for every reader of the same JSONL records.
+# The activity kinds that carry a target, as the progress contract
+# publishes them. The tool -> kind mapping is NOT repeated here: the
+# activity vocabulary and its fold (`activity_contract`) stay the
+# single source of the activity itself for every reader of the same
+# JSONL records.
 KIND_READ = "read"
 KIND_EDIT = "edit"
-KIND_ANALYSIS = "analysis"
 
 # The read failures that end observation with the scope named: a
 # bounded gh read retry already ran inside the reader, and the same
@@ -309,51 +310,25 @@ def safe_target(worktree: Path, raw: object, *,
     return target
 
 
-def _item_activity(item: dict) -> tuple[str, str | None] | None:
-    """Classify one assistant content item, or None when it carries none.
-
-    A tool call goes through the progress contract's own whitelist and
-    read/edit path keys (`pi_activity.activity_kind_for`): a tool
-    outside it publishes no activity at all. Text and thinking publish
-    `analysis`, exactly as the published activity does.
-    """
-    item_type = item.get("type")
-    if item_type == "toolCall":
-        name = item.get("name")
-        arguments = item.get("arguments")
-        return activity_kind_for(
-            name if isinstance(name, str) else "",
-            arguments if isinstance(arguments, dict) else {},
-        )
-    if item_type in ("text", "thinking"):
-        return (KIND_ANALYSIS, None)
-    return None
-
-
-def activity_of(record: dict) -> tuple[str, str | None] | None:
+def activity_of(
+    record: dict,
+) -> tuple[str | None, str | None] | None:
     """Return (kind, raw target) for a complete activity record, or None.
 
-    The newest recognized content item decides, exactly as the progress
-    writer folds the same record, so the local observation and the
-    published activity carry the same kind and target for one event. An
-    unknown tool call carries no activity and is skipped.
+    The record is folded by the progress writer's own classification
+    (`activity_contract.content_activity`), so the local observation and the
+    published activity carry the same kind and target for one event: the
+    newest activity-bearing content item decides, and an unknown tool
+    call clears the activity, exactly as the published activity is null
+    then. `None` means the record carries no activity-bearing item at
+    all (only text-less content), so the previous activity is kept.
     """
     if record.get("type") != "message":
         return None
     message = record.get("message")
     if not isinstance(message, dict) or message.get("role") != "assistant":
         return None
-    content = message.get("content")
-    if not isinstance(content, list):
-        return None
-    activity = None
-    for item in content:
-        if not isinstance(item, dict):
-            continue
-        classified = _item_activity(item)
-        if classified is not None and classified[0] is not None:
-            activity = classified
-    return activity
+    return content_activity(message.get("content"))
 
 
 @dataclass(frozen=True)

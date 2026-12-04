@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Callable
 
 from orbi import timestamps
+from orbi.activity_contract import content_activity
 from orbi.journal import quote_value, redact_secrets
 
 MAX_SUMMARY_LENGTH = 200
@@ -50,20 +51,6 @@ RUNNER_RUNTIME_EXCLUDES = (
     "test.log",
     "verify.md",
 )
-
-# The publication whitelist: a tool name maps to one documented activity
-# kind (read/edit/command/analysis). A name the whitelist does not carry
-# publishes NO activity at all — never a guessed kind and never the
-# arguments. "codemode" is the sandbox's code-execution tool of the
-# reviewed deployment (observed in the session JSONL); its code argument
-# is never carried.
-ACTIVITY_KIND_BY_TOOL = {
-    "read": "read",
-    "edit": "edit",
-    "write": "edit",
-    "bash": "command",
-    "codemode": "command",
-}
 
 # Ordered: the first matching rule wins for a bash command.
 PHASE_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -139,28 +126,6 @@ def tool_args_summary(name: str, arguments: dict) -> str:
         if isinstance(value, str) and value:
             return value
     return ""
-
-
-def activity_kind_for(
-    name: str, arguments: dict,
-) -> tuple[str | None, str | None]:
-    """The (kind, raw target) a tool call publishes; (None, None) unknown.
-
-    The whitelist decides the kind; only read/edit carry a target, and
-    only from their path argument. The raw target is the model's own
-    value here — the publication boundary (repository-relative,
-    inside-worktree, not a runtime path) is applied by the progress
-    writer, which owns the documented summary contract.
-    """
-    kind = ACTIVITY_KIND_BY_TOOL.get(name)
-    if kind is None:
-        return None, None
-    if kind in ("read", "edit"):
-        for key in ("path", "file_path"):
-            value = arguments.get(key)
-            if isinstance(value, str) and value:
-                return kind, value
-    return kind, None
 
 
 def phase_for(name: str, arguments: dict) -> str:
@@ -379,35 +344,36 @@ class SessionWatcher:
         if isinstance(error, str) and error:
             self.error_message = error
         content = message.get("content")
-        if not isinstance(content, list):
-            return
-        for item in content:
-            if not isinstance(item, dict):
-                continue
-            kind = item.get("type")
-            if kind == "toolCall":
-                name = item.get("name")
-                name = name if isinstance(name, str) and name else "tool"
-                arguments = item.get("arguments")
-                arguments = arguments if isinstance(arguments, dict) else {}
-                self.phase = phase_for(name, arguments)
-                self.action = sanitize(
-                    f"{name} {tool_args_summary(name, arguments)}",
-                ).strip()
-                (
-                    self.activity_kind,
-                    self.activity_target,
-                ) = activity_kind_for(name, arguments)
-                # The previous tool's result no longer describes this call.
-                self.result = None
-            elif kind == "text":
-                self.action = "assistant text"
-                self.activity_kind, self.activity_target = "analysis", None
-                self.result = None
-            elif kind == "thinking":
-                self.action = "thinking"
-                self.activity_kind, self.activity_target = "analysis", None
-                self.result = None
+        if isinstance(content, list):
+            for item in content:
+                if not isinstance(item, dict):
+                    continue
+                kind = item.get("type")
+                if kind == "toolCall":
+                    name = item.get("name")
+                    name = name if isinstance(name, str) and name else "tool"
+                    arguments = item.get("arguments")
+                    arguments = (
+                        arguments if isinstance(arguments, dict) else {}
+                    )
+                    self.phase = phase_for(name, arguments)
+                    self.action = sanitize(
+                        f"{name} {tool_args_summary(name, arguments)}",
+                    ).strip()
+                    # The previous tool's result no longer describes this call.
+                    self.result = None
+                elif kind == "text":
+                    self.action = "assistant text"
+                    self.result = None
+                elif kind == "thinking":
+                    self.action = "thinking"
+                    self.result = None
+        # The activity fold is shared with `orbi status` (Issue #2577):
+        # an activity-bearing record sets or clears it, a text-less one
+        # keeps the previous activity.
+        activity = content_activity(content)
+        if activity is not None:
+            self.activity_kind, self.activity_target = activity
 
     def _apply_tool_result(self, message: dict) -> None:
         name = message.get("toolName")
