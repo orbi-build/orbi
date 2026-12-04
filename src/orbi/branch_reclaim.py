@@ -29,9 +29,9 @@ from orbi.journal import GIT_NETWORK_TIMEOUT_SECONDS, event, run_command
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    # Annotation-only: `config` reaches `notify` through `release` and
-    # `github`, so a runtime import here would close a cycle once `notify`
-    # imports this module (the `read_merged_pull_requests` scan, #1674).
+    # Annotation-only: the release values moved into `orbi.config`
+    # (#2576), which no longer reaches `notify` — no cycle is possible
+    # and the config type is all this module needs (#1674 scan).
     from orbi import config as config_domain
 
 # Remote delivery-branch reclamation: the tick-start pass deletes at most

@@ -13,10 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from orbi import engine_source, language, user_summary
-from orbi.pi_process import PI_MODEL_WAIT_DEAD_SECONDS, PI_MODEL_WAIT_PROBE_SECONDS
 from orbi.pilot_slots import slot_dir_for
-from orbi.release import RELEASE_CI_WAIT_SECONDS, RELEASE_DELIVERIES_WAIT_SECONDS
-from orbi.release_git import RELEASE_VERSION_FILE_OPTIONS
 # `repository_config_path` / `load_repo_policy` live in `orbi.repo_config`
 # (the module that owns the policy file); the path resolver stays
 # re-exported here for the modules that resolve it through the config.
@@ -35,6 +32,22 @@ ISSUE_COMMENTS_LIMIT = 200
 # (Issue #2182). The ONE validity rule for the key is
 # :func:`read_pi_executable` (Issue #2188).
 PI_EXECUTABLE_DEFAULT = "pi"
+
+# Pi model-wait tuning and the release gate waits: defined once here,
+# because this module defaults them and `orbi.pi_process` / `orbi.release`
+# read them (Issue #2576). Their runtime rationale lives with them.
+PI_MODEL_WAIT_DEAD_SECONDS = 1800.0
+PI_MODEL_WAIT_PROBE_SECONDS = 60.0
+RELEASE_CI_WAIT_SECONDS = 1800
+RELEASE_DELIVERIES_WAIT_SECONDS = 1800
+# Supported `version_file` declaration values: the ecosystem metadata
+# files the release bump writes plus `none`, validated here.
+RELEASE_VERSION_FILE_OPTIONS = (
+    "pyproject.toml", "package.json", "pom.xml", "build.gradle",
+    "build.gradle.kts", "gradle.properties", "Cargo.toml",
+    "composer.json", "pubspec.yaml", "none",
+)
+
 
 def _config_path(value: str, base: Path) -> Path:
     path = Path(os.path.expandvars(os.path.expanduser(value)))

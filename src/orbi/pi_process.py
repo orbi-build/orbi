@@ -25,6 +25,9 @@ from pathlib import Path
 from typing import NoReturn
 
 from orbi import provider_balance
+from orbi.config import (
+    PI_MODEL_WAIT_DEAD_SECONDS, PI_MODEL_WAIT_PROBE_SECONDS,
+)
 from orbi.delivery_scene import RunContext
 from orbi.gh_read_surface import SESSION_ENV
 from orbi.journal import (
@@ -66,6 +69,23 @@ LOGGER.addFilter(RunIdFilter())
 PI_POLL_INTERVAL = 15.0
 
 
+@dataclasses.dataclass(frozen=True)
+class SteeringRequest:
+    """A trusted Issue correction discovered during an active session.
+
+    `body_revision` marks a correction that comes from an edited Issue
+    body rather than a new comment (Issue #1094) — the journal event
+    names the difference.
+    """
+
+    context: str
+    comment_ids: tuple[str, ...]
+    author: str
+    body_revision: bool = False
+    # The restarted argv when the material changed (Issue #2390).
+    command: list[str] | None = None
+
+
 # Hung-model-request detection (safe recovery): while the newest
 # session event is a tool result (model_wait)
 # the model is expected to reply next. A real (slow) model keeps
@@ -89,8 +109,8 @@ PI_POLL_INTERVAL = 15.0
 # 12K context on an RX 7900 XTX with all layers on GPU, well under 20
 # tokens/s on partial GPU offload or CPU-only) must survive a
 # 10-minute complete message; the pre-#228 default of 600 s killed
-# them at exactly 10 minutes, #176/#175/#173/#168).
-PI_MODEL_WAIT_DEAD_SECONDS = 1800.0
+# them at exactly 10 minutes, #176/#175/#173/#168). Its value is
+# `orbi.config.PI_MODEL_WAIT_DEAD_SECONDS` (Issue #2576).
 
 
 # Swallowed-model-request probe: while Pi is frozen in
@@ -106,27 +126,8 @@ PI_MODEL_WAIT_DEAD_SECONDS = 1800.0
 # accept->schedule window) is never misread as a swallow. The probe is
 # a pure bypass: a probe failure is inconclusive and the
 # `model_wait_dead_seconds` bound still applies. The TOML field
-# `model_wait_probe_seconds` overrides this default.
-PI_MODEL_WAIT_PROBE_SECONDS = 60.0
-
-
-@dataclasses.dataclass(frozen=True)
-class SteeringRequest:
-    """A trusted Issue correction discovered during an active session.
-
-    `body_revision` marks a correction that comes from an edited Issue
-    body rather than a new comment (Issue #1094) — the journal event
-    names the difference.
-    """
-
-    context: str
-    comment_ids: tuple[str, ...]
-    author: str
-    body_revision: bool = False
-    # The restarted argv when the material changed (Issue #2390).
-    command: list[str] | None = None
-
-
+# `model_wait_probe_seconds` overrides this default; its value is
+# `orbi.config.PI_MODEL_WAIT_PROBE_SECONDS` (Issue #2576).
 @dataclasses.dataclass(frozen=True)
 class PiWatchOptions:
     """The `stream_pi` watcher's cadence and threshold knobs.

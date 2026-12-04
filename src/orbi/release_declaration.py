@@ -7,8 +7,8 @@ changed without the ~1500-line release orchestration around them.
 
 It is a leaf: it owns only the declaration contract and imports nothing
 from `orbi.release` or `orbi.runner`. The supported `version_file` values
-keep their single home in `orbi.release_git` — the same set selects the
-metadata file `prepare_release_version` writes.
+keep their single home in `orbi.config` (Issue #2576; `orbi.release_git`
+re-exports the same set that selects `prepare_release_version`'s file).
 """
 from __future__ import annotations
 
