@@ -25,6 +25,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from orbi import version_string
+from orbi.config import RELEASE_VERSION_FILE_OPTIONS
 from orbi.git_identity import BOT_GIT_IDENTITY
 from orbi.gitops import fetch_base_ref
 from orbi.github import run_gh_read_command
@@ -56,14 +57,10 @@ def run_git_write(
     return run_command(args, cwd=cwd, env=env)
 
 
-# Supported `version_file` declaration values: the ecosystem metadata
-# files (written by `prepare_release_version`) plus `none` — skip version
-# metadata changes and tag the frozen base HEAD directly.
-RELEASE_VERSION_FILE_OPTIONS = (
-    "pyproject.toml", "package.json", "pom.xml", "build.gradle",
-    "build.gradle.kts", "gradle.properties", "Cargo.toml",
-    "composer.json", "pubspec.yaml", "none",
-)
+# `RELEASE_VERSION_FILE_OPTIONS` (defined once in `orbi.config`, Issue
+# #2576) is the supported `version_file` declaration set: the ecosystem
+# metadata files `prepare_release_version` writes plus `none` — skip
+# version metadata changes and tag the frozen base HEAD directly.
 
 
 # Markers Git prints when a push is rejected because the remote ref

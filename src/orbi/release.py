@@ -25,6 +25,10 @@ from typing import TYPE_CHECKING
 
 from orbi import checks, failure, gh_response, version_string
 from orbi import delivery_labels
+from orbi.config import (
+    RELEASE_CI_WAIT_SECONDS, RELEASE_DELIVERIES_WAIT_SECONDS,
+    RELEASE_VERSION_FILE_OPTIONS,
+)
 from orbi.github import (
     commit_check_runs,
     issue_view,
@@ -35,14 +39,13 @@ from orbi.github import (
 )
 from orbi.gitops import is_ancestor
 from orbi.journal import event, run_command
-from orbi.release_git import RELEASE_VERSION_FILE_OPTIONS
 from orbi.version_file import detect_version_file
 
 if TYPE_CHECKING:
-    # Annotation-only: this module imports `orbi.runner` never — the
-    # runner imports this module at runtime — while
-    # `resolve_release_declaration` annotates the frozen host config of
-    # #790.
+    # Annotation-only: `resolve_release_declaration` annotates the frozen
+    # host config of #790, while the runtime import above takes only the
+    # release constants. This module imports `orbi.runner` never —
+    # the runner imports this module at runtime.
     from orbi.config import RunnerConfig
 
 
@@ -53,18 +56,18 @@ if TYPE_CHECKING:
 # machine executes it, never a Pi session.
 ROLE_RELEASE = "release"
 
-# Release CI wait: the release commit is born from the last
-# delivery PR merge, so its CI is almost always still running when the
-# gate checks it — a pending check (queued/in_progress) is an
-# intermediate state, not a failure. The gate waits for completion up to
-# this limit and decides on the FINAL conclusions; a wait timeout is its
-# own failure reason, never reported as a CI failure. The TOML field
-# `release_ci_wait_seconds` overrides the default (the #228 pattern).
-RELEASE_CI_WAIT_SECONDS = 1800
-# Release delivery wait: an early release ticket yields the
-# slot while other deliveries finish. The limit applies to one gate attempt;
-# the next tick retries the same ready release ticket.
-RELEASE_DELIVERIES_WAIT_SECONDS = 1800
+# Release CI wait and release delivery wait are defined once in
+# `orbi.config` (Issue #2576) and read here by the gate: the release
+# commit is born from the last delivery PR merge, so its CI is almost
+# always still running when the gate checks it — a pending check
+# (queued/in_progress) is an intermediate state, not a failure. The gate
+# waits for completion up to that limit and decides on the FINAL
+# conclusions; a wait timeout is its own failure reason, never reported as
+# a CI failure. The delivery wait is an early release ticket yielding the
+# slot while other deliveries finish: the limit applies to one gate
+# attempt and the next tick retries the same ready release ticket. The
+# TOML fields `release_ci_wait_seconds` / `release_deliveries_wait_seconds`
+# override the defaults (the #228 pattern).
 # Poll cadence while waiting: one `release_waiting_ci` journal line plus
 # one progress-comment PATCH per poll — the same 30s GitHub cadence as
 # the live progress heartbeat (PI_HEARTBEAT_SECONDS).

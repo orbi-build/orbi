@@ -44,9 +44,10 @@ CLOSEOUT_NAMES = (
     "reconcile_release_epics",
 )
 
-# The release constants and the gate types stay in the domain module: the
-# runner and the config read them from there (Article 3.2 — no duplicated
-# constant).
+# The release constants and the gate types stay readable through the domain
+# module: `orbi.config` owns the single definition of the two wait
+# defaults and the domain module imports them (#2576), so the runner keeps
+# reading them from here (Article 3.2 — no duplicated constant).
 DOMAIN_NAMES = (
     "ROLE_RELEASE",
     "RELEASE_CI_WAIT_SECONDS",
