@@ -15,10 +15,8 @@ import json
 from pathlib import Path
 
 from orbi import timestamps
-from orbi.pi_activity import (
-    ACTIVITY_KIND_BY_TOOL,
-    RUNNER_RUNTIME_EXCLUDES,
-)
+from orbi.activity_contract import ACTIVITY_KIND_BY_TOOL
+from orbi.pi_activity import RUNNER_RUNTIME_EXCLUDES
 
 # The versioned machine-readable summary block: the run marker followed
 # immediately by this block start the progress comment body, including at
