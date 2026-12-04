@@ -310,11 +310,13 @@ def safe_target(worktree: Path, raw: object, *,
     return target
 
 
-def activity_of(record: dict) -> tuple[str, str | None] | None:
+def activity_of(
+    record: dict,
+) -> tuple[str | None, str | None] | None:
     """Return (kind, raw target) for a complete activity record, or None.
 
     The record is folded by the progress writer's own classification
-    (`pi_activity.content_activity`), so the local observation and the
+    (`activity_contract.content_activity`), so the local observation and the
     published activity carry the same kind and target for one event: the
     newest activity-bearing content item decides, and an unknown tool
     call clears the activity, exactly as the published activity is null
