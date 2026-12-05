@@ -45,8 +45,7 @@ positional arguments:
                         reason, fix and official docs link (Issue #163)
     setup               one-time, idempotent initialization: gh auth + repo
                         permissions, platform labels, scheduler units,
-                        checkout check and the optional model proxy (Issue
-                        #117)
+                        checkout check (Issue #117)
     fix-base            run the registered `/orbi fix-base` ticket command on
                         one Issue: the same rules and one receipt as the
                         comment

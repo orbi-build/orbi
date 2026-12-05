@@ -110,7 +110,7 @@ def build_parser(description: str) -> argparse.ArgumentParser:
         "setup", parents=[common],
         help="one-time, idempotent initialization: gh auth + repo "
              "permissions, platform labels, scheduler units, checkout "
-             "check and the optional model proxy (Issue #117)",
+             "check (Issue #117)",
     )
     setup_parser.add_argument(
         "--repo", default=None,
