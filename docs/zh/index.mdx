@@ -48,7 +48,6 @@ flowchart LR
     worktree["任务 worktree（名字带 run id）+ 稳定 feature branch（冻结 origin/&lt;base&gt; SHA）"]
     pi["Pi session（implement + 独立 review）"]
     model["llama-server（核心：任意 OpenAI-compatible endpoint）"]
-    proxy["local-llm-kv-cache proxy（可选：prefix 复用）"]
   end
   issues -->|扫描 + 标签| runner
   timer -->|触发| service
@@ -57,8 +56,6 @@ flowchart LR
   runner -->|启动| pi
   pi -->|读写| worktree
   pi -->|OpenAI-compatible| model
-  pi -.->|可选| proxy
-  proxy -->|转发| model
   runner -->|gh API：PR / review / merge| prs
   prs -->|merge → ai-merged| issues
 ```

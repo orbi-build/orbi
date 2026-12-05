@@ -199,8 +199,6 @@ def test_setup_result_lines_are_byte_identical(tmp_path):
         f"{repo / '.orbi' / 'env'} (PROVIDER_API_KEY)",
         "model_provider_guide=See https://docs.orbi.build/getting-started"
         "#4-configure-the-model-provider",
-        "model_endpoint=optional optional_proxy=healthy "
-        "url=http://127.0.0.1:18082/health",
     ]
 
 

@@ -42,7 +42,6 @@ REQUIRED_ZH_PAGES = (
     "security",
     "testing",
     "contributing",
-    "optional-kv-cache",
 )
 
 # Every `ai-*` label the Chinese docs reference must exist in the
@@ -528,13 +527,13 @@ def test_chinese_security_documents_the_boundaries():
     """The Chinese security page must carry the same boundaries: the AI
     never merges or pushes the protected branch, the GitHub token is a
     local secret, the SSH key is the git-data credential, and the local
-    KV/session files never leave the machine."""
+    config/worktree state never leaves the machine."""
     text = zh_page_text("security")
     assert "merge" in text.lower()
     assert "保护分支" in text, "security must name the protected branch boundary"
     assert "token" in text.lower(), "security must cover the GitHub token"
     assert "SSH key" in text, "security must document the SSH key as the git-data credential"
-    assert "KV" in text, "security must cover the local KV/session files"
+    assert "worktree" in text, "security must cover the local state files"
 
 
 def test_chinese_testing_documents_the_contract_commands():
@@ -609,52 +608,6 @@ def test_chinese_contributing_documents_the_minimal_implementation_principle():
     )
     assert "未来功能" in text or "future-proofing" in text, (
         "contributing must forbid future features / future-proofing"
-    )
-
-
-def test_chinese_kv_cache_page_matches_the_upstream_port_contract():
-    """Same port contract as the English page: the agent-facing port
-    18082 (the committed unit's value) stays documented, but the
-    Configuration table must not claim 18082 as the env var's code
-    default (8081)."""
-    text = zh_page_text("optional-kv-cache")
-    assert "18082" in text, (
-        "the Chinese docs must keep the unit's agent-facing port 18082"
-    )
-    row = next(
-        (line for line in text.splitlines()
-         if line.startswith("| `PI_LLAMA_CACHE_PORT`")),
-        None,
-    )
-    assert row is not None, "missing the PI_LLAMA_CACHE_PORT row"
-    default_cell = row.strip("|").split("|")[1].strip()
-    assert "18082" not in default_cell.split("(")[0], (
-        f"the Chinese docs claim 18082 as the proxy code default: {row!r}"
-    )
-
-
-def test_chinese_kv_cache_install_commands_match_the_unit_paths():
-    """Issue #2079: same contract as the English page — the upstream unit
-    hard-codes `WorkingDirectory=%h/server-ops/local-llm-kv-cache` and
-    `ExecStart=/usr/bin/python3 %h/server-ops/local-llm-kv-cache/cache_proxy.py`
-    (verified against the upstream repo, service file lines 8-9), so the
-    Chinese install block must clone there and copy the unit from that
-    clone, and say that cloning elsewhere needs both unit lines edited."""
-    text = zh_page_text("optional-kv-cache")
-    assert (
-        "git clone https://github.com/xqliu/local-llm-kv-cache.git "
-        "~/server-ops/local-llm-kv-cache" in text
-    ), "zh: the install command must clone to the unit's WorkingDirectory path"
-    assert (
-        "cp ~/server-ops/local-llm-kv-cache/local-llm-kv-cache.service "
-        "~/.config/systemd/user/" in text
-    ), "zh: the unit must be copied from the cloned path the unit points at"
-    assert "WorkingDirectory" in text and "ExecStart" in text, (
-        "zh: the page must say the unit's WorkingDirectory/ExecStart name "
-        "this path, so cloning elsewhere needs both lines edited"
-    )
-    assert "cd local-llm-kv-cache" not in text, (
-        "zh: the old clone-into-cwd block no longer matches the unit"
     )
 
 

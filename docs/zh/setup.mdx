@@ -113,9 +113,6 @@ setup 是 **fail-fast**：核心前提失败会在任何后续变更之前停下
    无法启动）、base 新鲜度（本地 `HEAD` 对比刚 fetch 的
    `origin/<base_branch>`——只报告，不失败：timer 每次启动都会把干净
    checkout fast-forward）。
-7. **可选模型 proxy** — 检查 `local-llm-kv-cache` proxy 的 health
-   endpoint（`http://127.0.0.1:18082/health`），报告为**可选**：它的
-   缺失或不健康只是输出里的 warning，从不阻塞核心 GitHub/Orbi setup。
 
 setup 从不创建业务 Issue、从不领取任务、从不启动 Pi、从不修改保护分支。
 
@@ -160,7 +157,6 @@ timer=orbi@1.timer enabled active=true next="Fri 2026-09-18 16:45:00 UTC"
 checkout=remote=origin branch=main clean=true base_fresh=true remote_url=https://github.com/orbi-build/orbi.git protocol=https migrated=false ssh_reachable=- transport_reachable=true
 model_provider=NOT CONFIGURED — edit orbi.toml (pi_providers/pi_provider/pi_model), fill /path/to/checkout/.orbi/pi-providers.json and put the key in /path/to/checkout/.orbi/env (PROVIDER_API_KEY)
 model_provider_guide=See https://docs.orbi.build/getting-started#4-configure-the-model-provider
-model_endpoint=optional optional_proxy=unhealthy url=http://127.0.0.1:18082/health
 ```
 
 `cli=verified` 表示运行中的 CLI 已经从部署 checkout 导入 `orbi`
@@ -168,8 +164,7 @@ model_endpoint=optional optional_proxy=unhealthy url=http://127.0.0.1:18082/heal
 `labels=14/14` 表示十四个平台标签都与 `labels.toml` 一致；`next` 是
 timer 的下次触发时间（没有时为 `-`）。`model_provider=NOT CONFIGURED`
 是 warning，从不改变 setup 退出码；下一行的 `model_provider_guide` 会
-告诉你在哪里配置。`optional_proxy` 是 `healthy`、`unhealthy` 或
-`unavailable`，从不改变退出码。`migrated=true` 表示 setup 把处于相反
+告诉你在哪里配置。`migrated=true` 表示 setup 把处于相反
 传输的 `origin` 改写成了配置传输的 URL（重跑后报告 `migrated=false`）；
 `ssh_reachable` 是 SSH `git ls-remote` 探测结果（https 模式下为 `-`——
 不做 SSH 探测），`transport_reachable` 是当前生效传输的探测结果
@@ -195,11 +190,7 @@ timer=orbi@1.timer enabled active=true next="Fri 2026-09-18 16:45:00 UTC"
 checkout=remote=origin branch=main clean=true base_fresh=true remote_url=https://github.com/orbi-build/orbi.git protocol=https migrated=false ssh_reachable=- transport_reachable=true
 model_provider=NOT CONFIGURED — edit orbi.toml (pi_providers/pi_provider/pi_model), fill /path/to/checkout/.orbi/pi-providers.json and put the key in /path/to/checkout/.orbi/env (PROVIDER_API_KEY)
 model_provider_guide=See https://docs.orbi.build/getting-started#4-configure-the-model-provider
-model_endpoint=optional optional_proxy=unhealthy url=http://127.0.0.1:18082/health
 ```
-
-（这里可选 proxy 没运行——注意 `optional_proxy=unhealthy`——但核心
-setup 仍以退出码 `0` 成功。）
 
 失败（退出码非零，stderr 输出 `setup_failed reason=...`）：
 

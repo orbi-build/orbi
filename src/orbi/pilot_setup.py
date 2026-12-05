@@ -25,10 +25,6 @@ initialization entry for a new machine or new task-pool repository:
   reports each instance's enable/active state plus next trigger time;
 - checks the local checkout read-only (remote, current branch, clean
   status, base freshness);
-- checks the optional ``local-llm-kv-cache`` proxy health and reports it
-  as a warning only — an optional component never blocks the core
-  GitHub/Pilot setup.
-
 Core failures raise :class:`SetupError` with the concrete reason before
 any later mutation; there is no fallback path. The output is stable
 ``key=value`` lines (or an equivalent JSON document with ``--json``) so
@@ -89,12 +85,6 @@ if TYPE_CHECKING:  # annotation-only: the callers import it at runtime
 # platform-named (`systemd_session` / `launchd_session`, the `paths`
 # key is the scheduler name), no longer systemd-only.
 SETUP_VERSION = 4
-
-
-# The optional local-llm-kv-cache proxy health endpoint (docs/
-# optional-kv-cache.mdx: the committed user unit listens on 18082).
-OPTIONAL_PROXY_URL = "http://127.0.0.1:18082/health"
-OPTIONAL_PROXY_TIMEOUT = 3
 
 
 def install_cli_step(repo_dir: Path, module_file: Path, *,
@@ -297,35 +287,6 @@ def check_checkout(repo_dir: Path, base_branch: str,
     }
 
 
-def check_optional_proxy(run_command) -> dict:
-    """Health-check the optional local-llm-kv-cache proxy (never raises).
-
-    The proxy (docs/optional-kv-cache.mdx) is an optional enhancement:
-    its absence or unhealthiness is reported as a warning and never
-    blocks the core GitHub/Pilot setup. ``healthy`` on a 2xx health
-    response, ``unhealthy`` on a command/HTTP failure, ``unavailable``
-    when curl itself is missing.
-    """
-    try:
-        run_command(
-            [
-                "curl", "-fsS", "-m", str(OPTIONAL_PROXY_TIMEOUT),
-                OPTIONAL_PROXY_URL,
-            ],
-            failure_log_level=logging.INFO,
-        )
-        status = "healthy"
-    except FileNotFoundError:
-        status = "unavailable"
-    except Exception:
-        status = "unhealthy"
-    return {
-        "optional": True,
-        "proxy": status,
-        "url": OPTIONAL_PROXY_URL,
-    }
-
-
 def run_checks(config_path: Path, *, run_command) -> list[str]:
     """The `orbi check` gate: every prerequisite, fail fast.
 
@@ -442,8 +403,7 @@ def run_setup(config: RunnerConfig, installed_dir: Path | None, *,
     alignment) -> unit install -> lingering (Linux: keeps the timer
     running after logout, Issue #2496; a refusal is a warning) ->
     read-only checkout check -> model
-    provider starter scaffold -> optional proxy health (warning
-    only). ``repos`` overrides the target set
+    provider starter scaffold. ``repos`` overrides the target set
     (the ``--repo`` flag); it must be a non-empty subset of the
     configured ``source_repos``.
     """
@@ -495,7 +455,6 @@ def run_setup(config: RunnerConfig, installed_dir: Path | None, *,
         repo_dir, config.base_branch, config.source_repos,
         run_command=run_command, mode=config.git_transport,
     )
-    optional_proxy = check_optional_proxy(run_command)
     scaffold = scaffold_model_config(config)
     return {
         "setup": "ok",
@@ -508,7 +467,6 @@ def run_setup(config: RunnerConfig, installed_dir: Path | None, *,
         "timer": units["timer"],
         **({"linger": linger} if linger is not None else {}),
         "checkout": checkout,
-        "optional_proxy": optional_proxy,
         "model_provider": {
             **model_provider_status(config),
             **scaffold,
@@ -593,11 +551,6 @@ def format_setup(result: dict) -> list[str]:
             f"{provider['env_file']} ({provider['env_variable']})"
         )
         lines.append(f"model_provider_guide={PROVIDER_GUIDE}")
-    proxy = result["optional_proxy"]
-    lines.append(
-        f"model_endpoint=optional optional_proxy={proxy['proxy']} "
-        f"url={proxy['url']}"
-    )
     return lines
 
 

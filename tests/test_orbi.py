@@ -2080,11 +2080,6 @@ def _setup_result() -> dict:
             "ssh_reachable": True,
             "transport_reachable": True,
         },
-        "optional_proxy": {
-            "optional": True,
-            "proxy": "healthy",
-            "url": "http://127.0.0.1:18082/health",
-        },
     }
 
 def _setup_world(tmp_path):

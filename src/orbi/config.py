@@ -743,7 +743,7 @@ def _model_wait_probe_url(data: dict) -> str | None:
     Omitted -> None (the /slots probe is disabled: the run is bounded by
     `model_wait_dead_seconds` only, the exact pre-#233 behavior). Present
     -> must be a non-empty `http://` or `https://` URL (the model's
-    `/slots` endpoint, e.g. `http://127.0.0.1:18082/slots`); anything else
+    `/slots` endpoint, e.g. `http://127.0.0.1:8080/slots`); anything else
     fails fast at config load with the field name and the concrete reason.
     """
     value = data.get("model_wait_probe_url")

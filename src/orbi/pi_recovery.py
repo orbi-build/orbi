@@ -439,8 +439,7 @@ def slots_idle(url: str, timeout: float = SLOTS_PROBE_TIMEOUT) -> bool | None:
 
     The endpoint contract is verified against the real llama-server: `GET
     /slots` returns a JSON **list** of slot objects, each carrying an
-    `is_processing` bool (the local-llm-kv-cache proxy passes it through
-    unchanged). The result:
+    `is_processing` bool. The result:
 
     - `True`  — the endpoint is reachable and EVERY slot has
       `is_processing=false`: the model is NOT generating (the swallow
