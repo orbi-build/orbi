@@ -4,13 +4,13 @@ The Chinese docs live in `docs/zh/` (the verified Mintlify i18n layout:
 same structure as the default English pages at the `docs/` root) and keep
 the SAME single source of truth as the English pages — the implementation
 facts (labels, config fields, commands, ports, the 5-minute timer, the
-P0 pickup order, the PR body contract, the git transport boundary, the
-optional KV cache proxy) are asserted in the Chinese pages exactly as the
-English pages carry them. These tests fail when the Chinese entry or a
-required topic page is missing, when the EN/ZH page sets drift (one
-language documents a topic the other does not), when a Chinese page
-references a label or config field the implementation does not have, or
-when the README stops pointing at the Chinese docs entry.
+P0 pickup order, the PR body contract, the git transport boundary) are
+asserted in the Chinese pages exactly as the English pages carry them.
+These tests fail when the Chinese entry or a required topic page is
+missing, when the EN/ZH page sets drift (one language documents a topic
+the other does not), when a Chinese page references a label or config
+field the implementation does not have, or when the README stops
+pointing at the Chinese docs entry.
 """
 from orbi import config as config_domain
 import re
@@ -317,8 +317,8 @@ def test_chinese_getting_started_documents_prerequisites_and_smoke():
     check, configuration, first start and the minimal smoke from the
     docs home (acceptance): the same facts as the English page —
     production Python minor version, Pi, git + gh, systemd, the
-    OpenAI-compatible endpoint, the optional (not core) KV proxy, and the
-    smoke walkthrough with the real commands."""
+    OpenAI-compatible endpoint, and the smoke walkthrough with the real
+    commands."""
     text = zh_page_text("getting-started")
     assert "Python" in text
     assert "3.14" in text, "prerequisites must pin the production Python minor version"
@@ -328,9 +328,6 @@ def test_chinese_getting_started_documents_prerequisites_and_smoke():
     assert "systemd" in text.lower()
     assert "OpenAI-compatible" in text, (
         "prerequisites must name the OpenAI-compatible model endpoint"
-    )
-    assert "local-llm-kv-cache" not in text or "可选" in text, (
-        "the KV cache proxy must not be presented as a core prerequisite"
     )
     assert "smoke" in text.lower(), "getting-started must contain the smoke walkthrough"
     assert "orbi add" in text, "smoke must use the real add command"

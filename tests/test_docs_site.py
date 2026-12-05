@@ -916,7 +916,7 @@ def test_docs_describe_problem_scenarios_and_mvp_boundary():
 def test_docs_document_install_prerequisites():
     """Core prerequisites: Python (the production minor version, same as
     CI), Pi, Git + GitHub CLI, systemd, and a working OpenAI-compatible
-    model endpoint. The KV cache proxy is NOT a core prerequisite."""
+    model endpoint."""
     text = page_text("getting-started")
     assert "Python" in text
     assert "3.14" in text, "prerequisites must pin the production Python minor version"
@@ -926,9 +926,6 @@ def test_docs_document_install_prerequisites():
     assert "systemd" in text.lower()
     assert "OpenAI-compatible" in text, (
         "prerequisites must name the OpenAI-compatible model endpoint"
-    )
-    assert "local-llm-kv-cache" not in text or "optional" in text.lower() or "可选" in text, (
-        "the KV cache proxy must not be presented as a core prerequisite"
     )
 
 
