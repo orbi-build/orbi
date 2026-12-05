@@ -178,12 +178,6 @@ pi --print "reply with the single word: ok"
 If this fails, fix the model endpoint first; the Runner will fail fast on
 every task otherwise.
 
-<Note>
-The `local-llm-kv-cache` proxy is an **optional** enhancement (faster
-prefix reuse for local llama.cpp models), not a core prerequisite — see
-[Optional components](/optional-kv-cache).
-</Note>
-
 ## 1. Clone the repository
 
 ```bash
@@ -616,8 +610,8 @@ checkout), verifies `gh auth status` and the repo permissions, aligns
 the platform labels from the engine's `labels.toml` (the single
 source of truth for label name, color and description — a commit never
 creates labels, and a missing label makes the scan silently skip that
-state), installs the systemd user units and enables the timer, checks
-the checkout, and reports the optional model proxy:
+state), installs the systemd user units and enables the timer, and
+checks the checkout:
 
 ```bash
 orbi setup

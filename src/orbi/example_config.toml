@@ -181,9 +181,8 @@ engine_source_track = "release"
 # model_wait_dead_seconds = 1800
 # Maximum trusted Issue comments injected into the task context. Default: 20.
 # issue_comments_limit = 200
-# Swallowed-model-request probe: the model's /slots
-# endpoint (the agent-facing port — the local-llm-kv-cache proxy passes
-# it through from llama.cpp). While Pi is frozen in model_wait the
+# Swallowed-model-request probe: the model's /slots endpoint.
+# While Pi is frozen in model_wait the
 # Runner probes it; when EVERY slot reports idle (is_processing=false)
 # for the sustained model_wait_probe_seconds grace the request was
 # SWALLOWED (the model process is alive and the connection ESTABLISHED,
@@ -193,7 +192,7 @@ engine_source_track = "release"
 # pre-#233 behavior). Must be a non-empty http:// or https:// URL.
 # The probe is a pure bypass: a probe failure is inconclusive and never
 # fails the delivery.
-# model_wait_probe_url = "http://127.0.0.1:18082/slots"
+# model_wait_probe_url = "http://127.0.0.1:8080/slots"
 # The sustained-idle grace for the probe (seconds): how long the
 # "every slot idle" state must hold before the request is declared
 # swallowed. Default: 60 — short compared to the dead-request threshold

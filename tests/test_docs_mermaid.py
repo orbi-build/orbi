@@ -5,16 +5,15 @@ The docs must ship two diagrams, in BOTH languages (English at the
 
 1. the system architecture overview (index page): GitHub Issues/PRs,
    the systemd timer/service, the Runner, the Pi sessions, the task
-   worktree, the core llama-server path and the OPTIONAL
-   `local-llm-kv-cache` proxy clearly distinguished from it;
+   worktree and the core llama-server path;
 2. the task lifecycle / state machine (workflow page): all seven delivery
    states plus the Epic / Release task / P0 boundary.
 
 Mintlify renders Mermaid from fenced `mermaid` code blocks (verified
 against the official component docs); the fenced source stays readable
 in GitHub Markdown. These tests fail when a diagram is missing in either
-language, when a required node/state disappears, when the optional proxy
-is not marked optional, or when the Mermaid syntax is broken (unbalanced
+language, when a required node/state disappears, or when the Mermaid
+syntax is broken (unbalanced
 subgraphs/brackets, a diagram that does not start with a supported
 type keyword).
 """
@@ -104,40 +103,4 @@ def test_architecture_diagram_exists_in_both_languages():
         assert "llama" in diagram.lower(), (
             f"{rel}: diagram misses the core llama-server path"
         )
-        assert "local-llm-kv-cache" in diagram, (
-            f"{rel}: diagram misses the optional KV proxy"
-        )
         assert "PR" in diagram, f"{rel}: diagram misses the PR/review/merge chain"
-
-
-def test_architecture_diagram_marks_the_proxy_as_optional():
-    """Acceptance: the diagrams must clearly distinguish the core
-    llama-server path from the OPTIONAL `local-llm-kv-cache` proxy — the
-    proxy node/label must carry an optional marker in both languages."""
-    for rel in ("index.mdx", "zh/index.mdx"):
-        diagram = "\n".join(mermaid_blocks(page_text(rel)))
-        proxy_lines = [
-            line for line in diagram.splitlines()
-            if "local-llm-kv-cache" in line
-        ]
-        assert proxy_lines, f"{rel}: no proxy line in the architecture diagram"
-        marked = any(
-            "optional" in line.lower() or "可选" in line
-            for line in proxy_lines
-        )
-        assert marked, (
-            f"{rel}: the KV proxy node must be marked optional/可选 in the diagram: "
-            f"{proxy_lines!r}"
-        )
-        # The core path must not be marked optional.
-        core_lines = [
-            line for line in diagram.splitlines()
-            if "llama" in line.lower() and "local-llm-kv-cache" not in line
-        ]
-        assert core_lines, f"{rel}: no core llama-server line in the diagram"
-        assert not any(
-            "optional" in line.lower() or "可选" in line for line in core_lines
-        ), (
-            f"{rel}: the core llama-server path must not be marked optional: "
-            f"{core_lines!r}"
-        )

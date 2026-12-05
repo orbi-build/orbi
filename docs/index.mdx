@@ -48,7 +48,6 @@ flowchart LR
     worktree["task worktree (run id) + stable feature branch (frozen origin/&lt;base&gt; SHA)"]
     pi["Pi sessions (implement + independent review)"]
     model["llama-server (core: any OpenAI-compatible endpoint)"]
-    proxy["local-llm-kv-cache proxy (OPTIONAL: prefix reuse)"]
   end
   issues -->|scan + labels| runner
   timer -->|triggers| service
@@ -57,8 +56,6 @@ flowchart LR
   runner -->|starts| pi
   pi -->|reads/writes| worktree
   pi -->|OpenAI-compatible| model
-  pi -.->|optional| proxy
-  proxy -->|forwards| model
   runner -->|gh API: PR / review / merge| prs
   prs -->|merge → ai-merged| issues
 ```

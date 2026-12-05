@@ -90,7 +90,6 @@
             "pages": [
               "public-contracts",
               "docker",
-              "optional-kv-cache",
               "licenses/sustainable-use-license",
               {
                 "group": "Engineering notes",
@@ -361,7 +360,6 @@
             "pages": [
               "zh/public-contracts",
               "zh/docker",
-              "zh/optional-kv-cache",
               {
                 "group": "工程笔记",
                 "icon": "notebook-pen",

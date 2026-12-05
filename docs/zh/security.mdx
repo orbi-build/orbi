@@ -83,14 +83,9 @@ Orbi 保留从不出机的本地状态：
   worktree（`.worktrees/...`，gitignored）。
 - **Slots**：`<repo_dir>/.orbi/slots/slot-N` 锁文件（通过
   checkout 的 `.orbi/` 目录约定 gitignore）。
-- **KV cache 文件**（仅当你运行可选的
-  [local-llm-kv-cache](/zh/optional-kv-cache) proxy）：磁盘上的 prefix
-  和 session KV 状态（例如 `~/.llama-slot-cache/*.bin`）包含从你的
-  prompt 派生的序列化模型状态——当作敏感本地数据处理，留在同一台
-  机器，不再需要缓存的 session 时删除。
 
 如果你在共享机器上运行 Orbi，给 Runner 用户独立的 home 目录，让
-配置、worktree 和 KV 文件只属于该用户。
+配置和 worktree 只属于该用户。
 
 ## 仓库级配置：信任模型
 

@@ -4,10 +4,9 @@
 initialization entry: it verifies gh auth and repo permissions, aligns
 the platform labels from the repo-managed `labels.toml` (the single
 source of truth for name/color/description), installs the repo's
-systemd user units, checks the local checkout read-only, and reports the
-optional model proxy health as a warning only. Core failures raise
-`SetupError` with a concrete reason before any later mutation; the
-optional proxy never blocks the core setup.
+systemd user units, and checks the local checkout read-only. Core
+failures raise `SetupError` with a concrete reason before any later
+mutation.
 """
 from orbi import config as config_domain
 import json
@@ -238,12 +237,6 @@ def fake_run_factory(state: dict):
         # a REAL stubbed loginctl on PATH (tests/test_linger.py).
         if head[:2] == ["loginctl", "show-user"]:
             return state.get("linger", "Linger=yes")
-        if head[:1] == ["curl"]:
-            if state.get("proxy_down"):
-                raise subprocess.CalledProcessError(
-                    7, command, stderr="Connection refused",
-                )
-            return '{"status":"ok"}'
         if head[:2] == ["systemctl", "--user"] and head[2] in (
             "daemon-reload", "enable",
         ):
@@ -1497,63 +1490,6 @@ def test_check_checkout_fails_fast_on_a_remote_repo_mismatch(tmp_path):
         fake_run(["git", "worktree", "add"])
 
 
-# --- optional model proxy (never blocks) --------------------------------------
-
-
-def test_check_optional_proxy_reports_healthy():
-    result = pilot_setup.check_optional_proxy(
-        run_command=lambda command, **kwargs: '{"status":"ok"}',
-    )
-    assert result == {
-        "optional": True,
-        "proxy": "healthy",
-        "url": pilot_setup.OPTIONAL_PROXY_URL,
-    }
-
-
-def test_check_optional_proxy_reports_unhealthy_without_raising():
-    result = pilot_setup.check_optional_proxy(
-        run_command=lambda command, **kwargs: (
-            (_ for _ in ()).throw(
-                subprocess.CalledProcessError(7, command, stderr="refused")
-            )
-        ),
-    )
-    assert result["proxy"] == "unhealthy"
-    assert result["optional"] is True
-
-
-def test_check_optional_proxy_logs_probe_failure_below_error(
-    monkeypatch, caplog,
-):
-    def failing_run(*args, **kwargs):
-        raise subprocess.CalledProcessError(
-            7, args[0], stderr="Connection refused",
-        )
-
-    monkeypatch.setattr(runner.subprocess, "run", failing_run)
-    with caplog.at_level("INFO"):
-        result = pilot_setup.check_optional_proxy(
-            run_command=runner.run_command,
-        )
-
-    assert result["proxy"] == "unhealthy"
-    failures = [record for record in caplog.records
-                if "command_failed" in record.message]
-    assert len(failures) == 1
-    assert failures[0].levelname == "INFO"
-
-
-def test_check_optional_proxy_reports_a_missing_curl_without_raising():
-    result = pilot_setup.check_optional_proxy(
-        run_command=lambda command, **kwargs: (
-            (_ for _ in ()).throw(FileNotFoundError("curl"))
-        ),
-    )
-    assert result["proxy"] == "unavailable"
-    assert result["optional"] is True
-
-
 # --- CLI editable install (Issue #152) ----------------------------------------
 
 
@@ -1663,7 +1599,9 @@ def test_run_setup_success_reports_all_steps(tmp_path):
     assert instances["orbi@1.timer"]["active"] is True
     assert result["checkout"]["clean"] is True
     assert result["checkout"]["base_fresh"] is True
-    assert result["optional_proxy"]["optional"] is True
+    # Issue #2582: the optional 18082 proxy probe is gone from setup.
+    assert "optional_proxy" not in result
+    assert [c for c in calls if c[:1] == ["curl"]] == []
     # Issue #152: the CLI step reports the editable install verified
     # (the test process imports orbi from the repo world).
     assert result["cli"]["action"] == "verified"
@@ -1936,18 +1874,6 @@ def test_run_setup_fails_fast_on_a_failed_cli_reinstall(
     assert [c for c in calls if c[:3] == ["systemctl", "--user", "daemon-reload"]] == []
 
 
-def test_run_setup_optional_proxy_failure_never_blocks(tmp_path):
-    repo, installed, state = make_run_state(tmp_path)
-    state["proxy_down"] = True
-    fake_run, calls = fake_run_factory(state)
-    config = config_domain.load_config(make_config(tmp_path, repo))
-    result = pilot_setup.run_setup(
-        config, installed, run_command=fake_run,
-    )
-    assert result["setup"] == "ok"
-    assert result["optional_proxy"]["proxy"] == "unhealthy"
-
-
 def test_run_setup_migrates_an_https_checkout_remote(tmp_path):
     """Issue #114: the full setup entry migrates the deployment
     checkout's HTTPS `origin` to SSH (the human-authorized path) and
@@ -2047,11 +1973,6 @@ def sample_result() -> dict:
             "ssh_reachable": True,
             "transport_reachable": True,
         },
-        "optional_proxy": {
-            "optional": True,
-            "proxy": "healthy",
-            "url": "http://127.0.0.1:18082/health",
-        },
         # Issue #152: the CLI editable-install step result.
         "cli": {
             "action": "verified",
@@ -2090,10 +2011,6 @@ def test_format_setup_renders_stable_key_value_lines():
         "checkout=remote=origin branch=main clean=true base_fresh=true "
         "remote_url=git@github.com:owner.invalid/repo.git protocol=ssh "
         "migrated=false ssh_reachable=true transport_reachable=true"
-    ) in lines
-    assert (
-        "model_endpoint=optional optional_proxy=healthy "
-        "url=http://127.0.0.1:18082/health"
     ) in lines
 
 

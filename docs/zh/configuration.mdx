@@ -43,7 +43,7 @@ description: "每个 orbi.toml 设置的作用和默认值是什么?"
 | `review_pi_provider` | 字符串或空 | 未设置 | 任意非空字符串 | 评审会话的 provider 覆盖；未设置时回落到 `pi_provider` |
 | `review_pi_model` | 字符串或空 | 未设置 | 任意非空字符串 | 评审会话的模型覆盖；未设置时回落到 `pi_model` |
 | `review_pi_thinking` | 字符串或空 | 未设置 | 同 `pi_thinking` | 评审会话的思考级别覆盖；未设置时回落到 `pi_thinking` |
-| `model_wait_probe_url` | URL 或空 | 未设置 | 非空 `http://` 或 `https://` URL | 模型吞请求探针（Issue #233）：模型的 `/slots` 端点（如 `http://127.0.0.1:18082/slots`，agent 面向的端口——local-llm-kv-cache 代理从 llama.cpp 透传该端点）。Pi 冻结在 `model_wait` 时 Runner 探测它，所有 slot 持续 `model_wait_probe_seconds` 宽限空闲时快速杀掉 Pi 会话。字段语义（吞请求现场、旁路边界）：[运维](/zh/operations) 的 `model_wait_swallowed` journal 行。未设置 = 探针禁用（#233 之前的行为）。必须是非空 `http://`/`https://` URL，否则启动 fail fast |
+| `model_wait_probe_url` | URL 或空 | 未设置 | 非空 `http://` 或 `https://` URL | 模型吞请求探针（Issue #233）：模型的 `/slots` 端点（如 `http://127.0.0.1:8080/slots`）。Pi 冻结在 `model_wait` 时 Runner 探测它，所有 slot 持续 `model_wait_probe_seconds` 宽限空闲时快速杀掉 Pi 会话。字段语义（吞请求现场、旁路边界）：[运维](/zh/operations) 的 `model_wait_swallowed` journal 行。未设置 = 探针禁用（#233 之前的行为）。必须是非空 `http://`/`https://` URL，否则启动 fail fast |
 | `model_wait_probe_seconds` | 数字 | `60` | 有限正数 | 吞请求探针的持续空闲宽限（Issue #233）：`model_wait` 期间“所有 slot 空闲”状态需持续多少秒才判定请求被吞并杀掉 Pi。必须是有限正数，否则启动 fail fast |
 | `model_wait_dead_seconds` | 数字 | `1800` | 有限正数 | 模型请求挂死阈值（Issue #228）：`model_wait` 静默多少秒后 Runner 杀掉 Pi 会话并 fail fast。字段语义（完整事件之间的静默、慢生成边界）：[运维](/zh/operations) 的 `model_wait_dead` journal 行。必须是有限正数，否则启动 fail fast |
 

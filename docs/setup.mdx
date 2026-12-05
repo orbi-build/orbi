@@ -9,9 +9,8 @@ description: "What does one-time Orbi setup change on my machine?"
 entry for a new machine or a new task-pool repository. It verifies or
 reinstalls the editable CLI install, verifies the local prerequisites,
 aligns the platform labels, installs the platform's scheduler units
-(systemd user units on Linux, launchd agents on macOS), checks
-the checkout, and reports the optional model proxy — in one command,
-with a stable machine-readable result.
+(systemd user units on Linux, launchd agents on macOS), and checks
+the checkout — in one command, with a stable machine-readable result.
 
 ```bash
 orbi setup
@@ -146,10 +145,6 @@ non-zero exit code.
    (local `HEAD` vs freshly fetched `origin/<base_branch>` —
    reported, not a failure: the timer fast-forwards a clean checkout
    at each start).
-7. **Optional model proxy** — the `local-llm-kv-cache` proxy health
-   endpoint (`http://127.0.0.1:18082/health`) is checked and reported
-   as **optional**: its absence or unhealthiness is a warning in the
-   output and never blocks the core GitHub/Orbi setup.
 
 Setup never creates business Issues, never claims a task, never starts
 Pi, and never modifies a protected branch.
@@ -197,7 +192,6 @@ timer=orbi@1.timer enabled active=true next="Fri 2026-09-18 16:45:00 UTC"
 checkout=remote=origin branch=main clean=true base_fresh=true remote_url=https://github.com/orbi-build/orbi.git protocol=https migrated=false ssh_reachable=- transport_reachable=true
 model_provider=NOT CONFIGURED — edit orbi.toml (pi_providers/pi_provider/pi_model), fill /path/to/checkout/.orbi/pi-providers.json and put the key in /path/to/checkout/.orbi/env (PROVIDER_API_KEY)
 model_provider_guide=See https://docs.orbi.build/getting-started#4-configure-the-model-provider
-model_endpoint=optional optional_proxy=unhealthy url=http://127.0.0.1:18082/health
 ```
 
 `cli=verified` means the running CLI already imports `orbi`
@@ -207,8 +201,7 @@ means all fourteen platform labels match `labels.toml`. There is one
 `timer=` line per timer instance and its `next` is that instance's next
 trigger time (`-` when it has none). `model_provider=NOT CONFIGURED`
 is a warning: it never changes the setup exit code; the following
-`model_provider_guide` line tells you where to configure it. `optional_proxy`
-is `healthy`, `unhealthy` or `unavailable` and never changes the exit code.
+`model_provider_guide` line tells you where to configure it.
 `migrated=true` means setup rewrote an `origin` on the opposite transport
 to the configured transport's URL (a re-run then reports `migrated=false`);
 `ssh_reachable` is the SSH `git ls-remote` probe result (`-` in https mode
@@ -235,11 +228,7 @@ timer=orbi@1.timer enabled active=true next="Fri 2026-09-18 16:45:00 UTC"
 checkout=remote=origin branch=main clean=true base_fresh=true remote_url=https://github.com/orbi-build/orbi.git protocol=https migrated=false ssh_reachable=- transport_reachable=true
 model_provider=NOT CONFIGURED — edit orbi.toml (pi_providers/pi_provider/pi_model), fill /path/to/checkout/.orbi/pi-providers.json and put the key in /path/to/checkout/.orbi/env (PROVIDER_API_KEY)
 model_provider_guide=See https://docs.orbi.build/getting-started#4-configure-the-model-provider
-model_endpoint=optional optional_proxy=unhealthy url=http://127.0.0.1:18082/health
 ```
-
-(The optional proxy is down here — note `optional_proxy=unhealthy` —
-but the core setup still succeeds with exit code `0`.)
 
 Failures (non-zero exit code, `setup_failed reason=...` on stderr):
 

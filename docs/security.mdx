@@ -100,16 +100,9 @@ Orbi keeps local state that never leaves the machine:
   live in the task worktree (`.worktrees/...`, gitignored).
 - **Slots**: `<repo_dir>/.orbi/slots/slot-N` lock files (gitignored
   via the `.orbi/` directory convention of the checkout).
-- **KV cache files** (only if you run the optional
-  [local-llm-kv-cache](/optional-kv-cache) proxy): the disk-backed prefix
-  and session KV state (e.g. `~/.llama-slot-cache/*.bin`) contains
-  serialized model state derived from your prompts — treat it as
-  sensitive local data, keep it on the same machine, and delete it if you
-  no longer need the cached sessions.
 
 If you run Orbi on a shared machine, give the Runner user its own
-home directory so the config, worktrees and KV files stay private to that
-user.
+home directory so the config and worktrees stay private to that user.
 
 ## Repository-level config: the trust model
 

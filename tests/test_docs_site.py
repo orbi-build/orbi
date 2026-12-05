@@ -49,7 +49,6 @@ REQUIRED_PAGES = (
     "security",
     "testing",
     "contributing",
-    "optional-kv-cache",
 )
 
 # Every `ai-*` label the docs reference must exist in the runner's label
@@ -1431,15 +1430,14 @@ def test_operations_zh_carries_the_idle_stall_recovery_and_doctor_facts():
 def test_docs_document_the_security_boundary():
     """Security: the AI never merges or pushes the protected branch (the
     Runner is the only merge actor), the GitHub token is a local secret,
-    and the local KV/session files are local state that never leaves the
-    machine."""
+    and the local config/worktree state never leaves the machine."""
     text = page_text("security")
     assert "merge" in text.lower()
     assert "protected" in text.lower() or "保护分支" in text, (
         "security must name the protected branch boundary"
     )
     assert "token" in text.lower(), "security must cover the GitHub token"
-    assert "KV" in text, "security must cover the local KV/session files"
+    assert "worktree" in text, "security must cover the local state files"
 
 
 def test_docs_document_tests_and_coverage_commands():
@@ -1723,62 +1721,6 @@ def test_docs_state_the_current_idle_recovery_limit():
         )
 
 
-def test_docs_kv_cache_page_matches_the_upstream_port_contract():
-    """The upstream proxy's CODE default port is 8081
-    (cache_proxy.py: os.environ.get("PI_LLAMA_CACHE_PORT", "8081"));
-    18082 is the value the committed systemd unit sets (verified against
-    the upstream repo). The docs must keep the two apart: the agent-
-    facing port 18082 stays documented, but the Configuration table must
-    not claim 18082 as the env var's default."""
-    text = page_text("optional-kv-cache")
-    assert "18082" in text, (
-        "the docs must keep the unit's agent-facing port 18082"
-    )
-    row = next(
-        (line for line in text.splitlines()
-         if line.startswith("| `PI_LLAMA_CACHE_PORT`")),
-        None,
-    )
-    assert row is not None, "missing the PI_LLAMA_CACHE_PORT row"
-    default_cell = row.strip("|").split("|")[1].strip()
-    assert "18082" not in default_cell.split("(")[0], (
-        f"the docs claim 18082 as the proxy code default: {row!r}"
-    )
-
-
-def test_docs_kv_cache_install_commands_match_the_unit_paths():
-    """Issue #2079: the upstream unit hard-codes the clone path —
-    `WorkingDirectory=%h/server-ops/local-llm-kv-cache` and
-    `ExecStart=/usr/bin/python3 %h/server-ops/local-llm-kv-cache/cache_proxy.py`
-    (verified with `gh api
-    repos/xqliu/local-llm-kv-cache/contents/local-llm-kv-cache.service`,
-    lines 8-9). Cloning into the caller's current directory leaves the
-    unit unable to start — systemd cannot enter the missing
-    `WorkingDirectory` (`Changing to the requested working directory
-    failed: No such file or directory`, `status=200/CHDIR`) — and
-    `/health` is unreachable. The documented block must clone to the path
-    the unit expects and copy the unit from that clone."""
-    text = page_text("optional-kv-cache")
-    assert (
-        "git clone https://github.com/xqliu/local-llm-kv-cache.git "
-        "~/server-ops/local-llm-kv-cache" in text
-    ), (
-        "the install command must clone to the unit's WorkingDirectory path "
-        "(~/server-ops/local-llm-kv-cache)"
-    )
-    assert (
-        "cp ~/server-ops/local-llm-kv-cache/local-llm-kv-cache.service "
-        "~/.config/systemd/user/" in text
-    ), "the unit must be copied from the cloned path the unit points at"
-    assert "WorkingDirectory" in text and "ExecStart" in text, (
-        "the page must say the unit's WorkingDirectory/ExecStart name this "
-        "path, so cloning elsewhere needs both lines edited"
-    )
-    assert "cd local-llm-kv-cache" not in text, (
-        "the old clone-into-cwd block no longer matches the unit"
-    )
-
-
 def test_readme_keeps_the_docs_site_entry():
     """Issue #183 (v0.3.0 rebrand): the root README stays the GitHub
     homepage and must carry the documentation site entry — the bound
@@ -1926,7 +1868,6 @@ DESCRIPTIVE_TITLE_PAGES = (
     "operations",
     "setup",
     "security",
-    "optional-kv-cache",
     "quickstart",
     "installation",
     "configuration",
