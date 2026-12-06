@@ -12,7 +12,15 @@ from pathlib import Path
 
 import pytest
 
-from orbi import language, progress, progress_summary, run_state, scene, user_summary
+from orbi import (
+    language,
+    pi_activity,
+    progress,
+    progress_summary,
+    run_state,
+    scene,
+    user_summary,
+)
 from orbi.delivery_scene import RunContext
 
 from tests.fakes import runner_marker as runner_marker_fakes
@@ -1937,6 +1945,17 @@ def test_safe_target_rejects_runtime_and_credential_paths(tmp_path, raw):
     worktree = tmp_path / "wt"
     worktree.mkdir()
     assert progress_summary.safe_target(worktree, raw) is None
+
+
+def test_runner_runtime_excludes_are_directory_patterns():
+    # Issue #2588: the published-activity policy prefix-matches every
+    # entry, so each one must be a directory pattern with a trailing "/"
+    # and never a bare file name — a bare name is what hid the agent's
+    # plan.md / test.log at every depth.
+    assert all(
+        pattern.endswith("/")
+        for pattern in pi_activity.RUNNER_RUNTIME_EXCLUDES
+    )
 
 
 def test_safe_target_keeps_a_runner_artifact_name_outside_the_run_dir(
