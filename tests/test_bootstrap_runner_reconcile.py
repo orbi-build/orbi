@@ -215,6 +215,33 @@ def test_reconcile_open_epics_keeps_one_audit_across_languages(monkeypatch):
     ]
 
 
+def test_reconcile_open_epics_keeps_one_audit_across_a_child_reordering(monkeypatch):
+    """Issue #2331: the audit landed and the close failed; the next sweep
+    lists the same children in the opposite native order and renders in the
+    other language. It is the same evidence, so only the close happens."""
+    children = [_child(22), _child(21)]
+    items = {21: {"state": "closed", "labels": [{"name": "ai-blocked"}]},
+             22: {"state": "closed", "state_reason": "not_planned"}}
+    english = epic_reconciliation.epic_audit(
+        [epic_reconciliation.EpicChild("issue", 21, "blocked"),
+         epic_reconciliation.EpicChild("issue", 22, "not_planned")], None, "en",
+    )
+    fake_run, state = _sweep_github(
+        children, items,
+        history=[{"body": f"<!-- orbi:run=old -->\n{english}\nrun_id=old"}],
+    )
+    monkeypatch.setattr(seam, "run_command", fake_run)
+    result = claim.reconcile_open_epics("o/r", "abc12345", "zh")
+    assert state["posted"] == []
+    assert state["closed"] == [[
+        "gh", "issue", "close", "20", "--repo", "o/r",
+        "--reason", "not planned",
+    ]]
+    assert result == [
+        "Epic #20 closed after verification (#22 not_planned; #21 blocked)",
+    ]
+
+
 def test_reconcile_open_epics_keeps_incomplete_without_comment(monkeypatch, caplog):
     caplog.set_level("INFO")
     epic = dict(EPIC_DETAILS, blockedBy={"nodes": [{"number": 3, "state": "OPEN"}]})
