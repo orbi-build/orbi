@@ -6456,6 +6456,59 @@ def test_apply_runner_runtime_excludes_preserves_user_content(tmp_path):
     assert ".pi-session/" in text
 
 
+def test_apply_runner_runtime_excludes_removes_the_retired_file_patterns(
+    tmp_path,
+):
+    """Issue #2588 on an ALREADY pinned repository: an exclude file an
+    earlier version wrote carries the root `plan.md` / `test.log` /
+    `verify.md` patterns, and git applies a name pattern at every depth,
+    so the agent's `docs/plan.md` stays invisible until the repair
+    deletes them. Everything else in the file is preserved verbatim."""
+    repo, wt = _make_linked_worktree(tmp_path)
+    exclude = pi_session.runner_runtime_exclude_path(wt)
+    exclude.write_text(
+        "# my custom exclude\n"
+        "secrets-local/\n"
+        ".orbi/\n"
+        ".worktrees/\n"
+        ".pi-session/\n"
+        ".pi/\n"
+        "plan.md\n"
+        "test.log\n"
+        "verify.md\n",
+        encoding="utf-8",
+    )
+    pi_session.apply_runner_runtime_excludes(wt)
+    lines = exclude.read_text(encoding="utf-8").splitlines()
+    assert "# my custom exclude" in lines
+    assert "secrets-local/" in lines
+    for pattern in pi_session.RUNNER_RUNTIME_EXCLUDES:
+        assert pattern in lines
+    for retired in pi_session.RETIRED_RUNNER_RUNTIME_EXCLUDES:
+        assert retired not in lines
+    # The agent's files of those names are reported again, at the root
+    # and in a subdirectory, while the Runner directories stay hidden.
+    (wt / "plan.md").write_text("plan\n", encoding="utf-8")
+    (wt / "verify.md").write_text("ok\n", encoding="utf-8")
+    (wt / "docs").mkdir()
+    (wt / "docs" / "plan.md").write_text("plan\n", encoding="utf-8")
+    (wt / "tests").mkdir()
+    (wt / "tests" / "test.log").write_text("1 passed\n", encoding="utf-8")
+    (wt / ".orbi").mkdir()
+    (wt / ".orbi" / "plan.md").write_text("plan\n", encoding="utf-8")
+    status = subprocess.run(
+        ["git", "status", "--porcelain", "--untracked-files=all"], cwd=wt,
+        capture_output=True, text=True, check=True,
+    ).stdout.splitlines()
+    for name in ("plan.md", "verify.md", "docs/plan.md", "tests/test.log"):
+        assert f"?? {name}" in status, f"{name} must be reported"
+    assert not [line for line in status if ".orbi/" in line]
+    # A second repair is a no-op: the file stays byte-identical.
+    once = exclude.read_text(encoding="utf-8")
+    pi_session.apply_runner_runtime_excludes(wt)
+    assert exclude.read_text(encoding="utf-8") == once
+
+
 def test_apply_runner_runtime_excludes_without_git_is_a_noop(tmp_path):
     wt = tmp_path / "not-a-worktree"
     wt.mkdir()

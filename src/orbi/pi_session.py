@@ -30,6 +30,7 @@ from orbi.github import issue_comments, issue_view
 from orbi.gitops import base_sync_lock_path
 from orbi.journal import LOGGER, event, issue_context, run_command
 from orbi.pi_activity import (
+    RETIRED_RUNNER_RUNTIME_EXCLUDES,
     RUNNER_RUNTIME_EXCLUDES,
     activity_snapshot,
 )
@@ -65,13 +66,16 @@ from orbi.comment_own import is_own_comment
 # legacy state dir onto `.orbi/`, so the migration window is closed and a
 # single pattern covers it.
 #
-# The set also covers the ORBI CONTRACT ARTIFACTS: the pi-loop
-# plugin state (#215) and the per-run plan/test/verify artifacts the
-# Runner's own prompt tells the agent to write (once at the worktree
-# root, now under the excluded `.orbi/` run dir). The four historical
-# dirty-gate incidents (#215/#235/#256/#301) were all orbi-owned artifacts
-# blocking a finished delivery — the exemption is now the Runner's runtime
-# behavior, not a hand-maintained tracked blacklist. Excludes hide only
+# The set covers only the DIRECTORIES the Runner and its machinery
+# write: the pi-loop plugin state (#215) and the `.orbi/` run dir the
+# Runner's own prompt writes its artifacts into (Issue #2588). The four
+# historical dirty-gate incidents (#215/#235/#256/#301) were all
+# orbi-owned artifacts blocking a finished delivery — the exemption is
+# the Runner's runtime behavior, not a hand-maintained tracked blacklist.
+# A file the agent writes is never in this set, whatever its name: the
+# repair also DELETES the patterns an earlier version pinned
+# (`RETIRED_RUNNER_RUNTIME_EXCLUDES`), so an already-pinned repository
+# reports the agent's plan.md or test.log again. Excludes hide only
 # untracked paths, so a modified tracked file or a committed artifact
 # still fails the gate; coverage command artifacts are NOT in this set —
 # the contract commands write them into the excluded `.orbi/` run dir and
@@ -113,7 +117,12 @@ def apply_runner_runtime_excludes(worktree: Path) -> None:
     local git exclude.
 
     Existing exclude content (including user-written patterns) is
-    preserved verbatim; a pattern already present is never written twice.
+    preserved verbatim, except the patterns an earlier version pinned and
+    this one no longer does (`RETIRED_RUNNER_RUNTIME_EXCLUDES`, Issue
+    #2588): they are removed, because git applies a name pattern at every
+    depth, so leaving one behind keeps hiding an agent file of that name
+    on every repository an earlier run already pinned. A pattern already
+    present is never written twice.
     Called before every Pi launch (implement, resume, review) and before
     the delivery commit-boundary check. A directory without a `.git`
     entry (unit-test tmp dirs) is a no-op: the delivery commit boundary
@@ -130,15 +139,18 @@ def apply_runner_runtime_excludes(worktree: Path) -> None:
     existing = ""
     if exclude_path.is_file():
         existing = exclude_path.read_text(encoding="utf-8")
-    present = {line.strip() for line in existing.splitlines()}
+    lines = existing.splitlines()
+    kept = [
+        line for line in lines
+        if line.strip() not in RETIRED_RUNNER_RUNTIME_EXCLUDES
+    ]
+    present = {line.strip() for line in kept}
     missing = [p for p in RUNNER_RUNTIME_EXCLUDES if p not in present]
-    if not missing:
+    if not missing and len(kept) == len(lines):
         return
     exclude_path.parent.mkdir(parents=True, exist_ok=True)
-    prefix = "\n" if existing and not existing.endswith("\n") else ""
-    exclude_path.write_text(
-        existing + prefix + "\n".join(missing) + "\n", encoding="utf-8",
-    )
+    body = "\n".join(kept + missing)
+    exclude_path.write_text(body + "\n" if body else "", encoding="utf-8")
 
 
 def _is_runner_runtime_only(status: str) -> bool:

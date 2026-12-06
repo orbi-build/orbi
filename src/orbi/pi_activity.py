@@ -53,6 +53,19 @@ RUNNER_RUNTIME_EXCLUDES = (
     ".pi/",
 )
 
+# Patterns an EARLIER version pinned in the same local exclude and this
+# one no longer does (Issue #2588): plan.md, test.log and verify.md are
+# ordinary agent files now. `pi_session.apply_runner_runtime_excludes`
+# DELETES these lines where an earlier run already wrote them: appending
+# only would leave every already-pinned repository hiding an agent file
+# of that name at every depth, and the new rule would take effect on a
+# fresh checkout alone.
+RETIRED_RUNNER_RUNTIME_EXCLUDES = (
+    "plan.md",
+    "test.log",
+    "verify.md",
+)
+
 # Ordered: the first matching rule wins for a bash command.
 PHASE_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bgh\s+pr\b"), "pr"),
