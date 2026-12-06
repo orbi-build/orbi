@@ -21,8 +21,8 @@ from pathlib import Path
 import pytest
 
 from orbi import (
-    comment_write, github, milestone_command, progress, runner_health,
-    ticket_command,
+    comment_write, failure, github, milestone_command, progress,
+    runner_health, ticket_command,
 )
 from seam import seam
 
@@ -346,6 +346,38 @@ def test_a_lost_response_does_not_post_the_comment_twice(monkeypatch):
     assert url == "", "a settled duplicate reports no permalink"
     assert len(fake.writes()) == 1, "the duplicate was posted twice"
     assert len(fake.comments) == 1
+
+
+def test_a_failed_confirmation_read_does_not_post_the_comment_twice(
+    monkeypatch,
+):
+    """Issue #2338: a failed confirmation read is not a verified absence.
+
+    The write landed, its response was lost, and the read that would
+    confirm it keeps failing. Unknown is never absence, so the write is
+    not repeated: one comment stays on the Issue, and the read failure is
+    surfaced as the transient (retryable) failure it is.
+    """
+    class Unreadable(CommentSeam):
+        """The confirmation read cannot answer: present/absent unknown."""
+
+        def _read(self, command):
+            raise subprocess.TimeoutExpired(command, 30)
+
+    fake = Unreadable(lose_response=True)
+    monkeypatch.setattr(seam, "run_command", fake)
+    monkeypatch.setattr(github.time, "sleep", lambda _delay: None)
+
+    with pytest.raises(subprocess.CalledProcessError) as raised:
+        comment_write.comment_issue(ISSUE, repo=REPO, body="Orbi failed: boom")
+
+    assert len(fake.writes()) == 1, (
+        "the comment was posted again over an unknown confirmation"
+    )
+    assert len(fake.comments) == 1
+    assert failure.classify(
+        failure.failure_detail(raised.value), error=raised.value,
+    ).reason_code == "github_transient"
 
 
 def test_the_progress_post_returns_the_created_record(monkeypatch):

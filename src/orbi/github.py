@@ -162,6 +162,12 @@ def run_gh_write_command(
     GitHub may execute a mutation and lose the response.  ``already_applied``
     is therefore checked before each retry; it lets comment callers use the
     run marker/body as an idempotency key rather than creating duplicates.
+    The confirmation has three answers: present (stop, the write landed),
+    absent (retry the write), and unknown — the check itself failed after
+    its own bounded read retry (`run_gh_read_command`) could not re-read
+    the state. Unknown is never read as absence (Issue #2338): a write
+    that may have landed is not issued again, and the caller gets the
+    write's own structured failure.
     Permission and validation failures are re-raised immediately, as is the
     exhausted retry — that STRUCTURED failure is what the classifier reads,
     so a transport timeout stays `github_transient` (Issue #2443).
@@ -183,17 +189,22 @@ def run_gh_write_command(
                 raise failure
             if already_applied is not None:
                 try:
-                    if already_applied():
-                        LOGGER.warning(
-                            "gh write response lost after side effect; "
-                            "idempotency check found it already applied",
-                        )
-                        return ""
+                    applied = already_applied()
                 except Exception:
+                    # The state is UNKNOWN, not absent (Issue #2338): the
+                    # write may already have landed, so it is not repeated
+                    # and the caller gets this write's structured failure.
                     LOGGER.warning(
-                        "gh write idempotency check failed; retrying",
-                        exc_info=True,
+                        "gh write idempotency check unknown; "
+                        "the write is not repeated", exc_info=True,
                     )
+                    raise failure
+                if applied:
+                    LOGGER.warning(
+                        "gh write response lost after side effect; "
+                        "idempotency check found it already applied",
+                    )
+                    return ""
             elapsed = time.monotonic() - started
             if attempt >= GH_WRITE_MAX_ATTEMPTS or elapsed >= GH_WRITE_MAX_SECONDS:
                 raise failure
