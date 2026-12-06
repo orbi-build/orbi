@@ -406,11 +406,14 @@ def _lost_close_reply(monkeypatch, gh: FakeGh) -> dict:
         result = gh(command, **kwargs)
         if (_starts_with(command, ["gh", "issue", "close"])
                 and "--comment" in command):
+            # Every attempt loses its reply; the counter proves how many
+            # the engine issued, so a repeat shows up as writes == 2.
             state["writes"] += 1
-            if state["writes"] == 1:
-                raise subprocess.CalledProcessError(
-                    1, list(command), stderr=LOST_REPLY_502,
-                )
+            raise subprocess.CalledProcessError(
+                1, list(command), stderr=LOST_REPLY_502,
+            )
+        # Only a read AFTER the write is a confirmation of it; the scan's
+        # own pre-write state read answers normally.
         if _close_confirmation_read(command) and state["writes"]:
             state["reads"] += 1
             raise subprocess.TimeoutExpired(
