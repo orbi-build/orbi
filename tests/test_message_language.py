@@ -209,6 +209,39 @@ def test_seed_config_keeps_the_key_top_level_before_a_trailing_table():
     assert parsed["source_repos"] == ["a/b"]
 
 
+def test_seed_config_keeps_a_commented_default_below_a_table_top_level():
+    """Issue #2271: a commented default placed AFTER `[[repositories]]`
+    belongs to that table, not to the root. Activating it in place wrote
+    `message_language` INSIDE the repository entry, where the root ignores
+    it, so the created config silently fell back to `en`. The comment is
+    left inert and the root key is inserted before the first table."""
+    import tomllib
+
+    payload = (
+        b'source_repos = ["owner/repo"]\n'
+        b'repo_dir = "."\n'
+        b'[[repositories]]\n'
+        b'name = "repo"\n'
+        b'path = "."\n'
+        b'github = "owner/repo"\n'
+        b'base_branch = "main"\n'
+        b'# message_language = "en"\n'
+    )
+    seeded = language.seed_config(payload, {"LANG": "zh_CN.UTF-8"})
+    assert seeded.index(b'message_language = "zh"') < seeded.index(
+        b"[[repositories]]",
+    )
+    # The documented default stays a comment.
+    assert b'# message_language = "en"' in seeded
+    parsed = tomllib.loads(seeded.decode("utf-8"))
+    assert parsed["message_language"] == "zh"
+    assert parsed["repositories"] == [{
+        "name": "repo", "path": ".", "github": "owner/repo",
+        "base_branch": "main",
+    }]
+    assert "message_language" not in parsed["repositories"][0]
+
+
 def test_the_packaged_example_documents_the_commented_default():
     example = (REPO_ROOT / "src" / "orbi" / "example_config.toml").read_text(
         encoding="utf-8",
