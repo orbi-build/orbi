@@ -133,22 +133,22 @@ def seed_config(payload: bytes,
     An uncommented value in the example (the deployment-local adjacent
     example or the packaged one) is an explicit human choice and is
     preserved untouched. Otherwise the created config carries the locale
-    language: the commented default line is activated when the example
-    has one, and the line is inserted before the first table header (or
-    appended when the example has no table). Only a config that is being
-    CREATED is rewritten -- an existing orbi.toml, including one missing
-    the key, is never touched.
+    language as a TOP-level key: a commented default is activated in place
+    only while it is top-level, else the key is inserted before the first
+    table header. Only a config being CREATED is rewritten -- an existing
+    orbi.toml, including one missing the key, is never touched.
     """
     if _MESSAGE_LANGUAGE_SET_RE.search(payload):
         return payload
     seeded = language_from_locale(environ)
     line = f'{MESSAGE_LANGUAGE_KEY} = "{seeded}"'.encode("utf-8")
-    if _MESSAGE_LANGUAGE_COMMENTED_RE.search(payload):
-        return _MESSAGE_LANGUAGE_COMMENTED_RE.sub(line, payload, count=1)
-    # No line at all: the key is top-level, so it goes BEFORE the first
-    # table header. Appending it after a trailing [[repositories]] table
-    # would put it inside that table and the key would be ignored.
     header = _TABLE_HEADER_RE.search(payload)
+    commented = _MESSAGE_LANGUAGE_COMMENTED_RE.search(payload)
+    # Top-level key: a commented default is activated only BEFORE the first
+    # table header; inside a table it belongs to that table (Issue #2271).
+    if commented is not None and (header is None or commented.start() < header.start()):
+        return _MESSAGE_LANGUAGE_COMMENTED_RE.sub(line, payload, count=1)
+    # No usable commented line: insert the key before the first table header.
     if header is not None:
         return payload[:header.start()] + line + b"\n" + payload[header.start():]
     separator = b"" if not payload or payload.endswith(b"\n") else b"\n"

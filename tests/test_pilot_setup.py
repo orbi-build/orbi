@@ -2454,6 +2454,43 @@ def test_ensure_config_seeds_a_top_level_key_before_a_trailing_table(
     assert parsed["source_repos"] == ["OWNER/REPO"]
 
 
+def test_ensure_config_seeds_zh_when_the_commented_default_follows_a_table(
+    tmp_path, monkeypatch,
+):
+    """Issue #2271: the Issue's own example — a commented default placed
+    after `[[repositories]]` — used to be activated in place, so the key
+    landed INSIDE the repository entry and the new host config silently
+    selected English under a Chinese locale. Through the real new-config
+    setup path the parsed config must carry the TOP-LEVEL key only, and
+    `load_config` must read `zh`."""
+    example = tmp_path / ".orbi.example.toml"
+    example.write_text(
+        'source_repos = ["owner/repo"]\n'
+        'repo_dir = "."\n'
+        '[[repositories]]\n'
+        'name = "repo"\n'
+        'path = "."\n'
+        'github = "owner/repo"\n'
+        'base_branch = "main"\n'
+        '# message_language = "en"\n',
+        encoding="utf-8",
+    )
+    for name in ("LC_ALL", "LC_MESSAGES", "LANG"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LANG", "zh_CN.UTF-8")
+    config = tmp_path / "orbi.toml"
+
+    assert setup_config.ensure_config(config) == (config, True)
+    parsed = tomllib.loads(config.read_text(encoding="utf-8"))
+    assert parsed["message_language"] == "zh"
+    assert parsed["repositories"] == [{
+        "name": "repo", "path": ".", "github": "owner/repo",
+        "base_branch": "main",
+    }]
+    assert "message_language" not in parsed["repositories"][0]
+    assert config_domain.load_config(config).message_language == "zh"
+
+
 @pytest.mark.parametrize("locale,expected", [
     ({"LC_ALL": "zh_CN.UTF-8"}, "zh"),
     ({"LC_MESSAGES": "zh"}, "zh"),
