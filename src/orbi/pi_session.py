@@ -55,35 +55,26 @@ from orbi import attachments, issue_material, model_catalog
 from orbi.repo_config import validate_context_file
 from orbi.comment_own import is_own_comment
 
-# Runner-owned runtime paths inside a task worktree: created
-# by the parent Runner and the Pi session machinery, never by the agent's
-# delivery. The task branch's tracked `.gitignore` must NOT be the thing
-# that keeps them out of the delivery commit boundary — a task may legally
-# rename that file (the #246 brand-rename scene, run `b879a88c`), so the
-# Runner pins its own runtime paths in the worktree's LOCAL git exclude
-# (`.git/info/exclude`): git metadata that never enters an agent commit and
-# never depends on the task branch's content. The #246 rename converged the
-# legacy state dir onto `.orbi/`, so the migration window is closed and a
-# single pattern covers it.
+# Runner-owned runtime paths inside a task worktree: the DIRECTORIES the
+# parent Runner and the Pi session machinery write, never the agent's
+# delivery. The task branch's tracked `.gitignore` is not the guard (a
+# task may legally rename it — the #246 scene), so the Runner pins them in
+# the worktree's LOCAL git exclude (`.git/info/exclude`), git metadata that
+# never enters an agent commit.
 #
-# The set covers only the DIRECTORIES the Runner and its machinery
-# write: the pi-loop plugin state (#215) and the `.orbi/` run dir the
-# Runner's own prompt writes its artifacts into (Issue #2588). The four
-# historical dirty-gate incidents (#215/#235/#256/#301) were all
-# orbi-owned artifacts blocking a finished delivery — the exemption is
-# the Runner's runtime behavior, not a hand-maintained tracked blacklist.
-# A file the agent writes is never in this set, whatever its name: the
-# repair also DELETES the patterns an earlier version pinned
-# (`RETIRED_RUNNER_RUNTIME_EXCLUDES`), so an already-pinned repository
-# reports the agent's plan.md or test.log again. Excludes hide only
-# untracked paths, so a modified tracked file or a committed artifact
-# still fails the gate; coverage command artifacts are NOT in this set —
-# the contract commands write them into the excluded `.orbi/` run dir and
-# the tracked `.gitignore` stays as the fallback layer.
-# The list itself is defined once in orbi.pi_activity — the leaf the
-# published-activity path policy (Issue #1657) also imports — and
-# imported here for the worktree exclude pinning and the dirty-worktree
-# gate, so all three exclude exactly the same paths.
+# Every other file is the agent's, whatever its name (Issue #2588): a
+# plan.md or test.log outside `.orbi/` is an ordinary untracked file the
+# agent commits, deletes or ignores through the repository's own
+# `.gitignore`. The repair also DELETES the name patterns an earlier
+# version pinned (`RETIRED_RUNNER_RUNTIME_EXCLUDES`), so an already-pinned
+# repository reports them again. The four historical dirty-gate incidents
+# (#215/#235/#256/#301) were all orbi-owned artifacts, and the exemption
+# hides untracked paths only, so a modified tracked file or a committed
+# artifact still fails the gate.
+# The list is defined once in orbi.pi_activity — the leaf the
+# published-activity path policy (Issue #1657) also imports — and imported
+# here for the exclude pinning and the dirty-worktree gate, so all three
+# exclude exactly the same paths.
 
 
 def runner_runtime_exclude_path(worktree: Path) -> Path:
@@ -116,17 +107,13 @@ def apply_runner_runtime_excludes(worktree: Path) -> None:
     """Idempotently pin the Runner-owned runtime paths in the worktree's
     local git exclude.
 
-    Existing exclude content (including user-written patterns) is
-    preserved verbatim, except the patterns an earlier version pinned and
-    this one no longer does (`RETIRED_RUNNER_RUNTIME_EXCLUDES`, Issue
-    #2588): they are removed, because git applies a name pattern at every
-    depth, so leaving one behind keeps hiding an agent file of that name
-    on every repository an earlier run already pinned. A pattern already
-    present is never written twice.
-    Called before every Pi launch (implement, resume, review) and before
-    the delivery commit-boundary check. A directory without a `.git`
-    entry (unit-test tmp dirs) is a no-op: the delivery commit boundary
-    still fails fast on a real corrupted scene.
+    Existing content (including user-written patterns) is preserved
+    verbatim, except the name patterns an earlier version pinned and this
+    one no longer does (`RETIRED_RUNNER_RUNTIME_EXCLUDES`, Issue #2588):
+    git applies a name at every depth, so one left behind keeps hiding an
+    agent file of that name. An existing pattern is never written twice.
+    Called before every Pi launch and the delivery commit-boundary check;
+    a directory without a `.git` entry is a no-op.
     """
     git_entry = worktree / ".git"
     if not git_entry.exists():
@@ -149,8 +136,9 @@ def apply_runner_runtime_excludes(worktree: Path) -> None:
     if not missing and len(kept) == len(lines):
         return
     exclude_path.parent.mkdir(parents=True, exist_ok=True)
-    body = "\n".join(kept + missing)
-    exclude_path.write_text(body + "\n" if body else "", encoding="utf-8")
+    exclude_path.write_text(
+        "\n".join(kept + missing) + "\n", encoding="utf-8",
+    )
 
 
 def _is_runner_runtime_only(status: str) -> bool:
