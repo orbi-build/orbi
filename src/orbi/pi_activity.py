@@ -36,20 +36,21 @@ from orbi.journal import quote_value, redact_secrets
 
 MAX_SUMMARY_LENGTH = 200
 
-# Runner-owned runtime paths inside a task worktree: created by the parent
-# Runner and the Pi session machinery, never by the agent's delivery. The
-# single definition: orbi.pi_session imports it for the worktree exclude
-# pinning and the dirty-worktree gate, and the progress writer imports it
-# for the published-activity path policy, so all three exclude exactly the
-# same paths.
+# Runner-owned runtime paths inside a task worktree: the DIRECTORIES the
+# parent Runner and the Pi session machinery write, never the agent's
+# delivery. Every other file in the worktree is the agent's, whatever its
+# name (Issue #2588): a plan.md, test.log or verify.md outside `.orbi/` is
+# an ordinary untracked file the agent commits, deletes or ignores through
+# the repository's own `.gitignore`. The single definition:
+# orbi.pi_session imports it for the worktree exclude pinning and the
+# dirty-worktree gate, and the progress writer imports it for the
+# published-activity path policy, so all three exclude exactly the same
+# paths.
 RUNNER_RUNTIME_EXCLUDES = (
     ".orbi/",
     ".worktrees/",
     ".pi-session/",
     ".pi/",
-    "plan.md",
-    "test.log",
-    "verify.md",
 )
 
 # Ordered: the first matching rule wins for a bash command.

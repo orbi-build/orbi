@@ -1929,9 +1929,6 @@ def test_safe_target_rejects_outside_and_unattributable_targets(tmp_path, raw):
         ".worktrees/other/src/x.py",
         ".pi-session/s.jsonl",
         ".pi/x",
-        "plan.md",
-        "test.log",
-        "verify.md",
     ],
 )
 def test_safe_target_rejects_runtime_and_credential_paths(tmp_path, raw):
@@ -1942,11 +1939,17 @@ def test_safe_target_rejects_runtime_and_credential_paths(tmp_path, raw):
     assert progress_summary.safe_target(worktree, raw) is None
 
 
-def test_safe_target_keeps_a_nested_file_with_a_runtime_name(tmp_path):
-    # Only the ROOT plan/test/verify artifacts are Runner-owned.
+def test_safe_target_keeps_a_runner_artifact_name_outside_the_run_dir(
+    tmp_path,
+):
+    # Issue #2588: only the Runner's own DIRECTORIES are excluded.
+    # plan.md, test.log and verify.md are ordinary agent files at any
+    # depth, so publishing one is activity like any other file.
     worktree = tmp_path / "wt"
     worktree.mkdir()
-    assert progress_summary.safe_target(worktree, "docs/plan.md") == "docs/plan.md"
+    for raw in ("plan.md", "test.log", "verify.md", "docs/plan.md",
+                "tests/test.log"):
+        assert progress_summary.safe_target(worktree, raw) == raw
 
 
 def test_progress_publication_patches_one_comment_with_the_block(monkeypatch):

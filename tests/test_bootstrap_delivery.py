@@ -6628,14 +6628,19 @@ def test_runner_runtime_only_accepts_quoted_runner_paths():
     # are plain ASCII, so the unquoted match is exact.
     assert pi_session._is_runner_runtime_only('?? ".orbi/"\n')
     assert pi_session._is_runner_runtime_only('?? ".pi-session/"\n')
-    # Issue #302: the orbi contract artifact set (pi-loop state, per-run
-    # plan/test/verify artifacts) is runner-owned too — a porcelain entry
-    # carrying only them must keep the repair path open, never the fail
-    # fast.
+    # Issue #302: the pi-loop state dir is runner-owned too — a
+    # porcelain entry carrying only it must keep the repair path open,
+    # never the fail fast.
     assert pi_session._is_runner_runtime_only('?? ".pi/"\n')
-    assert pi_session._is_runner_runtime_only("?? plan.md\n")
-    assert pi_session._is_runner_runtime_only("?? test.log\n")
-    assert pi_session._is_runner_runtime_only("?? verify.md\n")
+    assert pi_session._is_runner_runtime_only("?? .orbi/plan.md\n")
+    # Issue #2588: plan.md, test.log and verify.md are ordinary agent
+    # files, not Runner-owned paths — at the worktree root and in any
+    # subdirectory an entry carrying only them is an agent leftover.
+    assert pi_session._is_runner_runtime_only("?? plan.md\n") is False
+    assert pi_session._is_runner_runtime_only("?? test.log\n") is False
+    assert pi_session._is_runner_runtime_only("?? verify.md\n") is False
+    assert pi_session._is_runner_runtime_only("?? docs/plan.md\n") is False
+    assert pi_session._is_runner_runtime_only("?? tests/test.log\n") is False
     # An agent-owned leftover is NEVER runner-owned, mixed or alone.
     assert pi_session._is_runner_runtime_only("?? notes.md\n") is False
     assert pi_session._is_runner_runtime_only("?? unexpected.py\n") is False
@@ -6685,12 +6690,13 @@ def test_apply_runner_runtime_excludes_creates_a_missing_exclude_file(
 
 
 def test_runtime_excludes_exempt_the_orbi_contract_artifacts(tmp_path):
-    """Issue #302 acceptance: the four historical dirty-gate scenes are
-    exempted by the RUNTIME local exclude alone — with NO tracked
-    .gitignore at all (the #246 renamed/broken .gitignore scene), every
-    orbi-owned artifact is invisible to `git status --porcelain` while
-    real agent leftovers still fail the gate. No new .gitignore entry
-    is needed for any of them."""
+    """Issue #302 acceptance, narrowed by Issue #2588: the DIRECTORIES
+    the Runner and its machinery write are exempted by the RUNTIME
+    local exclude alone — with NO tracked .gitignore at all (the #246
+    renamed/broken .gitignore scene), every Runner-written path is
+    invisible to `git status --porcelain` while real agent leftovers
+    still fail the gate. plan.md / test.log / verify.md are NOT Runner
+    paths: they are ordinary agent files wherever they sit."""
     repo, wt = _make_linked_worktree(tmp_path)
     # The tracked .gitignore is gone entirely: the exemption must not
     # depend on a file a task can legally rename or break.
@@ -6705,10 +6711,8 @@ def test_runtime_excludes_exempt_the_orbi_contract_artifacts(tmp_path):
     (wt / ".orbi" / "run-state.json").write_text("{}\n", encoding="utf-8")
     (wt / ".pi-session").mkdir()
     (wt / ".pi-session" / "s.jsonl").write_text("{}\n", encoding="utf-8")
-    # The per-run contract artifacts (the pre-#302 prompt wrote them at
-    # the worktree root) and the coverage gate output in the run dir.
-    for name in ("plan.md", "test.log", "verify.md"):
-        (wt / name).write_text("artifact\n", encoding="utf-8")
+    # The per-run artifacts in the run dir and the coverage gate output.
+    (wt / ".orbi" / "plan.md").write_text("plan\n", encoding="utf-8")
     (wt / ".orbi" / "coverage.json").write_text(
         '{"totals": {}}\n', encoding="utf-8",
     )
@@ -6717,6 +6721,23 @@ def test_runtime_excludes_exempt_the_orbi_contract_artifacts(tmp_path):
         ["git", "status", "--porcelain"], cwd=wt,
         capture_output=True, text=True, check=True,
     ).stdout == ""
+    # Issue #2588: the same names outside the run dir belong to the
+    # agent — they are reported, never silently kept out of the PR.
+    for name in ("plan.md", "test.log", "verify.md"):
+        (wt / name).write_text("artifact\n", encoding="utf-8")
+    (wt / "docs").mkdir()
+    (wt / "docs" / "plan.md").write_text("plan\n", encoding="utf-8")
+    (wt / "tests").mkdir()
+    (wt / "tests" / "test.log").write_text("1 passed\n", encoding="utf-8")
+    # `--untracked-files=all` lists each untracked file instead of
+    # collapsing a fresh directory into one entry.
+    lines = subprocess.run(
+        ["git", "status", "--porcelain", "--untracked-files=all"], cwd=wt,
+        capture_output=True, text=True, check=True,
+    ).stdout.splitlines()
+    for name in ("plan.md", "test.log", "verify.md",
+                 "docs/plan.md", "tests/test.log"):
+        assert f"?? {name}" in lines, f"{name} must be reported"
     # The gate is NOT weakened: real agent leftovers are still reported.
     (wt / "unexpected.py").write_text("x = 1\n", encoding="utf-8")
     (wt / "notes.md").write_text("notes\n", encoding="utf-8")
@@ -6742,11 +6763,15 @@ def test_runtime_excludes_never_hide_a_modified_tracked_file(tmp_path):
     )
     pi_session.apply_runner_runtime_excludes(wt)
     tracked.write_text("x = 2\n", encoding="utf-8")
+    # Issue #2588: an untracked plan.md is an agent file and is reported
+    # next to the modified tracked file.
     (wt / "plan.md").write_text("artifact\n", encoding="utf-8")
-    assert subprocess.run(
+    lines = subprocess.run(
         ["git", "status", "--porcelain"], cwd=wt,
         capture_output=True, text=True, check=True,
-    ).stdout == " M src.py\n"
+    ).stdout.splitlines()
+    assert " M src.py" in lines
+    assert "?? plan.md" in lines
 
 
 def test_pick_resumable_routes_marker_ticket_instead_of_blocking(

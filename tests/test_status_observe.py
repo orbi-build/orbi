@@ -288,11 +288,13 @@ def test_safe_target_rejects_runtime_and_git_paths(tmp_path):
     assert observe.safe_target(tmp_path, ".worktrees/x") is None
     assert observe.safe_target(tmp_path, ".pi-session/x.jsonl") is None
     assert observe.safe_target(tmp_path, ".pi/x") is None
-    assert observe.safe_target(tmp_path, "plan.md") is None
-    assert observe.safe_target(tmp_path, "test.log") is None
-    assert observe.safe_target(tmp_path, "verify.md") is None
     assert observe.safe_target(tmp_path, ".git/config") is None
     assert observe.safe_target(tmp_path, "src/.git/x") is None
+    # Issue #2588: plan.md / test.log / verify.md are ordinary agent
+    # files outside .orbi/, so they are published like any other target.
+    assert observe.safe_target(tmp_path, "plan.md") == "plan.md"
+    assert observe.safe_target(tmp_path, "docs/plan.md") == "docs/plan.md"
+    assert observe.safe_target(tmp_path, "tests/test.log") == "tests/test.log"
 
 
 def test_local_observer_excludes_the_configured_provider_file(tmp_path):
