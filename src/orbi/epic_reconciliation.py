@@ -154,19 +154,26 @@ def epic_audit(children: list[EpicChild], version: str | None,
     only the sentence around them moves. Every other Epic states that all
     children are closed but not all of them were delivered, followed by one
     fragment per child naming how it ended.
+
+    The children are rendered in one canonical order (number, then kind), so
+    the same verified evidence renders the same sentence whatever order the
+    sub-issues list returns: the sentence is also the duplicate check
+    (:func:`epic_audit_posted`), and a retry after a failed close must not
+    post it twice because the list order changed (Issue #2331).
     """
     prefix = "" if not version else language.text(
         language_code, "epic.reconciliation_version", version=version,
     )
-    if all(child.outcome == CHILD_DELIVERED for child in children):
+    ordered = sorted(children, key=lambda child: (child.number, child.kind))
+    if all(child.outcome == CHILD_DELIVERED for child in ordered):
         return language.text(
             language_code, "epic.reconciliation", prefix=prefix,
-            children=", ".join(_delivered_fragment(child) for child in children),
+            children=", ".join(_delivered_fragment(child) for child in ordered),
         )
     return language.text(
         language_code, "epic.reconciliation_closed", prefix=prefix,
         children=", ".join(
-            _child_wording(child, language_code) for child in children
+            _child_wording(child, language_code) for child in ordered
         ),
     )
 
@@ -219,6 +226,8 @@ def epic_audit_posted(comments: list[dict], children: list[EpicChild],
     close failed and the retry may render in another language. Matching
     every rendering keeps a posted English audit from being duplicated by a
     Chinese one (Issue #1705), in both the complete and the #2356 sentence.
+    The rendering is order-independent (Issue #2331), so a retry whose
+    sub-issues list returns the same children in another order matches too.
     """
     renderings = [
         epic_audit(children, version, language_code)

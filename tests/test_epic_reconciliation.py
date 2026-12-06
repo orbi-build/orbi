@@ -210,6 +210,33 @@ def test_the_audit_duplicate_check_matches_either_language():
     )
 
 
+@pytest.mark.parametrize("children", [
+    [epic.EpicChild("issue", 21, epic.CHILD_DELIVERED),
+     epic.EpicChild("pr", 9, epic.CHILD_DELIVERED)],
+    [epic.EpicChild("issue", 21, epic.CHILD_BLOCKED),
+     epic.EpicChild("issue", 22, epic.CHILD_NOT_PLANNED)],
+], ids=["complete", "closed-not-delivered"])
+def test_reordered_children_match_the_posted_audit(children):
+    """Issue #2331: the retry after a failed close can list the same
+    children in the opposite native order. Same identities, kinds and
+    outcomes are the same audit — in either language — so no second comment
+    is posted."""
+    reordered = list(reversed(children))
+    for language_code in ("en", "zh"):
+        posted = epic.epic_audit(children, None, language_code)
+        assert epic.epic_audit(reordered, None, language_code) == posted
+        assert epic.epic_audit_posted([{"body": posted}], reordered)
+    # A genuine change of version, membership or outcome still posts one.
+    english = epic.epic_audit(children, None, "en")
+    assert not epic.epic_audit_posted([{"body": english}], reordered, "v0.4.0")
+    assert not epic.epic_audit_posted([{"body": english}], children[:1])
+    changed_outcome = (epic.CHILD_COMPLETED
+                       if children[0].outcome != epic.CHILD_COMPLETED
+                       else epic.CHILD_BLOCKED)
+    changed = [children[0]._replace(outcome=changed_outcome), children[1]]
+    assert not epic.epic_audit_posted([{"body": english}], changed)
+
+
 def test_the_closed_epic_evidence_names_each_outcome():
     children = [epic.EpicChild("pr", 9, epic.CHILD_DELIVERED),
                 epic.EpicChild("issue", 21, epic.CHILD_BLOCKED)]
