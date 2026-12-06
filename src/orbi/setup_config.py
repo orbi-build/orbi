@@ -27,7 +27,7 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from orbi import language
+from orbi import github, language
 from orbi import labels as label_data
 
 if TYPE_CHECKING:  # annotation-only: the callers import it at runtime
@@ -166,11 +166,17 @@ def align_labels(repo: str, defs: list[dict], run_command) -> dict:
     description already match are left untouched, and labels outside
     the platform set (business labels) are never read-modified or
     deleted. Returns ``{"repo", "aligned", "total"}``.
+
+    Both calls go through the engine's shared GitHub retry
+    (`github.run_gh_read_command` / `run_gh_write_command`, Issue
+    #2586): one transient GitHub 5xx no longer aborts `orbi setup`,
+    while a permission/validation failure still fails the first
+    attempt. The injected `run_command` seam stays the only runner.
     """
-    raw = run_command([
+    raw = github.run_gh_read_command([
         "gh", "label", "list", "--repo", repo,
         "--json", "name,color,description", "--limit", "100",
-    ])
+    ], command_runner=run_command)
     try:
         existing = json.loads(raw)
     except json.JSONDecodeError as exc:
@@ -198,10 +204,12 @@ def align_labels(repo: str, defs: list[dict], run_command) -> dict:
             pending.append(entry)
     def create(entry):
         try:
-            run_command([
+            github.run_gh_write_command([
                 "gh", "label", "create", entry["name"], "--repo", repo,
                 "--color", entry["color"],
-                "--description", entry["description"], "--force"])
+                "--description", entry["description"], "--force"],
+                command_runner=run_command,
+            )
         except Exception as exc:
             raise SetupError(
                 f"label alignment failed for {repo}: {entry['name']} "
