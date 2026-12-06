@@ -460,13 +460,34 @@ def observation_lines(observations: Sequence[Observation]) -> list[str]:
     return lines
 
 
+class ReadCycle:
+    """One complete GitHub read cycle, published as a single view.
+
+    Every GitHub-backed value of a render belongs to the same cycle
+    (Issue #2327): the active set, the confirmed Issue states, the ready
+    queue, the recent results, the frozen base and the ended rows. A
+    cycle is assembled here and published whole, so a failed read can
+    never show one repository from the failed cycle next to another from
+    the last complete one.
+    """
+
+    def __init__(self) -> None:
+        self.base: dict[str, str] = {}
+        self.ready: dict[str, dict | None] = {}
+        self.result: dict[str, dict | None] = {}
+        self.deliveries: dict[str, list[Delivery]] = {}
+        self.confirmed: dict[str, Delivery] = {}
+        self.ended: list[str] = []
+
+
 class StatusObserver:
     """Hold the scoped GitHub state and the local attribution.
 
     refresh performs one complete GitHub read cycle (never overlapping,
     because the command is single-threaded) and computes the ended
     transitions; local provides the 0.5-second local attribution. due
-    decides the 15-second GitHub cycle.
+    decides the 15-second GitHub cycle. cycle is the last complete read
+    cycle, captured once per render, so a render never mixes two.
     """
 
     def __init__(self, config, scope: StatusScope, *,
@@ -492,17 +513,9 @@ class StatusObserver:
         if config.pi_providers is not None:
             excluded += (str(config.pi_providers),)
         self.local = LocalObserver(config.repo_dir, exclude_paths=excluded)
-        self.deliveries: dict[str, list[Delivery]] = {}
-        self.confirmed: dict[str, Delivery] = {}
-        # The GitHub-backed queue, result and frozen base of each
-        # repository, read on the GitHub cycle (never by a local render).
-        self.base: dict[str, str] = {}
-        self.ready: dict[str, dict | None] = {}
-        self.result: dict[str, dict | None] = {}
-        self.ended: list[str] = []
-        self._previous: dict[str, set[int]] = {
-            repo: set() for repo in scope.repos
-        }
+        # The last complete GitHub read cycle, replaced whole after its
+        # last read succeeded: nothing of a failed cycle is published.
+        self.cycle = ReadCycle()
         self._next_github = 0.0
         self._read_thread: threading.Thread | None = None
         self._read_error: BaseException | None = None
@@ -520,33 +533,42 @@ class StatusObserver:
         renders the last complete reads and never re-reads GitHub. The
         15-second cycle restarts when this read COMPLETED, so a slow read
         never shortens the interval to the next one.
+
+        The whole cycle is assembled off to the side — including the
+        previous membership its ended rows come from — and published in
+        one assignment after its last read succeeded (Issue #2327): a
+        failed cycle publishes nothing and the render keeps the last
+        complete scope.
         """
-        ended = []
+        cycle = ReadCycle()
         for repo in self.scope.repos:
             if self._read_base is not None:
-                self.base[repo] = self._read_base(
+                cycle.base[repo] = self._read_base(
                     self.config.repo_dir, self.config.base_branch,
                 )
             if self._read_ready is not None:
-                self.ready[repo] = self._read_ready(repo)
+                cycle.ready[repo] = self._read_ready(repo)
             if self._read_result is not None:
-                self.result[repo] = self._read_result(repo)
+                cycle.result[repo] = self._read_result(repo)
             if self.scope.issue is not None:
-                self.confirmed[repo] = self._read_confirmed(
+                cycle.confirmed[repo] = self._read_confirmed(
                     repo, self.scope.issue,
                 )
                 continue
             active = read_active_deliveries(repo, read_issues=self._read_issues)
             numbers = {delivery.number for delivery in active}
-            for number in sorted(self._previous[repo] - numbers):
-                ended.append(
+            published = {
+                delivery.number
+                for delivery in self.cycle.deliveries.get(repo, [])
+            }
+            for number in sorted(published - numbers):
+                cycle.ended.append(
                     "  ended: " + format_delivery(
                         self._read_confirmed(repo, number)
                     )
                 )
-            self._previous[repo] = numbers
-            self.deliveries[repo] = active
-        self.ended = ended
+            cycle.deliveries[repo] = active
+        self.cycle = cycle
         self._next_github = self._now() + GITHUB_CYCLE_SECONDS
 
     def reading(self) -> bool:

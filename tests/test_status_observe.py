@@ -657,9 +657,10 @@ def test_observer_refresh_enumerates_all_active_deliveries(tmp_path):
     raw = [_issue(5), _issue(2), _issue(9, labels=("ai-merged",))]
     observer = observe.StatusObserver(config, scope, read_issues=lambda repo: raw)
     observer.refresh()
-    assert [delivery.number for delivery in observer.deliveries["acme/shop"]] == [
-        2, 5,
-    ]
+    assert [
+        delivery.number
+        for delivery in observer.cycle.deliveries["acme/shop"]
+    ] == [2, 5]
 
 
 def test_observer_refresh_reads_confirmed_state_for_an_issue_scope(tmp_path):
@@ -672,8 +673,8 @@ def test_observer_refresh_reads_confirmed_state_for_an_issue_scope(tmp_path):
         ),
     )
     observer.refresh()
-    assert observer.confirmed["acme/shop"].state == "closed"
-    assert observer.deliveries == {}
+    assert observer.cycle.confirmed["acme/shop"].state == "closed"
+    assert observer.cycle.deliveries == {}
 
 
 def test_observer_reports_an_ended_delivery_with_its_confirmed_state(tmp_path):
@@ -694,7 +695,7 @@ def test_observer_reports_an_ended_delivery_with_its_confirmed_state(tmp_path):
     state["raw"] = [_issue(2), _issue(3)]
     observer.refresh()
     assert reads == [1]
-    assert observer.ended == [
+    assert observer.cycle.ended == [
         "  ended: #1 task u state=closed labels=ai-merged",
     ]
 
@@ -718,9 +719,10 @@ def test_observer_reads_base_queue_and_result_on_the_github_cycle(tmp_path):
         ("base", tmp_path, "main"), ("ready", "acme/shop"),
         ("result", "acme/shop"),
     ]
-    assert observer.base["acme/shop"] == "abc123"
-    assert observer.ready["acme/shop"] == {"n": 11}
-    assert observer.result["acme/shop"] is None
+    snapshot = observer.cycle
+    assert snapshot.base["acme/shop"] == "abc123"
+    assert snapshot.ready["acme/shop"] == {"n": 11}
+    assert snapshot.result["acme/shop"] is None
 
 
 def test_render_re_reads_no_github_state(tmp_path):
@@ -801,11 +803,119 @@ def test_observer_covers_two_repositories_and_discovers_new_tasks(tmp_path):
         config, scope, read_issues=lambda repo: state[repo],
     )
     observer.refresh()
-    assert [delivery.number for delivery in observer.deliveries["acme/shop"]] == [1]
-    assert observer.deliveries["acme/blog"] == []
+    assert [
+        delivery.number
+        for delivery in observer.cycle.deliveries["acme/shop"]
+    ] == [1]
+    assert observer.cycle.deliveries["acme/blog"] == []
     state["acme/blog"] = [_issue(9)]
     observer.refresh()
-    assert [delivery.number for delivery in observer.deliveries["acme/blog"]] == [9]
+    assert [
+        delivery.number
+        for delivery in observer.cycle.deliveries["acme/blog"]
+    ] == [9]
+
+
+def test_failed_scope_refresh_keeps_the_last_complete_view(tmp_path):
+    """Acceptance #2327: a failure on a later repository publishes
+    nothing — the render keeps the whole last complete scope instead of
+    one repository from the failed cycle next to another from the last
+    good one."""
+    repos = ("acme/shop", "acme/blog")
+    config = _config(tmp_path, repos=repos)
+    entered, release = threading.Event(), threading.Event()
+    state = {"second": False}
+
+    def read(repo):
+        if state["second"] and repo == repos[1]:
+            entered.set()
+            assert release.wait(4)
+            raise ValueError("fixture: unavailable")
+        return [_issue(42)] + ([_issue(43)] if state["second"] else [])
+
+    scope = observe.parse_scope(repos)
+    observer = observe.StatusObserver(config, scope, read_issues=read)
+
+    def report():
+        return cli_status.status_report(config, scope, observer)
+
+    observer.refresh()
+    baseline = report()
+    assert "active: #42" in baseline
+    state["second"] = True
+    assert observer.start_read()
+    try:
+        assert entered.wait(4)
+        during = report()
+    finally:
+        release.set()
+        observer._read_thread.join(4)
+    assert isinstance(observer.read_error(), ValueError)
+    after = report()
+    assert during == after == baseline
+    assert "#43" not in after
+
+
+def test_failed_refresh_publishes_no_ended_row(tmp_path):
+    """Acceptance #2327: the ended rows belong to the same cycle as the
+    active set — a failed cycle publishes neither."""
+    repos = ("acme/shop", "acme/blog")
+    config = _config(tmp_path, repos=repos)
+    state = {"cycle": 1, "raw": [_issue(1), _issue(2)]}
+
+    def read(repo):
+        if repo == repos[1] and state["cycle"] == 2:
+            raise ValueError("fixture: unavailable")
+        return state["raw"]
+
+    observer = observe.StatusObserver(
+        config, observe.parse_scope(repos), read_issues=read,
+        read_issue=lambda number, fields, *, repo, timeout=None: _issue(
+            number, state="closed", labels=("ai-merged",),
+        ),
+    )
+    observer.refresh()
+    assert observer.cycle.ended == []
+    state["cycle"] = 2
+    state["raw"] = [_issue(2)]
+    with pytest.raises(ValueError):
+        observer.refresh()
+    assert observer.cycle.ended == []
+    assert [
+        delivery.number
+        for delivery in observer.cycle.deliveries["acme/shop"]
+    ] == [1, 2]
+
+
+class _CountingCycleObserver:
+    """A render input that counts how often its published cycle is read."""
+
+    def __init__(self, cycle):
+        self._cycle = cycle
+        self.reads = 0
+
+    @property
+    def cycle(self):
+        self.reads += 1
+        return self._cycle
+
+    def observations(self, repo, numbers):
+        return {}
+
+
+def test_render_captures_one_cycle_snapshot(tmp_path):
+    """Acceptance #2327: one snapshot per render, so a render can never
+    mix two published cycles."""
+    config = _config(tmp_path)
+    scope = observe.parse_scope(config.source_repos)
+    observer = observe.StatusObserver(
+        config, scope, read_issues=lambda repo: [_issue(1)],
+    )
+    observer.refresh()
+    counting = _CountingCycleObserver(observer.cycle)
+    report = cli_status.status_report(config, scope, counting)
+    assert counting.reads == 1
+    assert "  active: #1" in report
 
 
 def test_scope_label_names_repository_and_issue():
@@ -971,12 +1081,13 @@ def test_background_read_does_not_block_the_rendered_view(tmp_path):
     assert observer.start_read() is True
     assert observer.reading() is True
     # The render sees the last complete reads, not a blocked read.
-    assert observer.deliveries == {}
+    assert observer.cycle.deliveries == {}
     assert observer.start_read() is False
     gate.set()
     _wait_until(lambda: not observer.reading())
     assert [
-        delivery.number for delivery in observer.deliveries["acme/shop"]
+        delivery.number
+        for delivery in observer.cycle.deliveries["acme/shop"]
     ] == [1]
     assert observer.read_error() is None
 
