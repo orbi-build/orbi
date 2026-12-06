@@ -120,19 +120,20 @@ def status_report(config: config_domain.RunnerConfig,
     delivery in scope with its attributed local observations. An
     explicit --issue scope shows that Issue's confirmed GitHub state and
     its retained, timed observations instead. Every GitHub-backed value
-    comes from the observer's last complete GitHub cycle, so a local
-    render reads no GitHub state.
+    comes from the observer's last complete GitHub cycle, captured once
+    per render (Issue #2327); no render mixes two cycles.
     """
+    view = observer.cycle
     lines = [
         f"capacity: {config.max_concurrency}",
         *slot_lines(config.slot_dir, config.max_concurrency),
     ]
     for repo in scope.repos:
         lines.append(f"source: {repo}")
-        base_sha = observer.base.get(repo) or "-"
+        base_sha = view.base.get(repo) or "-"
         lines.append(f"  base: {config.base_branch} {base_sha}")
         if scope.issue is not None:
-            delivery = observer.confirmed.get(repo)
+            delivery = view.confirmed.get(repo)
             if delivery is not None:
                 lines.append(
                     f"  issue: {status_observe.format_delivery(delivery)}"
@@ -141,7 +142,7 @@ def status_report(config: config_domain.RunnerConfig,
                 observer.observations(repo, {scope.issue}).get(scope.issue, []),
             ))
         else:
-            deliveries = observer.deliveries.get(repo, [])
+            deliveries = view.deliveries.get(repo, [])
             if not deliveries:
                 lines.append("  active: -")
             for delivery in deliveries:
@@ -153,9 +154,9 @@ def status_report(config: config_domain.RunnerConfig,
                         delivery.number, [],
                     ),
                 ))
-        ready = observer.ready.get(repo)
-        result = observer.result.get(repo)
+        ready = view.ready.get(repo)
+        result = view.result.get(repo)
         lines.append(f"  ready: {format_issue(ready) if ready else '-'}")
         lines.append(f"  result: {format_issue(result) if result else '-'}")
-    lines.extend(observer.ended)
+    lines.extend(view.ended)
     return "\n".join(lines)
