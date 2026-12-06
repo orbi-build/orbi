@@ -136,9 +136,12 @@ def test_the_stale_notice_close_retries_under_the_one_timeout(monkeypatch):
         if _starts_with(command, ["gh", "issue", "close"]):
             attempts.append((list(command), dict(kwargs)))
             if len(attempts) == 1:
+                # The first close failed and did NOT land: the retry's own
+                # confirmation read (`gh issue view`, the only other command
+                # this flow runs) reports the Issue still OPEN.
                 raise _transient()
             return ""
-        return ""
+        return json.dumps({"state": "OPEN"})
 
     monkeypatch.setattr(seam, "run_command", fake_run)
     monkeypatch.setattr(github.time, "sleep", lambda _delay: None)
