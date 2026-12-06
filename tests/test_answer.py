@@ -384,6 +384,72 @@ def test_an_unknown_confirmation_never_repeats_the_receipt_write(
     assert len(successes(gh)) == 1, successes(gh)
 
 
+def _close_confirmation_read(command: list[str]) -> bool:
+    """The close's OWN confirmation read (`gh issue view --json state`)."""
+    return (
+        _starts_with(command, ["gh", "issue", "view"])
+        and command[-1:] == ["state"]
+    )
+
+
+def _lost_close_reply(monkeypatch, gh: FakeGh) -> dict:
+    """The gh seam of the ticket's evidence at the cancel's ONE write.
+
+    A cancel closes the Issue and posts its receipt in ONE write (Issue
+    #2337). That write LANDS (the fake applies it) and its reply is a 502;
+    every read that would confirm the close then times out, so whether it
+    landed stays UNKNOWN through the read's own bounded retries.
+    """
+    state = {"writes": 0, "reads": 0}
+
+    def run(command, **kwargs):
+        result = gh(command, **kwargs)
+        if (_starts_with(command, ["gh", "issue", "close"])
+                and "--comment" in command):
+            state["writes"] += 1
+            if state["writes"] == 1:
+                raise subprocess.CalledProcessError(
+                    1, list(command), stderr=LOST_REPLY_502,
+                )
+        if _close_confirmation_read(command) and state["writes"]:
+            state["reads"] += 1
+            raise subprocess.TimeoutExpired(
+                list(command), kwargs.get("timeout"),
+            )
+        return result
+
+    monkeypatch.setattr(seam, "run_command", run)
+    monkeypatch.setattr(time, "sleep", lambda *_: None)
+    return state
+
+
+def test_a_cancel_receipt_is_not_written_twice_when_the_close_stays_unknown(
+    monkeypatch, tmp_path,
+):
+    """Issue #2338 at the ticket's own surface: the cancel's ONE receipt.
+
+    The first post landed and its reply was lost; the confirmation read
+    then timed out, which used to authorize a second write of the same
+    receipt. Unknown is never absence: the close-with-receipt is not
+    issued again, so the ticket ends closed, its branch deleted, and
+    carries exactly one success receipt -- never the two byte-identical
+    copies the ticket reproduced.
+    """
+    gh = _gh(monkeypatch)
+    gh.add_pr(9, head="orbi/acme-app-issue-100")
+    stopped_ticket(gh, internal_choice())
+    post(gh, action="cancel", value="cancel")
+    state = _lost_close_reply(monkeypatch, gh)
+
+    tick(monkeypatch, tmp_path, gh)
+
+    assert state["reads"] >= 2, "the confirmation read was not retried"
+    assert state["writes"] == 1, "the landed receipt was posted a second time"
+    assert gh.issues[TICKET]["state"] == "closed"
+    assert "orbi/acme-app-issue-100" in gh.deleted_branches
+    assert len(successes(gh)) == 1, successes(gh)
+
+
 def test_a_close_external_pr_answer_closes_the_named_pr_and_queues(
     monkeypatch, tmp_path,
 ):
