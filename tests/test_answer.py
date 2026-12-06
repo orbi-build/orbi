@@ -30,7 +30,7 @@ import orbi.pi_session as pi_session
 import orbi.review_merge as review_merge
 import orbi.review_wait as review_wait
 from orbi import (
-    acceptance_section, claim, question, stopped_scans, tick_reads,
+    acceptance_section, claim, failure, question, stopped_scans, tick_reads,
     ticket_command,
 )
 from orbi.config import RunnerConfig
@@ -268,6 +268,120 @@ def test_the_receipt_is_the_counter_and_a_second_tick_does_nothing(
     assert gh.issues[TICKET]["body"] == body
     assert bodies(gh) == comments
     assert len(successes(gh)) == 1
+
+
+# --------------------------------------------------------------------------
+# Issue #2338: a failed confirmation read is never a verified absence
+# --------------------------------------------------------------------------
+
+# GitHub's own sentence for the lost reply (the write itself is applied).
+LOST_REPLY_502 = "HTTP 502: Bad Gateway"
+
+
+def _comment_read(command: list[str]) -> bool:
+    """The ONE paginated Issue-comment read (a comment write's confirmation)."""
+    return (
+        _starts_with(command, ["gh", "api"])
+        and len(command) > 2
+        and command[2].endswith("/comments")
+    )
+
+
+def _lost_receipt_reply(monkeypatch, gh: FakeGh, *, reads_fail):
+    """The gh seam of the ticket's evidence: reply and read both fail.
+
+    The answer's success receipt LANDS (the fake applies it) and its reply
+    is a 502. The read that would confirm it then times out: once, so the
+    next read finds the receipt (`reads_fail=1`), or every time, so whether
+    it landed stays UNKNOWN through the read's own bounded retries
+    (`reads_fail=None`).
+    """
+    state = {"writes": 0, "reads": 0}
+
+    def run(command, **kwargs):
+        result = gh(command, **kwargs)
+        if _starts_with(command, ["gh", "issue", "comment"]):
+            state["writes"] += 1
+            raise subprocess.CalledProcessError(
+                1, list(command), stderr=LOST_REPLY_502,
+            )
+        # A confirmation read: the receipt write's reply is already lost.
+        if _comment_read(command) and state["writes"]:
+            state["reads"] += 1
+            if reads_fail is None or state["reads"] == reads_fail:
+                raise subprocess.TimeoutExpired(
+                    list(command), kwargs.get("timeout"),
+                )
+        return result
+
+    monkeypatch.setattr(seam, "run_command", run)
+    monkeypatch.setattr(time, "sleep", lambda *_: None)
+    return state
+
+
+def test_a_timed_out_confirmation_read_still_leaves_one_receipt(
+    monkeypatch, tmp_path,
+):
+    """Issue #2338: the read is retried, the landed receipt is found.
+
+    One normal answer, its receipt accepted by GitHub but its reply a 502,
+    and the confirmation read timing out once. The next confirmation read
+    finds it, so the retry is settled and the ticket carries exactly one
+    receipt — never a second identical copy.
+    """
+    gh = _gh(monkeypatch)
+    stopped_ticket(gh)
+    post(gh, value="Add the assumption")
+    state = _lost_receipt_reply(monkeypatch, gh, reads_fail=1)
+
+    tick(monkeypatch, tmp_path, gh)
+
+    receipts = successes(gh)
+    assert state["reads"] >= 1, "the timed-out confirmation read was not retried"
+    assert state["writes"] == 1, "the landed receipt was posted a second time"
+    assert len(receipts) == 1, receipts
+    assert CRITERION in receipts[0]
+    assert READY_LABEL in labels(gh)
+
+
+def test_an_unknown_confirmation_never_repeats_the_receipt_write(
+    monkeypatch, tmp_path, caplog,
+):
+    """Issue #2338: unknown is not absence.
+
+    The receipt write landed and its reply was a 502; every confirmation
+    read then times out, so whether it landed stays unknown. The write is
+    never repeated: the scan surfaces the structured write failure (it
+    keeps its `github_transient` classification) and the answer stays on
+    the ticket, where the next healthy scan finds its receipt and appends
+    nothing — one answer, one receipt.
+    """
+    gh = _gh(monkeypatch)
+    stopped_ticket(gh)
+    post(gh, value="Add the assumption")
+    state = _lost_receipt_reply(monkeypatch, gh, reads_fail=None)
+
+    with caplog.at_level("ERROR"):
+        tick(monkeypatch, tmp_path, gh)
+
+    assert state["writes"] == 1, "the receipt write was repeated over unknown"
+    assert len(successes(gh)) == 1
+    surfaced = [
+        record for record in caplog.records
+        if "ticket_command_scan_failed" in record.getMessage()
+    ]
+    assert surfaced, caplog.text
+    assert failure.classify(
+        failure.failure_detail(surfaced[0].exc_info[1]),
+        error=surfaced[0].exc_info[1],
+    ).reason_code == "github_transient"
+
+    # The landed receipt is the answer's counter: the next healthy scan
+    # carries nothing out and appends nothing.
+    monkeypatch.setattr(seam, "run_command", gh)
+    tick_reads.end()
+    tick(monkeypatch, tmp_path, gh)
+    assert len(successes(gh)) == 1, successes(gh)
 
 
 def test_a_close_external_pr_answer_closes_the_named_pr_and_queues(

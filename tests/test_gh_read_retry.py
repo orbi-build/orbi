@@ -350,20 +350,35 @@ def test_gh_write_command_retries_when_idempotency_check_is_false(monkeypatch):
     assert len(calls) == github.GH_WRITE_MAX_ATTEMPTS
 
 
-def test_gh_write_command_retries_when_idempotency_check_fails(monkeypatch):
+def test_gh_write_command_does_not_repeat_the_write_when_the_check_is_unknown(
+    monkeypatch,
+):
+    """Issue #2338: a confirmation read that fails leaves the state UNKNOWN.
+
+    Unknown is never absence. The write may already have landed, so it is
+    not issued a second time: the caller gets the write's own structured
+    failure, which stays `github_transient` (a transient 503 here) instead
+    of a duplicate comment.
+    """
     calls = []
 
     def fake_run(command, **kwargs):
         calls.append(command)
         raise subprocess.CalledProcessError(1, command, stderr="HTTP 503")
 
+    def unknown():
+        raise RuntimeError("the confirmation read failed")
+
     monkeypatch.setattr(github.time, "sleep", lambda _: None)
-    with pytest.raises(subprocess.CalledProcessError):
+    with pytest.raises(subprocess.CalledProcessError) as raised:
         github.run_gh_write_command(
             ["gh", "issue", "comment", "9"], command_runner=fake_run,
-            already_applied=lambda: (_ for _ in ()).throw(RuntimeError("read failed")),
+            already_applied=unknown,
         )
-    assert len(calls) == github.GH_WRITE_MAX_ATTEMPTS
+    assert len(calls) == 1, "the write was repeated over an unknown state"
+    assert failure.classify(
+        failure.failure_detail(raised.value), error=raised.value,
+    ).reason_code == "github_transient"
 
 
 def test_comment_issue_stops_after_remote_comment_is_found(monkeypatch):
