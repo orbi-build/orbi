@@ -24,7 +24,7 @@ import shutil
 import sys
 from uuid import uuid4
 
-from orbi import cli_source, gh_version, pi_exec, scheduler
+from orbi import cli_source, gh_version, github, pi_exec, scheduler
 from orbi.config import PI_EXECUTABLE_DEFAULT
 from orbi.journal import quote_value
 from orbi.setup_config import SetupError
@@ -244,7 +244,9 @@ def check_commands(run_command, unit_name: str | None = None,
 def check_auth(run_command) -> None:
     """Verify ``gh auth status`` (logged in with a usable token)."""
     try:
-        run_command(["gh", "auth", "status"])
+        github.run_gh_read_command(
+            ["gh", "auth", "status"], command_runner=run_command,
+        )
     except Exception as exc:
         raise SetupError(
             f"gh auth status failed (log in with `gh auth login`): {exc}"
@@ -261,7 +263,9 @@ def token_is_installation(run_command) -> bool:
     installation token: the caller keeps its existing fail-fast.
     """
     try:
-        token = run_command(["gh", "auth", "token"]).strip()
+        token = github.run_gh_read_command(
+            ["gh", "auth", "token"], command_runner=run_command,
+        ).strip()
     except Exception:
         return False
     return token.startswith("ghs_")
@@ -279,11 +283,11 @@ def probe_label_capability(repo: str, run_command) -> None:
     """
     name = f"orbi-setup-probe-{uuid4().hex[:8]}"
     try:
-        run_command([
+        github.run_gh_write_command([
             "gh", "api", "-X", "POST", f"repos/{repo}/labels",
             "-f", f"name={name}", "-f", "color=cccccc",
             "-f", "description=orbi setup capability probe",
-        ])
+        ], command_runner=run_command)
     except Exception as exc:
         raise SetupError(
             f"installation token cannot manage labels in {repo}: {exc} "
@@ -291,9 +295,9 @@ def probe_label_capability(repo: str, run_command) -> None:
             f"permission and must be installed on {repo})"
         ) from exc
     try:
-        run_command([
+        github.run_gh_write_command([
             "gh", "api", "-X", "DELETE", f"repos/{repo}/labels/{name}",
-        ])
+        ], command_runner=run_command)
     except Exception as exc:
         raise SetupError(
             f"installation token label probe cleanup failed for {repo}: "
@@ -315,10 +319,10 @@ def check_repo(repo: str, run_command) -> dict:
     token keeps the exact prior behavior.
     """
     try:
-        raw = run_command([
+        raw = github.run_gh_read_command([
             "gh", "repo", "view", repo,
             "--json", "nameWithOwner,viewerPermission,defaultBranchRef",
-        ])
+        ], command_runner=run_command)
     except Exception as exc:
         raise SetupError(
             f"repo not accessible: {repo} (gh repo view failed: {exc})"

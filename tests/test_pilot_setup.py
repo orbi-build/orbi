@@ -22,7 +22,7 @@ import dataclasses
 import orbi.cli as cli
 import orbi.cli_commands as cli_commands
 import orbi.runner as runner
-from orbi import journal
+from orbi import github, journal
 from orbi import labels as label_data
 from orbi import pilot_setup, setup_checks, setup_config
 from orbi import systemd_deploy
@@ -657,9 +657,13 @@ def test_check_repo_probes_labels_for_an_installation_token():
     assert len(name_args) == 1
     probe_name = name_args[0][len("name="):]
     assert probe_name.startswith("orbi-setup-probe-")
+    # Issue #2586: the probe runs through the shared GitHub write retry,
+    # whose `gh api` calls carry gh's documented `--include` so a 5xx is
+    # classified from the response status.
+    assert "--include" in create
     assert delete == [
         "gh", "api", "-X", "DELETE",
-        f"repos/owner.invalid/repo/labels/{probe_name}",
+        f"repos/owner.invalid/repo/labels/{probe_name}", "--include",
     ]
 
 
@@ -872,6 +876,79 @@ def test_align_labels_names_the_first_failure_by_definition_order(tmp_path):
         f"label alignment failed for owner.invalid/repo: {first} "
         "(gh label create failed: ",
     )
+
+
+# --- Issue #2586: setup retries a transient GitHub 5xx -----------------------
+
+
+# The exact sentence a `gh label create` failure carried in the release gate
+# run of 2026-12-06 that aborted setup.
+TRANSIENT_502 = (
+    "HTTP 502: Server Error "
+    "(https://api.github.com/repos/owner.invalid/repo/labels)"
+)
+
+
+@pytest.mark.parametrize("status", [403, 422])
+def test_align_labels_does_not_retry_a_permission_or_validation_failure(
+    tmp_path, status,
+):
+    """Issue #2586: a 403/422 is not transient — one attempt, same message."""
+    repo = make_repo(tmp_path)
+    defs = pilot_setup.load_label_defs(repo / "labels.toml")
+    attempts = []
+
+    def failing(command, **kwargs):
+        if list(command)[:3] == ["gh", "label", "list"]:
+            return "[]"
+        attempts.append(list(command))
+        raise subprocess.CalledProcessError(
+            1, command, stderr=f"HTTP {status}: failure",
+        )
+
+    with pytest.raises(pilot_setup.SetupError) as excinfo:
+        pilot_setup.align_labels(
+            "owner.invalid/repo", defs, run_command=failing,
+        )
+
+    assert str(excinfo.value).startswith(
+        f"label alignment failed for owner.invalid/repo: {defs[0]['name']} "
+        "(gh label create failed: ",
+    )
+    # Every label was attempted exactly once (no retry of the write).
+    assert len(attempts) == len({call[3] for call in attempts})
+
+
+def test_align_labels_fails_after_bounded_retries_on_a_persistent_502(
+    tmp_path,
+):
+    """Issue #2586: an always-502 still fails, after the bounded retries."""
+    repo = make_repo(tmp_path)
+    defs = pilot_setup.load_label_defs(repo / "labels.toml")
+    first_name = defs[0]["name"]
+    attempts = []
+
+    def failing(command, **kwargs):
+        head = list(command)
+        if head[:3] == ["gh", "label", "list"]:
+            return "[]"
+        if head[3] == first_name:
+            attempts.append(head)
+            raise subprocess.CalledProcessError(
+                1, command, stderr=TRANSIENT_502,
+            )
+        return ""
+
+    with pytest.raises(pilot_setup.SetupError) as excinfo:
+        pilot_setup.align_labels(
+            "owner.invalid/repo", defs, run_command=failing,
+        )
+
+    assert str(excinfo.value).startswith(
+        f"label alignment failed for owner.invalid/repo: {first_name} "
+        "(gh label create failed: ",
+    )
+    assert len(attempts) == github.GH_WRITE_MAX_ATTEMPTS
 
 
 # --- units -------------------------------------------------------------------
@@ -1610,6 +1687,73 @@ def test_run_setup_success_reports_all_steps(tmp_path):
     )
     # No uv call: an existing editable install is never reinstalled.
     assert [c for c in calls if c[:2] == ["uv", "tool"]] == []
+
+
+def test_run_setup_retries_one_transient_label_create_failure(tmp_path):
+    """Issue #2586: a single GitHub 502 on a label write no longer aborts
+    setup — the user sees the same `setup: ok` as on a clean run."""
+    repo, installed, state = make_run_state(tmp_path)
+    state["existing_labels"] = []
+    fake_run, calls = fake_run_factory(state)
+    failures = []
+
+    def flaky_run(command, **kwargs):
+        head = list(command)
+        if head[:4] == ["gh", "label", "create", "ai-ready"] and not failures:
+            failures.append(head)
+            raise subprocess.CalledProcessError(
+                1, command, stderr=TRANSIENT_502,
+            )
+        return fake_run(command, **kwargs)
+
+    config = config_domain.load_config(make_config(tmp_path, repo))
+    result = pilot_setup.run_setup(config, installed, run_command=flaky_run)
+
+    assert result["setup"] == "ok"
+    assert result["repos"] == [
+        {
+            "repo": "owner.invalid/repo",
+            "permission": "ADMIN",
+            "default_branch": "main",
+            "labels": {"aligned": 14, "total": 14},
+        },
+    ]
+    assert len(failures) == 1
+    assert len([c for c in calls if c[:3] == ["gh", "label", "create"]]) == 14
+
+
+def test_run_setup_retries_one_transient_label_list_and_repo_view_failure(
+    tmp_path,
+):
+    """Issue #2586: the reads setup makes are retried on one 502 too."""
+    repo, installed, state = make_run_state(tmp_path)
+    fake_run, calls = fake_run_factory(state)
+    failures = {"repo view": False, "label list": False}
+
+    def flaky_run(command, **kwargs):
+        head = list(command)
+        if head[:3] == ["gh", "repo", "view"] and not failures["repo view"]:
+            failures["repo view"] = True
+            raise subprocess.CalledProcessError(
+                1, command, stderr=TRANSIENT_502,
+            )
+        if (
+            head[:3] == ["gh", "label", "list"]
+            and not failures["label list"]
+        ):
+            failures["label list"] = True
+            raise subprocess.CalledProcessError(
+                1, command, stderr=TRANSIENT_502,
+            )
+        return fake_run(command, **kwargs)
+
+    config = config_domain.load_config(make_config(tmp_path, repo))
+    result = pilot_setup.run_setup(config, installed, run_command=flaky_run)
+
+    assert result["setup"] == "ok"
+    assert failures == {"repo view": True, "label list": True}
+    assert result["repos"][0]["labels"] == {"aligned": 14, "total": 14}
+    assert len([c for c in calls if c[:3] == ["gh", "repo", "view"]]) == 1
 
 
 # --- lingering keeps the timer running after logout (Issue #2496) ----------
