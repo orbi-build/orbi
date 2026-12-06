@@ -79,18 +79,15 @@ def _is_runtime_relative_path(relative: str) -> bool:
     """True for a repository-relative Runner-owned runtime path.
 
     The same shared list `pi_session` pins in the worktree exclude and
-    the dirty-worktree gate reads: the runtime directories and the three
-    root run artifacts, plus `.git` metadata.
+    the dirty-worktree gate reads: the Runner-written runtime directories
+    (every entry is a directory pattern), plus `.git` metadata. A file
+    the agent writes outside them is published like any other path.
     """
     if relative == ".git" or relative.startswith(".git/"):
         return True
-    for pattern in RUNNER_RUNTIME_EXCLUDES:
-        if pattern.endswith("/"):
-            if relative.startswith(pattern):
-                return True
-        elif relative == pattern:
-            return True
-    return False
+    return any(
+        relative.startswith(pattern) for pattern in RUNNER_RUNTIME_EXCLUDES
+    )
 
 
 def safe_target(worktree: Path, raw: object) -> str | None:
