@@ -558,6 +558,9 @@ def test_local_observer_reads_only_new_records_on_the_next_cycle(tmp_path):
 
 
 def test_local_observer_ignores_incomplete_records(tmp_path):
+    """An incomplete record attributes nothing (Issue #2328): kind, target
+    and time are one observation, so a record whose timestamp is not a
+    timestamp never appears as an observation of its own."""
     tree = _worktree(tmp_path, "orbi-acme-shop-issue-1-aaaaaaaa")
     session = tree / ".pi-session"
     session.mkdir()
@@ -575,7 +578,8 @@ def test_local_observer_ignores_incomplete_records(tmp_path):
     )
     entry = observe.LocalObserver(tmp_path).observations("acme/shop", {1})[1][0]
     assert entry.session_id is None
-    assert entry.kind == "read"
+    assert entry.kind is None
+    assert entry.target is None
     assert entry.at is None
 
 
@@ -1427,3 +1431,124 @@ def test_render_issue_scope_shows_a_blocked_delivery_with_its_observations(
         "run=86b57234 session=sess-42 at=2026-10-15T06:20:00Z "
         "kind=read target=src/login.ts"
     ) in report
+
+# --- Issue #2328: one observation is one complete event --------------------
+
+
+def _answering_gh(tmp_path):
+    """A `gh` on PATH that answers `issue view` and every other read empty."""
+    bin_dir = tmp_path / "gh-answering"
+    bin_dir.mkdir()
+    script = bin_dir / "gh"
+    script.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1 $2" = "issue view" ]; then\n'
+        '  echo \'{"number":42,"title":"task","state":"OPEN",'
+        '"labels":[{"name":"ai-in-progress"}]}\'\n'
+        "  exit 0\n"
+        "fi\n"
+        'echo "[]"\n',
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    return bin_dir
+
+
+def test_status_does_not_give_an_untimed_edit_the_preceding_events_time(
+    monkeypatch, tmp_path, capsys, allow_external_commands,
+):
+    """Acceptance #2328: an untimed edit never shows another event's time.
+
+    The real CLI, local git and local files: a timed analysis record
+    followed by an untimed edit must render the last complete timed
+    observation, never `at=<analysis time> kind=edit`.
+    """
+    checkout = _local_checkout(tmp_path)
+    prompts = tmp_path / "prompts"
+    prompts.mkdir()
+    for name in ("prompt.md", "prompt_review.md"):
+        (prompts / name).write_text("prompt", encoding="utf-8")
+    session = (
+        checkout / ".worktrees" / "orbi-acme-shop-issue-42-aabb1234"
+        / ".pi-session"
+    )
+    session.mkdir(parents=True)
+    timed = _assistant([{"type": "text", "text": "fixture"}])
+    timed["timestamp"] = "2026-10-15T06:20:18Z"
+    untimed = _assistant([
+        {"type": "toolCall", "name": "edit", "arguments": {"path": "next.py"}},
+    ])
+    (session / "s.jsonl").write_text(
+        "\n".join(map(json.dumps, [
+            {"type": "session", "id": "S"}, timed, untimed,
+        ])) + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv(
+        "PATH", f"{_answering_gh(tmp_path)}:{os.environ['PATH']}",
+    )
+    config = tmp_path / "orbi.toml"
+    config.write_text(
+        'source_repos = ["acme/shop"]\n'
+        f'repo_dir = "{checkout}"\n',
+        encoding="utf-8",
+    )
+    assert cli.main([
+        "status", "--config", str(config),
+        "--repo", "acme/shop", "--issue", "42",
+    ]) == 0
+    output = capsys.readouterr().out
+    print(output)
+    assert (
+        "observation: run=aabb1234 session=S at=2026-10-15T06:20:18Z "
+        "kind=analysis target=-"
+    ) in output
+    assert "at=2026-10-15T06:20:18Z kind=edit" not in output
+
+
+def test_local_observation_keeps_the_last_complete_timed_event(tmp_path):
+    """Regression #2328: timed analysis -> untimed edit -> timed edit.
+
+    The untimed middle event is not a complete observation, so it never
+    combines its kind/target with the analysis time; the following timed
+    edit still shows its own time, kind and target.
+    """
+    tree = _worktree(tmp_path, "orbi-acme-shop-issue-1-aaaaaaaa")
+    session = tree / ".pi-session"
+    session.mkdir()
+    path = session / "s.jsonl"
+    path.write_text(
+        json.dumps({"type": "session", "id": "sess-1"}) + "\n"
+        + json.dumps(dict(
+            _assistant([{"type": "text", "text": "..."}]),
+            timestamp="2026-10-15T06:20:18Z",
+        )) + "\n",
+        encoding="utf-8",
+    )
+    observer = observe.LocalObserver(tmp_path)
+    entry = observer.observations("acme/shop", {1})[1][0]
+    assert (entry.at, entry.kind, entry.target) == (
+        "2026-10-15T06:20:18Z", "analysis", None,
+    )
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(dict(_assistant([
+            {"type": "toolCall", "name": "edit",
+             "arguments": {"path": "next.py"}},
+        ]))) + "\n")
+    entry = observer.observations("acme/shop", {1})[1][0]
+    assert (entry.at, entry.kind, entry.target) == (
+        "2026-10-15T06:20:18Z", "analysis", None,
+    )
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(dict(
+            _assistant([
+                {"type": "toolCall", "name": "edit",
+                 "arguments": {"path": "next.py"}},
+            ]),
+            timestamp="2026-10-15T06:21:00Z",
+        )) + "\n")
+    entry = observer.observations("acme/shop", {1})[1][0]
+    assert (entry.at, entry.kind, entry.target) == (
+        "2026-10-15T06:21:00Z", "edit", "next.py",
+    )
+

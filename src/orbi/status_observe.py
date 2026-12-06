@@ -356,24 +356,27 @@ class _SessionState:
 
 def _apply_record(record: dict, state: _SessionState, worktree: Path,
                   exclude_paths: frozenset[str]) -> None:
-    """Fold one complete JSONL record into the session state."""
+    """Fold one complete JSONL record into the session state.
+
+    Kind, target and time are one observation (Issue #2328): an untimed
+    record attributes nothing, so the last complete timed event stays.
+    """
     if record.get("type") == "session":
         session_id = record.get("id")
         if isinstance(session_id, str) and session_id:
             state.session_id = session_id
         return
     activity = activity_of(record)
-    if activity is None:
+    timestamp = record.get("timestamp")
+    if activity is None or not (isinstance(timestamp, str) and timestamp):
         return
     kind, raw_target = activity
+    state.at = timestamp
     state.kind = kind
     state.target = (
         safe_target(worktree, raw_target, exclude_paths=exclude_paths)
         if kind in (KIND_READ, KIND_EDIT) else None
     )
-    timestamp = record.get("timestamp")
-    if isinstance(timestamp, str) and timestamp:
-        state.at = timestamp
 
 
 class LocalObserver:
