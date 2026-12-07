@@ -1,0 +1,55 @@
+---
+title: "v0.7.81 release (latest)"
+description: "Orbi v0.7.81 release notes: Status assigns the preceding event’s timestamp to an untimed edit and 9 more changes."
+---
+
+`v0.7.81` was published 2026-12-07T17:35:26Z as the GitHub Release [v0.7.81](https://github.com/orbi-build/orbi/releases/tag/v0.7.81).
+
+## Tag state (verified against origin)
+
+| Ref | Object | Points at |
+|---|---|---|
+| `v0.7.81` | annotated tag `0235e7c410bf6ea247d6143ec4f99994ee27d9d7` | commit `be82d2b135e85314f08f4f39ea1314a61795745a` |
+
+## Release notes
+
+## Changelog
+
+### Features
+
+- Status assigns the preceding event’s timestamp to an untimed edit ([Issue #2328](https://github.com/orbi-build/orbi/issues/2328); [PR #2591](https://github.com/orbi-build/orbi/pull/2591))
+- Retrying an Epic close after child reordering posts the same completion audit twice ([Issue #2331](https://github.com/orbi-build/orbi/issues/2331); [PR #2592](https://github.com/orbi-build/orbi/pull/2592))
+- A timed-out read after an ambiguous comment write duplicates the answer receipt ([Issue #2338](https://github.com/orbi-build/orbi/issues/2338); [PR #2593](https://github.com/orbi-build/orbi/pull/2593))
+- Drop the always-true local-llm-kv-cache assertions left in the getting-started doc tests ([Issue #2584](https://github.com/orbi-build/orbi/issues/2584); [PR #2585](https://github.com/orbi-build/orbi/pull/2585))
+- The Runner exclude hides only the Runner's own directories; plan.md, test.log and verify.md are ordinary agent files ([Issue #2588](https://github.com/orbi-build/orbi/issues/2588); [PR #2594](https://github.com/orbi-build/orbi/pull/2594))
+
+### Deployment and operations
+
+- Setup silently selects English when a commented language default follows a TOML table ([Issue #2271](https://github.com/orbi-build/orbi/issues/2271); [PR #2590](https://github.com/orbi-build/orbi/pull/2590))
+- orbi setup retries a transient GitHub 5xx instead of aborting ([Issue #2586](https://github.com/orbi-build/orbi/issues/2586); [PR #2587](https://github.com/orbi-build/orbi/pull/2587))
+
+### Documentation
+
+- Remove the optional local-llm-kv-cache proxy: docs page, setup health check and 18082 examples ([Issue #2582](https://github.com/orbi-build/orbi/issues/2582); [PR #2583](https://github.com/orbi-build/orbi/pull/2583))
+
+### Bug fixes
+
+- A failed status refresh publishes a partial active set instead of retaining the last complete scope ([Issue #2327](https://github.com/orbi-build/orbi/issues/2327); [PR #2589](https://github.com/orbi-build/orbi/pull/2589))
+- orbi draft follows the repository instructions a delivery follows (AGENTS.md, context_files) ([Issue #2595](https://github.com/orbi-build/orbi/issues/2595); [PR #2596](https://github.com/orbi-build/orbi/pull/2596))
+
+## Contributors
+
+<a href="https://github.com/orbi-build"><img src="https://avatars.githubusercontent.com/in/4897724?v=4&s=48" width="32" height="32" alt="orbi-build" /></a>
+
+- tag: `v0.7.81`
+- release commit: `be82d2b135e85314f08f4f39ea1314a61795745a`
+- release task: Issue #2598
+
+## Tests
+
+- release tests gated by GitHub Actions CI on the release commit be82d2b135e85314f08f4f39ea1314a61795745a (the #268 CI-wait gate; no local test execution)
+
+
+Released by [Orbi](https://orbi.build/?ref=prfoot-orbi-build)
+
+[![Download Orbi](https://a.fsdn.com/con/app/sf-download-button)](https://sourceforge.net/projects/orbi/files/v0.7.81/v0.7.81%20source%20code.zip/download)
