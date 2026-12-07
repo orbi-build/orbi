@@ -87,6 +87,19 @@ def stop_repo_view(monkeypatch) -> None:
     """Every round reads the fixture checkout instead of fetching origin."""
     monkeypatch.setattr(draft, "draft_repo_view", local_repository_view)
 
+@contextlib.contextmanager
+def fixed_repository_view(path: Path):
+    """One fixed repository view stood in for the fetched base (Issue #2595)."""
+    yield path
+
+
+def use_view(monkeypatch, path: Path) -> None:
+    """Every round reads one fixed view instead of fetching origin."""
+    monkeypatch.setattr(
+        draft, "draft_repo_view",
+        lambda config, *, run_id: fixed_repository_view(path),
+    )
+
 
 def fail_view_cleanup(monkeypatch) -> None:
     """The draft's view cannot be removed once the round is done."""
