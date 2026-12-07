@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""The repository instructions a draft must follow (Issue #2595).
+"""The repository instructions a draft must follow (Issue #2595, #2599).
 
-A delivery loads the target repository's `AGENTS.md` itself (Pi discovers
-it in the worktree) and receives the `context_files` of its deployment
-config and of the repository's `.github/orbi.toml`
-(`src/orbi/pi_session.py`). `orbi draft` runs its session in a separate
-run directory with `--no-context-files` (Issue #1576), so the engine hands
-that same text to the drafting session explicitly. Every file is read from
-the draft view of `origin/<base>` (Issue #2276): the deployment checkout
-can be weeks behind the base a delivery is built from.
+A delivery loads the target repository's `AGENTS.md` and `CLAUDE.md`
+itself (Pi discovers both in the worktree, `--no-context-files` disables
+them) and receives the `context_files` of its deployment config and of the
+repository's `.github/orbi.toml` (`src/orbi/pi_session.py`). `orbi draft`
+runs its session in a separate run directory with `--no-context-files`
+(Issue #1576), so the engine hands that same text to the drafting session
+explicitly. Every file is read from the draft view of `origin/<base>`
+(Issue #2276): the deployment checkout can be weeks behind the base a
+delivery is built from.
 """
 from __future__ import annotations
 
@@ -22,7 +23,8 @@ from orbi.repo_config import (
     validate_context_file,
 )
 
-AGENTS_FILE = "AGENTS.md"
+# The files Pi discovers for a delivery session, in discovery order.
+INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md")
 SECTION_TITLE = "Repository instructions this draft must follow:"
 
 
@@ -61,9 +63,10 @@ def _sources(
 ) -> Iterator[tuple[str, Path]]:
     """`(label, path)` of every instruction file, deduplicated by path."""
     entries: list[tuple[str, Path]] = []
-    agents = repo_view / AGENTS_FILE
-    if agents.is_file():
-        entries.append((AGENTS_FILE, agents))
+    for name in INSTRUCTION_FILES:
+        path = repo_view / name
+        if path.is_file():
+            entries.append((name, path))
     for path in config.context_files:
         relative = _relative_in(path, config.repo_dir)
         if relative is None:
@@ -88,8 +91,9 @@ def repository_instructions(
 ) -> str:
     """The instruction block one drafting round adds to its session input.
 
-    An empty block is a repository with no `AGENTS.md` and no declared
-    context files: the draft then behaves exactly as before (Issue #2595).
+    An empty block is a repository with no `AGENTS.md`, no `CLAUDE.md`
+    and no declared context files: the draft then behaves exactly as before
+    (Issue #2595).
     """
     sections = []
     for label, path in _sources(config, repo, repo_view):

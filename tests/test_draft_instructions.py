@@ -1,7 +1,8 @@
 """A draft follows the repository instructions a delivery follows (Issue #2595).
 
-The delivery session reads the target repository's `AGENTS.md` (Pi discovers
-it in the worktree) and receives the repository's `context_files`
+The delivery session reads the target repository's `AGENTS.md` and
+`CLAUDE.md` (Pi discovers both in the worktree) and receives the repository's
+`context_files`
 (`src/orbi/pi_session.py`). The drafting session runs elsewhere with
 `--no-context-files`, so the engine hands it that same text from the draft
 view of `origin/<base_branch>`. These tests assert it on the session input
@@ -86,6 +87,53 @@ def test_the_target_agents_md_reaches_the_first_and_the_rewrite_round(
     assert len(sessions.calls) == 2
     for call in sessions.calls:
         assert MARKER in call.context
+
+
+def test_the_target_claude_md_reaches_the_first_and_the_rewrite_round(
+    config, sessions, monkeypatch, tmp_path,
+):
+    """A repository set up with Claude Code carries its rules in CLAUDE.md."""
+    (Path(config.repo_dir) / "CLAUDE.md").write_text(MARKER, encoding="utf-8")
+    draft_fakes.judge_sequence(monkeypatch, [
+        (False, ("single_outcome",)),
+        (True, ()),
+    ])
+    sessions.queue_draft(issue("One big thing"))
+    sessions.queue_draft(issue("Tag a note"))
+
+    code, out, err = run_round_cli(
+        config, {"message": "everything"}, tmp_path / "session",
+    )
+
+    assert code == 0, err
+    assert len(sessions.calls) == 2
+    for call in sessions.calls:
+        assert MARKER in call.context
+        assert "--- CLAUDE.md ---" in call.context
+
+
+def test_both_agents_md_and_claude_md_reach_the_draft(
+    config, sessions, monkeypatch, tmp_path,
+):
+    agents_marker = "AGENTS-RULE: name the user-visible result."
+    claude_marker = "CLAUDE-RULE: remove what the person did not ask for."
+    (Path(config.repo_dir) / "AGENTS.md").write_text(
+        agents_marker, encoding="utf-8",
+    )
+    (Path(config.repo_dir) / "CLAUDE.md").write_text(
+        claude_marker, encoding="utf-8",
+    )
+    draft_fakes.judge_passing(monkeypatch)
+    sessions.queue_draft(issue())
+
+    code, out, err = run_round_cli(
+        config, {"message": "notes need tags"}, tmp_path / "session",
+    )
+
+    assert code == 0, err
+    context = sessions.calls[0].context
+    assert agents_marker in context
+    assert claude_marker in context
 
 
 def test_a_deployment_config_context_file_reaches_the_draft(
@@ -256,6 +304,27 @@ def test_the_orbi_checkouts_own_agents_md_is_not_handed_to_the_session(
     )
     (tmp_path / "session").mkdir()
     (tmp_path / "session" / "AGENTS.md").write_text(
+        "ORBI-OWN-RULE: never hand this to a draft.", encoding="utf-8",
+    )
+    draft_fakes.judge_passing(monkeypatch)
+    sessions.queue_draft(issue())
+
+    code, out, err = run_round_cli(
+        config, {"message": "notes need tags"}, tmp_path / "session",
+    )
+
+    assert code == 0, err
+    assert "ORBI-OWN-RULE" not in sessions.calls[0].context
+
+
+def test_the_orbi_checkouts_own_claude_md_is_not_handed_to_the_session(
+    config, sessions, monkeypatch, tmp_path,
+):
+    (tmp_path / "CLAUDE.md").write_text(
+        "ORBI-OWN-RULE: never hand this to a draft.", encoding="utf-8",
+    )
+    (tmp_path / "session").mkdir()
+    (tmp_path / "session" / "CLAUDE.md").write_text(
         "ORBI-OWN-RULE: never hand this to a draft.", encoding="utf-8",
     )
     draft_fakes.judge_passing(monkeypatch)
