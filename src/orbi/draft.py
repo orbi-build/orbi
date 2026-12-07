@@ -67,6 +67,7 @@ from orbi.draft_document import (
     taken_message,
     taken_options,
 )
+from orbi.draft_instructions import repository_instructions
 # The prompt text and the three tool names live in their own module (Issue
 # #2364): this module's recorded size may only shrink (size ratchet).
 from orbi.draft_prompt import (
@@ -238,13 +239,15 @@ def draft_repo_view(config: RunnerConfig, *, run_id: str):
 def render_context(
     payload: dict, *, repo_dir: Path,
     attached: "attachments.Attached | None" = None,
+    instructions: str = "",
 ) -> str:
     """The one context a round hands the session.
 
     The conversation and the current draft are REPLAYED here, not read back
     from Pi's session file: a round with no session file at all still works,
     and the same context shape is what a second round resumes with. The
-    draft's attached files are named in one line (Issue #2364).
+    draft's attached files are named in one line (Issue #2364). The target
+    repository's instructions (Issue #2595) are one optional block.
     """
     message = str(payload["message"]).strip()
     lines = ["Request:", message, ""]
@@ -267,6 +270,8 @@ def render_context(
     naming = attached.naming() if attached is not None else ""
     if naming:
         lines.extend([naming, ""])
+    if instructions:
+        lines.extend([instructions, ""])
     lines.append(
         f"Repository checkout: {repo_dir} (read-only; refer to files by "
         "their repository-relative path)."
@@ -632,10 +637,11 @@ def run_round(
             "invalid_input", "read the attachments", str(exc),
         ) from None
     with draft_repo_view(config, run_id=run_id) as repo_view:
+        instructions = repository_instructions(config, repo, repo_view)
         payload, answer, taken = _answered_round(
             config, repo, session_root=session_root, payload=payload,
             out_path=out_path, run_id=run_id, repo_view=repo_view,
-            attached=attached,
+            attached=attached, instructions=instructions,
         )
         if answer.questions:
             return DraftRound(
@@ -655,6 +661,7 @@ def run_round(
             config, repo, session_root=session_root, payload=payload,
             run_id=run_id, issues=issues, warning=warning, reply=answer.reply,
             repo_view=repo_view, attached=attached,
+            instructions=instructions,
         )
         return DraftRound(
             reply=named_in_reply(reply, taken), issues=issues,
@@ -666,6 +673,7 @@ def _answered_round(
     config: RunnerConfig, repo: str, *, session_root: Path, payload: dict,
     out_path: Path, run_id: str, repo_view: Path,
     attached: "attachments.Attached | None" = None,
+    instructions: str = "",
 ) -> tuple[dict, DraftAnswer, tuple[Option, ...]]:
     """Run the session until it drafts or asks what only the person can answer.
 
@@ -688,6 +696,7 @@ def _answered_round(
             config, repo, session_root=session_root,
             context=render_context(
                 round_payload, repo_dir=repo_view, attached=attached,
+                instructions=instructions,
             ),
             out_path=out_path, run_id=run_id, attached=attached,
             resume=any((session_root / DRAFT_SESSION_DIR).glob("*.jsonl")),
@@ -732,6 +741,7 @@ def _apply_check(
     run_id: str, issues: tuple[DraftIssue, ...], warning: str | None,
     reply: str, repo_view: Path,
     attached: "attachments.Attached | None" = None,
+    instructions: str = "",
 ) -> tuple[tuple[DraftIssue, ...], str, str | None, str]:
     """Judge the draft; on a failure rewrite it ONCE and judge again.
 
@@ -756,6 +766,7 @@ def _apply_check(
             config, repo, session_root=session_root,
             context=render_context(
                 rewrite_payload, repo_dir=repo_view, attached=attached,
+                instructions=instructions,
             ),
             out_path=session_root / DRAFT_ANSWER_FILE, run_id=run_id,
             resume=True, attached=attached,

@@ -145,6 +145,30 @@ def test_the_draft_session_reads_the_fetched_base_not_the_stale_checkout(
     assert (scene.checkout / "src" / "old_name.py").is_file()
 
 
+def test_the_draft_reads_agents_md_from_the_base_not_the_checkout(
+    scene, tmp_path, monkeypatch,
+):
+    """Issue #2595 acceptance 3: a rule only on the base still reaches it."""
+    base_rule = "BASE-RULE: a draft names the user-visible result."
+    stale_rule = "CHECKOUT-RULE: this stale copy must never be read."
+    (scene.seed / "AGENTS.md").write_text(base_rule, encoding="utf-8")
+    git(scene.seed, "add", "AGENTS.md")
+    git(scene.seed, "commit", "-m", "base rule")
+    git(scene.seed, "push", "origin", BASE)
+    (scene.checkout / "AGENTS.md").write_text(stale_rule, encoding="utf-8")
+    sessions = draft_fakes.install_sessions(monkeypatch)
+    draft_fakes.judge_passing(monkeypatch)
+    sessions.queue_draft(issue())
+    config = make_config(tmp_path, scene.checkout)
+
+    code, _out, err = run_round(config, tmp_path / "session")
+
+    assert code == 0, err
+    context = sessions.calls[0].context
+    assert base_rule in context
+    assert stale_rule not in context
+
+
 # --- a delivery running at the same time --------------------------------
 
 def test_drafting_does_not_disturb_a_delivery_running_at_the_same_time(
