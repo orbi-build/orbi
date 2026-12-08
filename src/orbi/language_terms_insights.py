@@ -103,6 +103,14 @@ INSIGHTS_MESSAGES: dict[str, tuple[str, str]] = {
         "- #{number} {title}：{state}",
     ),
     "insights.report_placeholder": ("- none", "- 无"),
+    # The AGENTS.md section an insights proposal writes its rule into
+    # (Issue #2621): the repository's own heading, in its message language.
+    "insights.section_writing_requirements": (
+        "Writing requirements", "写需求",
+    ),
+    "insights.section_delivery_rules": (
+        "Delivery rules", "交付规则",
+    ),
     "insights.proposal_handover": (
         "> From [Orbi delivery review #{report}]({url}). Add `{label}` "
         "(this repository's dispatch label) to hand it to Orbi; close it if "
