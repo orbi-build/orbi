@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from orbi import (
@@ -56,6 +56,30 @@ STATUS_SINGLE = "single"
 # Why a counted group filed nothing, in the report's own vocabulary.
 REASON_WEEKLY_LIMIT = "weekly_limit"
 REASON_CHECK_NOT_PASSED = "check_not_passed"
+# The two engine decisions the report states in words (Issue #2619); every
+# other reason is a drafting-session outcome (a question, N drafts, a failed
+# session) and reads as one sentence, so no run code reaches the reader.
+REASON_MESSAGES = {
+    REASON_WEEKLY_LIMIT: "insights.reason_weekly_limit",
+    REASON_CHECK_NOT_PASSED: "insights.reason_check_not_passed",
+}
+REASON_SESSION = "insights.reason_session"
+# The judge's five category keys as the three words of the design plus its
+# own "not decided" outcome, so no raw key reaches the reader.
+CATEGORY_ROWS = (
+    ("insights.category_spec_gap", ("spec_gap",)),
+    ("insights.category_delivery_defect", ("delivery_defect",)),
+    ("insights.category_requirement_change",
+     ("requirement_change", "evolution")),
+    ("insights.category_unclear", ("unclear",)),
+)
+TABLE_SEPARATOR = "| --- | --- |"
+# An English date is written from these names, never from the process
+# locale (the %b directive).
+MONTH_NAMES = (
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+)
 
 
 # --- the week key and the markers ---------------------------------------
@@ -79,6 +103,30 @@ def recent_weeks(when: datetime) -> tuple[str, ...]:
     return tuple(
         week_key(when - timedelta(weeks=index))
         for index in range(RECENT_WEEKS)
+    )
+
+
+def week_dates(week: str) -> tuple[date, date]:
+    """One week key's Monday and Sunday, e.g. 2026w53 -> 12-28 and 01-03."""
+    iso_year, iso_week = week.split("w")
+    monday = date.fromisocalendar(int(iso_year), int(iso_week), 1)
+    return monday, monday + timedelta(days=6)
+
+
+def report_title(week: str, language_code: str) -> str:
+    """The report's title: the ISO week as its Monday-to-Sunday dates.
+
+    The week key itself is internal; a reader sees the two dates, in the
+    repository's own date order and month spelling.
+    """
+    monday, sunday = week_dates(week)
+    if language_code == language.LANGUAGE_ZH:
+        start, end = f"{monday:%m-%d}", f"{sunday:%m-%d}"
+    else:
+        start = f"{MONTH_NAMES[monday.month - 1]} {monday.day}"
+        end = f"{MONTH_NAMES[sunday.month - 1]} {sunday.day}"
+    return language.text(
+        language_code, "insights.report_title", start=start, end=end,
     )
 
 
@@ -360,12 +408,13 @@ def check_passed(config, repo: str, drafted, *, run_id: str) -> bool:
 # --- the report and the filing ------------------------------------------
 
 def ensure_report(repo: str, week: str, *, row: dict | None,
-                  language_code: str) -> int:
+                  title: str, body: str) -> int:
     """The week's report Epic, reopened when reconciliation closed it.
 
     `row` is the report this runner already filed for the week (or None): a
     closed one is reopened first, so a new proposal of the same week lands
-    under a report a person can read.
+    under a report a person can read. Title and body are the rendered ones
+    the same run rewrites, so the created report never shows a placeholder.
     """
     if row is not None:
         number = int(row["number"])
@@ -373,11 +422,9 @@ def ensure_report(repo: str, week: str, *, row: dict | None,
             github.reopen_issue(number, repo=repo)
         return number
     return split_command.create_ticket(
-        repo,
-        title=language.text(language_code, "insights.report_title", week=week),
+        repo, title=title,
         body=draft_marker.with_marker(
-            language.text(language_code, "insights.report_intro", week=week),
-            key=report_key(week), position=1,
+            body, key=report_key(week), position=1,
         ),
         labels=[delivery_labels.EPIC_LABEL],
         step="create the insights report",
@@ -442,15 +489,28 @@ def _evidence_line(verdict: dict, key: str, language_code: str) -> str:
     )
 
 
-def _decision_lines(decision: dict, language_code: str) -> list[str]:
-    """One cause as the report states it: its why, its evidence, its end."""
-    if decision["status"] == STATUS_COVERED:
-        return [language.text(
-            language_code, "insights.report_covered",
-            why=decision["why"], proposal=decision["covered_by"],
-        )]
+def _reason_text(reason: str, language_code: str) -> str:
+    """One end state in words; a session outcome reads as one sentence."""
+    return language.text(
+        language_code, REASON_MESSAGES.get(reason, REASON_SESSION),
+    )
+
+
+def _cause_section(index: int, decision: dict,
+                   language_code: str) -> list[str]:
+    """One recurring cause as the design states it (#2619).
+
+    The cause sentence is the heading, numbered, with how often it occurred
+    and the proposal it became (or the proposal it is covered by); each
+    delivery -> reworking change is one bullet under it.
+    """
+    proposal = decision["issue"] or decision["covered_by"]
     lines = [language.text(
-        language_code, "insights.report_cause", why=decision["why"],
+        language_code,
+        "insights.report_cause_heading" if proposal
+        else "insights.report_cause_heading_unfiled",
+        index=index, why=decision["why"],
+        count=len(decision["verdicts"]), proposal=proposal,
     )]
     lines.extend(
         _evidence_line(verdict, "insights.report_evidence", language_code)
@@ -459,59 +519,74 @@ def _decision_lines(decision: dict, language_code: str) -> list[str]:
     if decision["status"] == STATUS_GIVEN_UP:
         lines.append(language.text(
             language_code, "insights.report_not_filed",
-            reason=decision["reason"],
+            reason=_reason_text(decision["reason"], language_code),
         ))
     return lines
 
 
-def report_body(week: str, *, counts: dict, decisions: list[dict],
-                proposals: list[dict], last_week: list[dict],
+def report_body(*, deliveries: int, reworked: int, counts: dict,
+                decisions: list[dict], last_week: list[dict], label: str,
                 language_code: str) -> str:
     """The week's report text, in the repository's message language.
 
-    It states the counts per category, every proposal of the week, each
-    cause with its delivery -> change evidence, the causes no proposal came
-    from, every single occurrence and how last week's proposals ended. The
-    caller adds the report marker, so the body is recognised after an edit.
+    It opens with what the run looked at and what to do with the proposals,
+    then states the categories in words, every recurring cause with its
+    proposal and its delivery -> change evidence, the single occurrences
+    collapsed, and how last week's proposals ended. The caller adds the
+    report marker, so the body is recognised after an edit.
     """
     text = language.text
-    counts_text = " ".join(
-        f"{category}={value}" for category, value in counts.items()
-    )
-    lines = [
-        text(language_code, "insights.report_title", week=week), "",
-        text(language_code, "insights.report_intro", week=week), "",
-        text(language_code, "insights.report_counts", counts=counts_text), "",
-        text(language_code, "insights.report_proposals"),
+    recurring = [
+        decision for decision in decisions
+        if decision["status"] != STATUS_SINGLE
     ]
-    if proposals:
-        lines.extend(
-            text(language_code, "insights.report_proposal",
-                 number=proposal["number"], title=proposal["title"])
-            for proposal in proposals
-        )
-    else:
-        lines.append(text(language_code, "insights.report_placeholder"))
-    lines.extend(("", text(language_code, "insights.report_causes")))
-    for decision in decisions:
-        if decision["status"] != STATUS_SINGLE:
-            lines.extend(_decision_lines(decision, language_code))
-    lines.extend(("", text(language_code, "insights.report_single")))
     singles = [
         decision for decision in decisions
         if decision["status"] == STATUS_SINGLE
     ]
-    if singles:
-        for decision in singles:
-            lines.extend(
-                _evidence_line(
-                    verdict, "insights.report_single_item", language_code,
-                )
-                for verdict in decision["verdicts"]
-            )
+    lines = [
+        text(language_code, "insights.report_intro", deliveries=deliveries,
+             reworked=reworked,
+             causes=sum(1 for decision in decisions
+                        if decision["status"] in (STATUS_FILED,
+                                                  STATUS_COVERED)),
+             label=label),
+        "", text(language_code, "insights.report_table_header"),
+        TABLE_SEPARATOR,
+    ]
+    lines.extend(
+        text(language_code, "insights.report_table_row",
+             category=text(language_code, key),
+             count=sum(counts.get(name, 0) for name in names))
+        for key, names in CATEGORY_ROWS
+    )
+    lines.extend(("", text(language_code, "insights.report_causes"), ""))
+    if recurring:
+        for index, decision in enumerate(recurring, start=1):
+            if index > 1:
+                lines.append("")
+            lines.extend(_cause_section(index, decision, language_code))
     else:
         lines.append(text(language_code, "insights.report_placeholder"))
-    lines.extend(("", text(language_code, "insights.report_last_week")))
+    lines.extend(("", text(language_code, "insights.report_single"), ""))
+    if singles:
+        occurrences = sum(
+            len(decision["verdicts"]) for decision in singles
+        )
+        summary = text(
+            language_code, "insights.report_single_summary",
+            count=occurrences,
+        )
+        lines.extend(("<details>", f"<summary>{summary}</summary>", ""))
+        lines.extend(
+            _evidence_line(verdict, "insights.report_single_item",
+                           language_code)
+            for decision in singles for verdict in decision["verdicts"]
+        )
+        lines.extend(("", "</details>"))
+    else:
+        lines.append(text(language_code, "insights.report_placeholder"))
+    lines.extend(("", text(language_code, "insights.report_last_week"), ""))
     if last_week:
         lines.extend(
             text(language_code, "insights.report_last_week_item",
@@ -546,8 +621,18 @@ def _draft_one(config, repo: str, decision: dict, *, language_code: str,
     return drafted, None
 
 
-def run_proposals(config, repo: str, *, now: datetime, verdicts: list[dict],
-                  counts: dict, language_code: str, session_root: Path,
+def _write_report(repo: str, week: str, report: int, *,
+                  body: str) -> None:
+    """Rewrite the week's report body in place, drafting marker included."""
+    acceptance_section.write_body(
+        report, repo=repo,
+        body=draft_marker.with_marker(body, key=report_key(week), position=1),
+    )
+
+
+def run_proposals(config, repo: str, *, now: datetime, deliveries: int,
+                  reworked: int, verdicts: list[dict], counts: dict,
+                  language_code: str, session_root: Path,
                   sessions: list[str]) -> tuple[int | None, list[dict],
                                                list[dict]]:
     """Group, draft, file and update the week's report.
@@ -556,7 +641,8 @@ def run_proposals(config, repo: str, *, now: datetime, verdicts: list[dict],
     proposals this run filed and the per-cause decisions. Every GitHub write
     happens only for a group whose draft passed the check, so a failed or
     unrunnable check, a question and a multi-Issue draft all file nothing
-    and are listed in the report instead.
+    and are listed in the report instead. `deliveries` and `reworked` are
+    what the window looked at, so the report can state them.
     """
     week = week_key(now)
     weeks = set(recent_weeks(now))
@@ -586,6 +672,13 @@ def run_proposals(config, repo: str, *, now: datetime, verdicts: list[dict],
     week_rows = _week_rows(tracked, "proposal", week)
     budget = MAX_PROPOSALS_PER_WEEK - len(week_rows)
     label, milestone = _hand_over_context(config, repo)
+    # The body pieces, rendered once at creation and again at the end: the
+    # decisions list is the same object the loop below updates.
+    report_text = dict(
+        deliveries=deliveries, reworked=reworked, counts=counts,
+        decisions=decisions, label=label, language_code=language_code,
+        last_week=_week_rows(tracked, "proposal", previous_week_key(now)),
+    )
     proposals: list[dict] = []
     report_ready = False
     for decision in counted(decisions):
@@ -610,7 +703,9 @@ def run_proposals(config, repo: str, *, now: datetime, verdicts: list[dict],
             # proposal of the week is attached: the row is the state read
             # at the start of this run, so the reopen happens once.
             report = ensure_report(
-                repo, week, row=report_row, language_code=language_code,
+                repo, week, row=report_row,
+                title=report_title(week, language_code),
+                body=report_body(**report_text),
             )
             report_ready = True
         number = file_proposal(
@@ -622,27 +717,6 @@ def run_proposals(config, repo: str, *, now: datetime, verdicts: list[dict],
         })
         decision.update(status=STATUS_FILED, issue=number)
     if proposals or report is not None:
-        entries = [
-            {"number": row["number"], "title": row["title"]}
-            for row in week_rows
-        ]
-        entries.extend(
-            {"number": proposal["issue"], "title": proposal["title"]}
-            for proposal in proposals
-        )
-        acceptance_section.write_body(
-            report, repo=repo,
-            body=draft_marker.with_marker(
-                report_body(
-                    week, counts=counts, decisions=decisions,
-                    proposals=entries,
-                    last_week=_week_rows(
-                        tracked, "proposal", previous_week_key(now),
-                    ),
-                    language_code=language_code,
-                ),
-                key=report_key(week), position=1,
-            ),
-        )
+        _write_report(repo, week, report, body=report_body(**report_text))
     return report, proposals, decisions
 
