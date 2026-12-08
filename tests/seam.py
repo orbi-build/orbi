@@ -48,6 +48,9 @@ import orbi.github_feedback as github_feedback
 import orbi.gitops as gitops
 import orbi.journal as journal
 import orbi.implementation_delivery as implementation_delivery
+import orbi.insights as insights
+import orbi.insights_diff as insights_diff
+import orbi.insights_judge as insights_judge
 import orbi.merge_blocked as merge_blocked
 import orbi.merge_exec as merge_exec
 import orbi.milestone as milestone
@@ -91,7 +94,8 @@ _MODULES = (
     progress, cli_source, release, release_closeout, release_git,
     release_notes, release_run, pi_session, body_steering,
     issue_images, issue_material,
-    runner, implementation_delivery, review_merge, review_ci_status,
+    runner, implementation_delivery, insights, insights_diff,
+    insights_judge, review_merge, review_ci_status,
     merge_exec, waiting_checks,
     review_rounds, run_state, claim,
     resume_scan, restart_scan, review_wait,

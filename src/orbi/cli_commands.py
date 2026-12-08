@@ -20,6 +20,7 @@ from orbi import (
     config as config_domain,
     draft_cli,
     engine_source,
+    insights,
     notify,
     pilot_setup,
     scheduler,
@@ -61,7 +62,9 @@ Describe the observable result the user should get.
 
 # The read-only commands may resolve a missing default config from the
 # installed units; a mutating command never does.
-READ_ONLY_COMMANDS = frozenset({"status", "doctor", "session", "check"})
+READ_ONLY_COMMANDS = frozenset(
+    {"status", "doctor", "session", "check", "insights"},
+)
 
 # The registered ticket commands (`orbi fix-base`, ...) are GitHub-only
 # actions like the maintenance ones: no model call, so the same rule
@@ -136,6 +139,20 @@ def _selected_repo(config: config_domain.RunnerConfig, args,
             f"--repo must be one of: {', '.join(config.source_repos)}"
         )
     return repo
+
+
+def command_insights(config: config_domain.RunnerConfig, args, parser) -> int:
+    """The read-only delivery insights (Issue #2603); no GitHub write."""
+    repo = _selected_repo(config, args, parser)
+    LOGGER.info("insights repo=%s dry_run=%s", repo, args.dry_run)
+    try:
+        result = insights.run_insights(config, repo=repo)
+    except Exception as exc:
+        print(f"insights_failed reason={exc}", file=sys.stderr)
+        return 1
+    print(insights.render_json(result) if args.json
+          else insights.render_text(result))
+    return 0
 
 
 def command_check(args) -> int:
@@ -317,6 +334,7 @@ def command_status(config: config_domain.RunnerConfig, args, parser) -> int:
 # prerequisite gate).
 COMMAND_HANDLERS = {
     "add": command_add,
+    "insights": command_insights,
     "suggest": command_suggest,
     "draft": command_draft,
     "status": command_status,

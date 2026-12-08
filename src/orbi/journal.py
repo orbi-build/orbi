@@ -493,11 +493,11 @@ JOURNAL_EVENTS: dict[str, str] = {
     "gh_read_retry": "a transient `gh` read failure is retried with backoff",
     "github_rate_limited": "GitHub's primary rate limit stopped a read: no retry, the tick ends",
     "gh_write_retry": "a transient `gh` write failure is retried with backoff",
+    "insights_judgment_failed": "one delivery-insights model session produced no usable verdict (counted and retried)",
 }
 
 
-def event(kind: str, scene: str | None = None, /, *,
-          level: int = logging.INFO, **fields: object) -> None:
+def event(kind: str, scene: str | None = None, /, *, level: int = logging.INFO, **fields: object) -> None:
     """Emit one structured journal event — THE single emission point.
 
     Every `kind key=value...` journal line is born here:
