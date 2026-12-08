@@ -280,16 +280,16 @@ class SystemdScheduler:
         """Whether the systemd unit is enabled.
 
         ``systemctl --user is-enabled`` exits non-zero with the state word on
-        stdout (``disabled``, ``masked``, ...) for a unit that is NOT enabled —
-        that non-zero exit is documented systemd behavior, not a command
-        failure. A genuine systemctl failure (no user bus: empty
-        stdout, error on stderr) re-raises so setup fails fast.
+        stdout (``disabled``, ``masked``, ``not-found`` for a missing unit
+        file (the insights timer before ``orbi setup``, Issue #2609) that is
+        NOT enabled: the state word IS systemd's answer, not a failure. A
+        genuine failure is empty stdout (no user bus), which re-raises.
         """
         try:
             state = run_command(["systemctl", "--user", "is-enabled", instance])
         except subprocess.CalledProcessError as exc:
             state = (exc.stdout or "").strip()
-            if state not in ("disabled", "masked", "static", "indirect"):
+            if not state:
                 raise
         return state == "enabled"
 

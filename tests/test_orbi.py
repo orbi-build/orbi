@@ -1786,7 +1786,8 @@ def _deploy_world(
 
 def _fake_doctor_commands(monkeypatch, ssh_down: bool = False,
                           dirty: str = "",
-                          engine_expected: str | None = None) -> list:
+                          engine_expected: str | None = None,
+                          insights_state: str = "enabled") -> list:
     calls: list = []
 
     def fake_run(command, **kwargs):
@@ -1821,6 +1822,12 @@ def _fake_doctor_commands(monkeypatch, ssh_down: bool = False,
                     "orbi-insights@1.timer orbi-insights@1.service\n"
                 )
             if command[2] == "is-enabled":
+                # The real systemctl answer for a unit file that does not
+                # exist at all: the state word on stdout, exit 4.
+                if insights_state != "enabled":
+                    raise subprocess.CalledProcessError(
+                        4, command, output=insights_state + "\n",
+                    )
                 return "enabled"
             assert command[2] == "show" and command[3:5] == [
                 "-p", "ActiveState",
@@ -3245,3 +3252,30 @@ def test_doctor_report_reports_the_insights_timer_switched_off(
     assert "unit_drift: clean" in lines
     assert "insights_timer: disabled (insights_timer = false)" in lines
     assert not any(line.startswith("orbi-insights@") for line in lines)
+
+
+def test_doctor_report_survives_a_never_installed_insights_timer(
+    tmp_path, monkeypatch,
+):
+    """The documented upgrade path (Issue #2609): ``insights_timer`` defaults
+    to true, an EXISTING deployment has no insights unit until ``orbi
+    setup`` runs once, and systemctl answers ``not-found`` for it. The
+    report names the timer as inactive (and the missing unit as drift with
+    the fix) instead of dying with a traceback while diagnosing the
+    deployment."""
+    from orbi import scheduler, systemd_deploy
+
+    config, installed = _deploy_world(tmp_path, drift=False)
+    for name in systemd_deploy.INSIGHTS_UNIT_NAMES:
+        (installed / name).unlink()
+    _fake_doctor_commands(monkeypatch, insights_state="not-found")
+    _quiet_issue_read(monkeypatch)
+    report = cli_doctor.doctor_report(config, installed)
+    lines = report.splitlines()
+    # The report is produced (the ``not-found`` answer is not a tool
+    # failure) and names the timer plus the missing managed unit.
+    assert any(
+        line.startswith("orbi-insights@1.timer: ") for line in lines
+    )
+    assert "unit_drift: DRIFT" in lines
+    assert f"  fix: {scheduler.FIX_COMMAND}" in lines

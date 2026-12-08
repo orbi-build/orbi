@@ -1248,6 +1248,33 @@ def test_activate_disables_the_insights_timer_only_when_installed(tmp_path):
     ] == []
 
 
+def test_a_never_installed_insights_timer_reports_not_enabled(tmp_path):
+    """``systemctl --user is-enabled`` answers ``not-found`` (non-zero exit)
+    for a unit file that does not exist at all — the documented upgrade
+    path: ``insights_timer`` defaults to true and an EXISTING deployment
+    has no insights timer until ``orbi setup`` runs once. That answer is
+    "not enabled", not a tool failure: ``orbi doctor`` must report the timer
+    as inactive while diagnosing that deployment instead of dying with a
+    traceback (Issue #2609)."""
+    sched = systemd_deploy.SystemdScheduler()
+
+    def run(command, **kwargs):
+        if command[2] == "list-timers":
+            return "NEXT\n"
+        if command[2] == "is-enabled":
+            raise subprocess.CalledProcessError(
+                4, command, output="not-found\n",
+            )
+        return ""
+
+    assert sched.insights_status(run, None) == {
+        "unit": "orbi-insights@1.timer",
+        "enabled": False,
+        "active": False,
+        "next": "-",
+    }
+
+
 def test_install_units_takes_the_insights_timer_back_when_off(tmp_path):
     """``insights_timer = false``: nothing of the weekly insights run is
     left installed or scheduled."""
