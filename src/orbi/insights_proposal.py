@@ -431,32 +431,39 @@ def ensure_report(repo: str, week: str, *, row: dict | None,
     )
 
 
-def _hand_over_label(config, repo: str) -> str:
-    """The repository's effective dispatch label a proposal names.
+def _hand_over_context(config, repo: str) -> tuple[str, str | None]:
+    """The repository's effective dispatch label and active milestone.
 
     A repository's `.github/orbi.toml` renames the queue label
-    (`dispatch_label`), and the claim reads THAT name: the hand-over line
-    names the label that actually queues the proposal. The one resolver
-    (`effective_config.resolve_repo_context`, Issue #2396) answers it, so a
-    broken repository policy falls back to the `queue` role and journals
-    the reason instead of costing the run.
+    (`dispatch_label`) and may land its Milestone, and the claim reads
+    THOSE values: the hand-over line names the label that actually queues
+    the proposal and, when there is one, the Milestone to set with it. The
+    one resolver (`effective_config.resolve_repo_context`, Issue #2396)
+    answers both, so a broken repository policy falls back to the `queue`
+    role and journals the reason instead of costing the run.
     """
-    return effective_config.resolve_repo_context(
+    milestone, label, _ = effective_config.resolve_repo_context(
         config, repo, config.active_milestone,
-    )[1]
+    )
+    return label, milestone
 
 
 def file_proposal(decision: dict, drafted, *, report: int, repo: str,
-                  language_code: str, label: str) -> int:
+                  language_code: str, label: str,
+                  milestone: str | None) -> int:
     """Create one proposal Issue and attach it to the week's report.
 
     No label and no Milestone: an unhandled proposal is not queued, not
     dispatched and never holds a Milestone's release open. Its first line
-    names the report and the hand-over step a maintainer takes.
+    links the report, names the dispatch label that queues it, the
+    Milestone to set with that label, and the option to close it instead.
     """
     header = language.text(
-        language_code, "insights.proposal_handover",
-        report=report, label=label,
+        language_code,
+        "insights.proposal_handover_milestone" if milestone
+        else "insights.proposal_handover",
+        report=report, url=f"https://github.com/{repo}/issues/{report}",
+        label=label, milestone=milestone,
     )
     number = split_command.create_ticket(
         repo, title=drafted.title,
@@ -664,7 +671,7 @@ def run_proposals(config, repo: str, *, now: datetime, deliveries: int,
     )
     week_rows = _week_rows(tracked, "proposal", week)
     budget = MAX_PROPOSALS_PER_WEEK - len(week_rows)
-    label = _hand_over_label(config, repo)
+    label, milestone = _hand_over_context(config, repo)
     # The body pieces, rendered once at creation and again at the end: the
     # decisions list is the same object the loop below updates.
     report_text = dict(
@@ -703,7 +710,7 @@ def run_proposals(config, repo: str, *, now: datetime, deliveries: int,
             report_ready = True
         number = file_proposal(
             decision, drafted, report=report, repo=repo,
-            language_code=language_code, label=label,
+            language_code=language_code, label=label, milestone=milestone,
         )
         proposals.append({
             "issue": number, "title": drafted.title, "why": decision["why"],

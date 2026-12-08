@@ -7,6 +7,7 @@ repository and the in-memory GitHub (`tests/fakes/github.py`).
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import subprocess
@@ -766,6 +767,77 @@ def test_a_second_run_does_not_file_the_same_cause_twice(world):
     assert second["groups"][0]["covered_by"] == filed[0]["number"]
     assert f"#{filed[0]['number']}" in world.gh.issues[
         first["report"]]["body"]
+
+
+def filed_first_line(world, *, language_code=None, milestone=None):
+    """File one proposal and return its first line plus the week's report."""
+    world.grouping["groups"] = [
+        counted_group("alpha", "101:111", "201:211"),
+    ]
+    world.sessions.queue_draft({"title": "T", "body": "B"})
+    if language_code is not None:
+        world.gh.set_repo_config(f'message_language = "{language_code}"\n')
+    config = world.config
+    if milestone is not None:
+        config = dataclasses.replace(config, active_milestone=milestone)
+    insights.run_insights(config, repo=REPO, now=NOW)
+    report = the_report(world.gh)
+    return proposals(world.gh)[0]["body"].splitlines()[0], report
+
+
+def test_the_hand_over_line_links_the_report_and_says_to_queue_or_close_it(
+    world,
+):
+    """zh: the report by its product name, the label, or simply close it."""
+    line, report = filed_first_line(world, language_code="zh")
+
+    assert line == (
+        f"> 来自 [Orbi 交付复盘 #{report['number']}]"
+        f"(https://github.com/{REPO}/issues/{report['number']})。"
+        f"加上 `{delivery_labels.READY_LABEL}`（这个仓库的开工标签）"
+        "就交给 Orbi；不需要就关掉这张票。"
+    )
+
+
+def test_the_hand_over_line_is_english_first(world):
+    """en (the default): the same sentence, with the English product name."""
+    line, report = filed_first_line(world)
+
+    assert line == (
+        f"> From [Orbi delivery review #{report['number']}]"
+        f"(https://github.com/{REPO}/issues/{report['number']}). "
+        f"Add `{delivery_labels.READY_LABEL}` "
+        "(this repository's dispatch label) to hand it to Orbi; "
+        "close it if you don't need it."
+    )
+
+
+def test_the_hand_over_line_names_the_active_milestone(world):
+    """With an active milestone the line says to set it when queueing."""
+    line, report = filed_first_line(
+        world, language_code="zh", milestone="v1.2",
+    )
+
+    assert line == (
+        f"> 来自 [Orbi 交付复盘 #{report['number']}]"
+        f"(https://github.com/{REPO}/issues/{report['number']})。"
+        f"加上 `{delivery_labels.READY_LABEL}`（这个仓库的开工标签）"
+        "并把 Milestone 设成 `v1.2`，就交给 Orbi；不需要就关掉这张票。"
+    )
+
+
+def test_the_english_hand_over_line_names_the_active_milestone(world):
+    line, report = filed_first_line(
+        world, language_code="en", milestone="v1.2",
+    )
+
+    assert line == (
+        f"> From [Orbi delivery review #{report['number']}]"
+        f"(https://github.com/{REPO}/issues/{report['number']}). "
+        f"Add `{delivery_labels.READY_LABEL}` "
+        "(this repository's dispatch label) and set milestone `v1.2` "
+        "to hand it to Orbi; close it if you don't need it."
+    )
 
 
 def test_the_hand_over_line_names_the_repositorys_dispatch_label(world):

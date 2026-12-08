@@ -36,9 +36,33 @@ def git(repo: Path, *args: str, env: dict[str, str] | None = None) -> str:
     return result.stdout.strip()
 
 
+def remote_path(repo: Path) -> Path:
+    """The bare remote `init_repo` gives a fixture repository."""
+    return repo.parent / f"{repo.name}-remote.git"
+
+
 def init_repo(path: Path) -> Path:
+    """A fixture checkout with a bare `origin` remote (Issue #2616).
+
+    The insights run fetches the base branch before it reads it, so a
+    fixture repository needs a real remote to fetch from. `commit_file`
+    keeps it in step with the checkout; a test that models a change
+    pushed after the last fetch clones the remote (`clone`) and pushes
+    from there.
+    """
     path.mkdir(parents=True, exist_ok=True)
+    git(path.parent, "init", "--bare", "-b", "main", str(remote_path(path)))
     git(path, "init", "-b", "main")
+    git(path, "config", "user.email", "insights@test.local")
+    git(path, "config", "user.name", "Insights")
+    git(path, "remote", "add", "origin", str(remote_path(path)))
+    return path
+
+
+def clone(remote: Path, path: Path) -> Path:
+    """A second working copy of the remote, for a push the checkout misses."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    git(path.parent, "clone", "--quiet", str(remote), str(path))
     git(path, "config", "user.email", "insights@test.local")
     git(path, "config", "user.name", "Insights")
     return path
@@ -56,6 +80,7 @@ def commit_file(repo: Path, relative: str, content: str, message: str,
     path.write_text(content, encoding="utf-8")
     git(repo, "add", ".")
     git(repo, "commit", "-m", message, env=stamp(when))
+    git(repo, "push", "--quiet", "origin", "main")
     return git(repo, "rev-parse", "HEAD")
 
 

@@ -11,8 +11,8 @@ import subprocess
 from datetime import timedelta
 
 from fakes.insights import (
-    BASE_TIME, REPO, commit_file, delivery_pr, init_repo, install_gh,
-    install_judgment,
+    BASE_TIME, REPO, clone, commit_file, delivery_pr, git, init_repo,
+    install_gh, install_judgment, remote_path,
 )
 from orbi import config as config_domain
 from orbi import insights, insights_cache
@@ -424,3 +424,95 @@ def test_a_model_unclear_answer_is_recorded_and_not_retried(
     assert first["deliveries"][0]["changes"][0]["category"] == "unclear"
     assert second["deliveries"][0]["changes"][0]["category"] == "unclear"
     assert second["counts"]["unclear"] == 1
+
+
+# --- the base branch is read as GitHub has it now (Issue #2616) -----------
+
+def _stale_checkout(tmp_path):
+    """A checkout whose origin/main misses a rework pushed to the remote.
+
+    The bare remote carries the rework (a second working copy pushed it);
+    the deployment checkout has not fetched since the delivery merged, so
+    its local `origin/main` still stops at the delivery.
+    """
+    repo = init_repo(tmp_path / "repo")
+    commit_file(repo, "a.txt", "base\n", "base", BASE_TIME)
+    delivery = commit_file(
+        repo, "a.txt", "delivery-one\ndelivery-two\n", "delivery",
+        BASE_TIME + timedelta(days=1),
+    )
+    assert git(repo, "rev-parse", "origin/main") == delivery
+    developer = clone(remote_path(repo), tmp_path / "developer")
+    rework = commit_file(
+        developer, "a.txt", "delivery-one\nchanged-two\n", "rework",
+        BASE_TIME + timedelta(days=2),
+    )
+    assert git(repo, "rev-parse", "origin/main") == delivery
+    pr = delivery_pr(10, 10, delivery, BASE_TIME + timedelta(days=1))
+    return repo, pr, rework
+
+
+def test_a_change_pushed_after_the_last_fetch_is_found_and_judged(
+        monkeypatch, tmp_path):
+    repo, pr, rework = _stale_checkout(tmp_path)
+    install_gh(monkeypatch, pull_requests=[pr], commit_prs={rework: [{
+        "number": 11, "title": "Rework the delivery", "body": "body",
+    }]})
+    calls = []
+    install_judgment(monkeypatch, {10: {"verdicts": [{
+        "change": "11", "category": "delivery_defect",
+        "reason": "The delivery accepted a value it should reject.",
+        "root_cause": "edge_case",
+        "ticket_quote": "Reject a value the base branch never carries.",
+        "rule_suggestion": "Add the rejection to the acceptance list.",
+    }]}}, calls=calls)
+
+    result = insights.run_insights(
+        config_for(repo, tmp_path), repo=REPO, now=NOW, dry_run=True,
+    )
+
+    assert len(calls) == 1
+    report = result["deliveries"][0]
+    assert [change["change"] for change in report["changes"]] == ["11"]
+    assert report["changes"][0]["category"] == "delivery_defect"
+    assert report["judgment"] == "judged"
+    assert git(repo, "rev-parse", "origin/main") == rework
+
+
+def test_an_unreachable_remote_fails_the_run_before_any_judgment(
+        monkeypatch, tmp_path, capsys):
+    import types
+    from orbi import cli_commands
+
+    repo, pr, rework = _stale_checkout(tmp_path)
+    git(repo, "remote", "set-url", "origin", str(tmp_path / "gone.git"))
+    install_gh(monkeypatch, pull_requests=[pr], commit_prs={rework: [{
+        "number": 11, "title": "Rework the delivery", "body": "body",
+    }]})
+    calls = []
+    install_judgment(monkeypatch, {}, calls=calls)
+    args = types.SimpleNamespace(repo=REPO, json=True, dry_run=True)
+
+    assert cli_commands.command_insights(
+        config_for(repo, tmp_path), args, None,
+    ) == 1
+
+    err = capsys.readouterr().err
+    assert "insights_failed reason=" in err
+    # The reason names what failed: the base-branch fetch, not a judgment.
+    assert "fetch" in err and "main" in err
+    assert calls == []
+
+
+def test_a_dry_run_fetches_the_base_branch_too(monkeypatch, tmp_path):
+    """Fetching is a read; the no-write half is
+    `test_dry_run_records_no_github_write_command`."""
+    repo, _, rework = _stale_checkout(tmp_path)
+    install_gh(monkeypatch, pull_requests=[])
+
+    result = insights.run_insights(
+        config_for(repo, tmp_path), repo=REPO, now=NOW, dry_run=True,
+    )
+
+    assert git(repo, "rev-parse", "origin/main") == rework
+    assert result["deliveries"] == []
