@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <dict>
+    <!-- Issue #2609: the weekly delivery-insights run, the launchd
+         equivalent of systemd/orbi-insights@.{service,timer}. It is a
+         CALENDAR job (one run per week), not a StartInterval tick: the
+         interval form would drift with the job's load time. A run
+         missed while the machine was off is fired when the job is
+         bootstrapped again (systemd Persistent=true's equivalent).
+         The ORBI_* placeholders are substituted at install time by
+         `orbi setup` / `orbi install-units`; the drift check
+         re-renders this template and compares the canonical plist
+         form, so key order and whitespace never fabricate drift. -->
+    <key>Label</key>
+    <string>{{ORBI_INSIGHTS_LABEL}}</string>
+    <key>WorkingDirectory</key>
+    <string>{{ORBI_REPO_DIR}}</string>
+    <key>ProgramArguments</key>
+    <array>
+      <string>/bin/sh</string>
+      <string>-c</string>
+      <!-- The env file (provider keys) is sourced OUTSIDE the plist,
+           exactly like the Runner agent: `set -a` exports the bare
+           KEY=value assignments to the exec'd CLI, the `[ -r` guard
+           keeps a missing file from aborting the shell. -->
+      <string>[ -r '{{ORBI_REPO_DIR}}/.orbi/env' ] &amp;&amp; { set -a; . '{{ORBI_REPO_DIR}}/.orbi/env'; set +a; }; exec '{{ORBI_USER_HOME}}/.local/bin/orbi' insights</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+      <key>ORBI_CONFIG</key>
+      <string>{{ORBI_REPO_DIR}}/orbi.toml</string>
+      <key>PATH</key>
+      <string>/opt/homebrew/bin:{{ORBI_USER_HOME}}/.npm-global/bin:{{ORBI_USER_HOME}}/.local/bin:/usr/local/bin:/usr/bin:/bin</string>
+    </dict>
+    <!-- launchd.plist(5): Weekday 1 is Monday, Hour/Minute the local
+         wall clock. A calendar job that was missed while the machine
+         was asleep fires when it wakes. -->
+    <key>StartCalendarInterval</key>
+    <dict>
+      <key>Weekday</key>
+      <integer>1</integer>
+      <key>Hour</key>
+      <integer>4</integer>
+      <key>Minute</key>
+      <integer>0</integer>
+    </dict>
+    <key>StandardOutPath</key>
+    <string>{{ORBI_REPO_DIR}}/.orbi/{{ORBI_INSIGHTS_LABEL}}.log</string>
+    <key>StandardErrorPath</key>
+    <string>{{ORBI_REPO_DIR}}/.orbi/{{ORBI_INSIGHTS_LABEL}}.log</string>
+  </dict>
+</plist>

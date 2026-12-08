@@ -117,7 +117,8 @@ def install_units_command(config: config_domain.RunnerConfig, installed_dir: Pat
     result = scheduler.install_units(
         config.deploy_home, installed_dir,
         max_concurrency=config.max_concurrency,
-        unit_name=config.unit_name, run_command=run_command, sched=sched,
+        unit_name=config.unit_name, run_command=run_command,
+        insights=config.insights_timer, sched=sched,
     )
     lines = [
         (

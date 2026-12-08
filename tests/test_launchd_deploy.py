@@ -23,12 +23,14 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def make_repo(tmp_path: Path) -> Path:
-    """A deployment checkout carrying the launchd template."""
+    """A deployment checkout carrying the launchd templates."""
     repo = tmp_path / "repo"
     (repo / "launchd").mkdir(parents=True)
-    (repo / "launchd" / launchd_deploy.TEMPLATE_NAME).write_bytes(
-        (REPO_ROOT / "launchd" / launchd_deploy.TEMPLATE_NAME).read_bytes(),
-    )
+    for name in (launchd_deploy.TEMPLATE_NAME,
+                 launchd_deploy.INSIGHTS_TEMPLATE_NAME):
+        (repo / "launchd" / name).write_bytes(
+            (REPO_ROOT / "launchd" / name).read_bytes(),
+        )
     return repo
 
 
@@ -43,7 +45,9 @@ def test_label_naming_covers_default_and_named_deployments():
 
 def test_unit_pairs_generate_one_plist_per_instance():
     sched = launchd_deploy.LaunchdScheduler()
-    assert sched.template_units() == (launchd_deploy.TEMPLATE_NAME,)
+    assert sched.template_units() == (
+        launchd_deploy.TEMPLATE_NAME, launchd_deploy.INSIGHTS_TEMPLATE_NAME,
+    )
     pairs = sched.unit_pairs(None, 3)
     assert pairs == [
         (launchd_deploy.TEMPLATE_NAME, "org.orbi.runner.1.plist"),
@@ -343,7 +347,9 @@ def test_activate_reloads_an_idle_instance_without_touching_a_running_one(
     # bootstrap) — the daemon-reload equivalent, safe when idle.
     fake = FakeLaunchd()
     fake.load("org.orbi.runner.1", state="not running")
-    sched.activate_instances(fake, tmp_path, None, max_concurrency=1)
+    sched.activate_instances(
+        fake, tmp_path, None, max_concurrency=1, insights=False,
+    )
     assert [
         "launchctl", "bootout", "gui/501/org.orbi.runner.1",
     ] in fake.commands
@@ -355,7 +361,9 @@ def test_activate_reloads_an_idle_instance_without_touching_a_running_one(
     # Now running: bootout would KILL a live Runner — never issued.
     fake = FakeLaunchd()
     fake.load("org.orbi.runner.1", state="running")
-    sched.activate_instances(fake, tmp_path, None, max_concurrency=1)
+    sched.activate_instances(
+        fake, tmp_path, None, max_concurrency=1, insights=False,
+    )
     assert not any(
         len(command) > 1 and command[1] == "bootout"
         for command in fake.commands
@@ -465,12 +473,14 @@ def test_install_and_drift_flow_end_to_end_on_the_launchd_impl(
         run_command=fake, sched=sched,
     )
     assert sorted(result["units"]) == [
+        "org.orbi.insights.plist",
         "org.orbi.runner.1.plist", "org.orbi.runner.2.plist",
     ]
     assert result["commit"] == "beefbeef"
     assert fake.state == {
         "org.orbi.runner.1": "not running",
         "org.orbi.runner.2": "not running",
+        "org.orbi.insights": "not running",
     }
     scheduler.check_unit_drift(
         repo, installed, max_concurrency=2, sched=sched,
@@ -629,3 +639,201 @@ def test_fake_launchd_mirrors_the_real_launchctl_contract():
     assert [
         "launchctl", "kickstart", "gui/501/org.orbi.runner.1",
     ] in fake.commands
+
+# --- the weekly insights agent (Issue #2609) ---------------------------------
+
+
+def test_insights_label_and_plist_follow_the_deployment_name():
+    assert launchd_deploy.insights_label(None) == "org.orbi.insights"
+    assert launchd_deploy.insights_label("website") == (
+        "org.orbi.website.insights"
+    )
+    assert launchd_deploy.insights_plist_name(None) == (
+        "org.orbi.insights.plist"
+    )
+    sched = launchd_deploy.LaunchdScheduler()
+    assert sched.insights_pairs(None) == [
+        ("org.orbi.insights.plist", "org.orbi.insights.plist"),
+    ]
+    assert sched.insights_pairs("website") == [
+        ("org.orbi.insights.plist", "org.orbi.website.insights.plist"),
+    ]
+
+
+def test_insights_template_is_a_weekly_calendar_job():
+    """The launchd equivalent of the systemd weekly timer: a calendar
+    job (never a StartInterval, which would drift with the load time)
+    that runs `orbi insights` once a week."""
+    plist = plistlib.loads(
+        (REPO_ROOT / "launchd" / launchd_deploy.INSIGHTS_TEMPLATE_NAME)
+        .read_bytes(),
+    )
+    assert plist["Label"] == "{{ORBI_INSIGHTS_LABEL}}"
+    assert "StartInterval" not in plist
+    assert plist["StartCalendarInterval"] == {
+        "Weekday": 1, "Hour": 4, "Minute": 0,
+    }
+    program = plist["ProgramArguments"]
+    assert program[:2] == ["/bin/sh", "-c"]
+    assert "'{{ORBI_USER_HOME}}/.local/bin/orbi' insights" in program[2]
+    assert "[ -r '{{ORBI_REPO_DIR}}/.orbi/env' ]" in program[2]
+    assert plist["EnvironmentVariables"]["ORBI_CONFIG"] == (
+        "{{ORBI_REPO_DIR}}/orbi.toml"
+    )
+    assert plist["StandardOutPath"] == (
+        "{{ORBI_REPO_DIR}}/.orbi/{{ORBI_INSIGHTS_LABEL}}.log"
+    )
+
+
+def test_render_substitutes_the_insights_label_and_parses(tmp_path):
+    sched = launchd_deploy.LaunchdScheduler()
+    template = (
+        REPO_ROOT / "launchd" / launchd_deploy.INSIGHTS_TEMPLATE_NAME
+    ).read_text(encoding="utf-8")
+    rendered = sched.render_unit(template, tmp_path, "core")
+    assert "{{" not in rendered
+    plist = plistlib.loads(rendered.encode("utf-8"))
+    assert plist["Label"] == "org.orbi.core.insights"
+    assert plist["WorkingDirectory"] == str(tmp_path)
+
+
+def test_activate_bootstraps_the_insights_agent_and_never_kills_a_run(
+    monkeypatch, tmp_path,
+):
+    monkeypatch.setattr(launchd_deploy.os, "getuid", lambda: 501)
+    sched = launchd_deploy.LaunchdScheduler()
+    plist = tmp_path / launchd_deploy.insights_plist_name(None)
+    plist.write_bytes(plistlib.dumps({"Label": "org.orbi.insights"}))
+
+    # Fresh: enabled (persistent) and bootstrapped.
+    fake = FakeLaunchd()
+    sched.activate_instances(fake, tmp_path, None, max_concurrency=1)
+    assert "org.orbi.insights" not in fake.disabled
+    assert [
+        "launchctl", "bootstrap", "gui/501", str(plist),
+    ] in fake.commands
+    assert fake.state["org.orbi.insights"] == "not running"
+
+    # An insights run is in progress: never booted out (it would die).
+    fake = FakeLaunchd()
+    fake.load("org.orbi.insights", state="running")
+    sched.activate_instances(fake, tmp_path, None, max_concurrency=1)
+    assert not any(
+        len(command) > 1 and command[1] == "bootout"
+        and command[2].endswith("/org.orbi.insights")
+        for command in fake.commands
+    )
+    assert fake.state["org.orbi.insights"] == "running"
+
+
+def test_insights_status_reports_the_agent_of_this_deployment(monkeypatch):
+    """`orbi doctor` / `orbi setup` read the weekly agent through this
+    hook: its label, enablement and loaded state (launchd exposes no
+    next-fire time, so the honest dash is reported)."""
+    monkeypatch.setattr(launchd_deploy.os, "getuid", lambda: 501)
+    sched = launchd_deploy.LaunchdScheduler()
+    fake = FakeLaunchd()
+    fake.load("org.orbi.website.insights", state="running")
+    assert sched.insights_status(fake, "website") == {
+        "unit": "org.orbi.website.insights",
+        "enabled": True,
+        "active": True,
+        "next": "-",
+    }
+    fake.disabled.add("org.orbi.website.insights")
+    assert sched.insights_status(fake, "website")["enabled"] is False
+
+
+def test_self_heal_reloads_the_insights_agent_without_enabling_it(
+    monkeypatch, tmp_path,
+):
+    """The pre-start self-heal (``enable=False``) still re-reads a
+    rewritten plist (bootout + bootstrap of an IDLE job) but never runs
+    ``launchctl enable``: the config's OFF is applied, the operator's
+    disabled state is not overridden (Issue #1364)."""
+    monkeypatch.setattr(launchd_deploy.os, "getuid", lambda: 501)
+    sched = launchd_deploy.LaunchdScheduler()
+    plist = tmp_path / launchd_deploy.insights_plist_name(None)
+    plist.write_bytes(plistlib.dumps({"Label": "org.orbi.insights"}))
+    fake = FakeLaunchd()
+    fake.load("org.orbi.insights", state="not running")
+    fake.disabled.add("org.orbi.insights")
+    sched.activate_instances(
+        fake, tmp_path, None, max_concurrency=1, enable=False,
+    )
+    assert [
+        "launchctl", "bootstrap", "gui/501", str(plist),
+    ] in fake.commands
+    assert "org.orbi.insights" in fake.disabled
+    assert not any(
+        len(command) > 1 and command[1] == "enable"
+        for command in fake.commands
+    )
+
+    # Not loaded at all (the operator unloaded it): the self-heal never
+    # bootstraps it back.
+    fake = FakeLaunchd()
+    sched.activate_instances(
+        fake, tmp_path, None, max_concurrency=1, enable=False,
+    )
+    assert not any(
+        len(command) > 1 and command[1] in ("enable", "bootstrap")
+        for command in fake.commands
+    )
+
+
+def test_activate_disables_and_boots_out_an_idle_insights_agent_when_off(
+    monkeypatch, tmp_path,
+):
+    """``insights_timer = false`` leaves no weekly run behind: the idle
+    agent is booted out and the label disabled (persistent)."""
+    monkeypatch.setattr(launchd_deploy.os, "getuid", lambda: 501)
+    sched = launchd_deploy.LaunchdScheduler()
+    plist = tmp_path / launchd_deploy.insights_plist_name(None)
+    plist.write_bytes(plistlib.dumps({"Label": "org.orbi.insights"}))
+    fake = FakeLaunchd()
+    fake.load("org.orbi.insights", state="not running")
+    sched.activate_instances(
+        fake, tmp_path, None, max_concurrency=1, enable=False, insights=False,
+    )
+    assert [
+        "launchctl", "bootout", "gui/501/org.orbi.insights",
+    ] in fake.commands
+    assert "org.orbi.insights" in fake.disabled
+    assert "org.orbi.insights" not in fake.state
+
+    # Not loaded: there is nothing to unload, only the disabled record.
+    fake = FakeLaunchd()
+    sched.activate_instances(
+        fake, tmp_path, None, max_concurrency=1, enable=False, insights=False,
+    )
+    assert ["launchctl", "disable", "gui/501/org.orbi.insights"] in (
+        fake.commands
+    )
+    assert not any(
+        len(command) > 1 and command[1] == "bootout"
+        for command in fake.commands
+    )
+
+    # Nothing was ever installed: no disabled record is written.
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    fake = FakeLaunchd()
+    sched.activate_instances(
+        fake, empty, None, max_concurrency=1, enable=False, insights=False,
+    )
+    assert not any(
+        len(command) > 1 and command[1] == "disable"
+        for command in fake.commands
+    )
+
+
+def test_unmanaged_entries_never_list_the_managed_insights_plist(tmp_path):
+    sched = launchd_deploy.LaunchdScheduler()
+    (tmp_path / launchd_deploy.insights_plist_name(None)).write_bytes(
+        plistlib.dumps({"Label": "org.orbi.insights"}),
+    )
+    (tmp_path / launchd_deploy.insights_plist_name("website")).write_bytes(
+        plistlib.dumps({"Label": "org.orbi.website.insights"}),
+    )
+    assert sched.unmanaged_entries(tmp_path) == []

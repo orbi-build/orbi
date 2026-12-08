@@ -32,8 +32,23 @@ FRAGMENT_PROBE = [
 ]
 
 
+def write_insights_templates(systemd_dir: Path) -> None:
+    """The weekly insights unit pair every deployment checkout carries
+    (Issue #2609)."""
+    systemd_dir.mkdir(parents=True, exist_ok=True)
+    (systemd_dir / systemd_deploy.INSIGHTS_SERVICE_UNIT).write_text(
+        "[Service]\nExecStart=/usr/bin/python3 -m orbi insights\n",
+        encoding="utf-8",
+    )
+    (systemd_dir / systemd_deploy.INSIGHTS_TIMER_UNIT).write_text(
+        "[Timer]\nOnCalendar=Mon *-*-* 04:00:00\nPersistent=true\n"
+        "Unit=orbi-insights@%i.service\n",
+        encoding="utf-8",
+    )
+
+
 def make_repo(tmp_path: Path) -> Path:
-    """A deployment checkout carrying the two unit templates."""
+    """A deployment checkout carrying the unit templates."""
     repo = tmp_path / "repo"
     systemd = repo / "systemd"
     systemd.mkdir(parents=True)
@@ -44,6 +59,7 @@ def make_repo(tmp_path: Path) -> Path:
     (systemd / "orbi@.timer").write_text(
         "[Timer]\nOnCalendar=*-*-* *:00/5\n", encoding="utf-8",
     )
+    write_insights_templates(systemd)
     return repo
 
 
@@ -61,7 +77,9 @@ def make_installed(
     """
     installed = tmp_path / "home" / ".config" / "systemd" / "user"
     installed.mkdir(parents=True)
-    for name in systemd_deploy.UNIT_NAMES:
+    for name in (
+        *systemd_deploy.UNIT_NAMES, *systemd_deploy.INSIGHTS_UNIT_NAMES,
+    ):
         installed_units.write_unit(
             installed / name,
             (repo / "systemd" / name).read_text(encoding="utf-8"),
@@ -141,6 +159,8 @@ def test_install_units_at_max_capacity_enables_every_instance(tmp_path):
             ["systemctl", "--user", "enable", "--now", f"orbi@{index}.timer"]
             for index in range(1, scheduler.MAX_RUNNER_INSTANCES + 1)
         ],
+        # Issue #2609: the weekly insights timer is enabled with them.
+        ["systemctl", "--user", "enable", "--now", "orbi-insights@1.timer"],
         ["git", "rev-parse", "HEAD"],
     ]
 
@@ -305,9 +325,9 @@ def test_unit_status_reports_clean_when_templates_match(tmp_path):
     repo = make_repo(tmp_path)
     installed = make_installed(tmp_path, repo)
     status = scheduler.unit_status(repo, installed)
-    assert [entry["unit"] for entry in status] == list(
-        systemd_deploy.UNIT_NAMES,
-    )
+    assert [entry["unit"] for entry in status] == [
+        *systemd_deploy.UNIT_NAMES, *systemd_deploy.INSIGHTS_UNIT_NAMES,
+    ]
     for entry in status:
         assert entry["drifted"] is False
         assert entry["missing"] is False
@@ -697,7 +717,9 @@ def test_install_units_copies_templates_and_reloads(monkeypatch, tmp_path):
     # The deployed commit is the deployment checkout's HEAD.
     assert result["commit"] == "0123456789abcdef0123456789abcdef01234567"
     assert result["installed_dir"] == installed
-    assert sorted(result["units"]) == sorted(systemd_deploy.UNIT_NAMES)
+    assert sorted(result["units"]) == sorted(
+        (*systemd_deploy.UNIT_NAMES, *systemd_deploy.INSIGHTS_UNIT_NAMES),
+    )
     for name in systemd_deploy.UNIT_NAMES:
         entry = result["units"][name]
         assert entry["installed_path"] == installed / name
@@ -876,9 +898,9 @@ def test_sync_drifted_units_installs_and_reverifies_clean(
     assert all(entry["drifted"] is False for entry in status)
     # The report carries one entry per unit with the before/after hashes
     # and the deployed commit.
-    assert [entry["unit"] for entry in report] == list(
-        systemd_deploy.UNIT_NAMES,
-    )
+    assert [entry["unit"] for entry in report] == [
+        *systemd_deploy.UNIT_NAMES, *systemd_deploy.INSIGHTS_UNIT_NAMES,
+    ]
     timer = report[1]
     assert timer["before_sha256"] == before_sha
     assert timer["after_sha256"] == systemd_deploy.sha256_hex(
@@ -991,6 +1013,7 @@ def test_render_unit_template_no_placeholder_is_unchanged(tmp_path):
 def test_install_units_writes_the_rendered_unit_with_the_real_path(tmp_path):
     repo = tmp_path / "checkout"
     (repo / "systemd").mkdir(parents=True)
+    write_insights_templates(repo / "systemd")
     (repo / "systemd" / "orbi@.service").write_text(
         "[Service]\n"
         "WorkingDirectory={{ORBI_REPO_DIR}}\n"
@@ -1031,6 +1054,7 @@ def test_unit_status_is_clean_when_installed_matches_the_rendered_template(
 ):
     repo = tmp_path / "checkout"
     (repo / "systemd").mkdir(parents=True)
+    write_insights_templates(repo / "systemd")
     (repo / "systemd" / "orbi@.service").write_text(
         "WorkingDirectory={{ORBI_REPO_DIR}}\n", encoding="utf-8",
     )
@@ -1054,6 +1078,7 @@ def test_unit_status_drifts_when_installed_differs_from_the_rendered_template(
 ):
     repo = tmp_path / "checkout"
     (repo / "systemd").mkdir(parents=True)
+    write_insights_templates(repo / "systemd")
     (repo / "systemd" / "orbi@.service").write_text(
         "WorkingDirectory={{ORBI_REPO_DIR}}\n", encoding="utf-8",
     )
@@ -1146,3 +1171,142 @@ def test_unmanaged_units_skips_template_form_non_orbi_and_dirs(tmp_path):
     # A directory named like a unit is not a unit file.
     (installed / "orbi-dir.service").mkdir()
     assert systemd_deploy.unmanaged_units(installed) == []
+
+# --- the weekly insights timer (Issue #2609) ---------------------------------
+
+
+def test_insights_pairs_follow_the_deployment_prefix():
+    sched = systemd_deploy.SystemdScheduler()
+    assert sched.insights_pairs(None) == [
+        ("orbi-insights@.service", "orbi-insights@.service"),
+        ("orbi-insights@.timer", "orbi-insights@.timer"),
+    ]
+    assert sched.insights_pairs("core") == [
+        ("orbi-insights@.service", "orbi-core-insights@.service"),
+        ("orbi-insights@.timer", "orbi-core-insights@.timer"),
+    ]
+    assert systemd_deploy.insights_timer_instance(None) == (
+        "orbi-insights@1.timer"
+    )
+    assert systemd_deploy.insights_timer_instance("core") == (
+        "orbi-core-insights@1.timer"
+    )
+
+
+def test_render_rewrites_the_insights_unit_reference_for_a_named_deployment(
+    tmp_path,
+):
+    timer = (
+        Path(__file__).resolve().parent.parent
+        / "systemd" / systemd_deploy.INSIGHTS_TIMER_UNIT
+    ).read_text(encoding="utf-8")
+    rendered = systemd_deploy.SystemdScheduler().render_unit(
+        timer, tmp_path, "core",
+    )
+    assert "Unit=orbi-core-insights@%i.service" in rendered
+    assert "{{ORBI_REPO_DIR}}" not in rendered
+
+
+def test_activate_disables_the_insights_timer_only_when_installed(tmp_path):
+    """A fresh deployment has no insights unit file, so the disable path
+    issues no systemctl command that would fail on a missing unit; an
+    installed one is disabled with --now."""
+    sched = systemd_deploy.SystemdScheduler()
+    installed = tmp_path / "units"
+    installed.mkdir()
+    calls: list[list[str]] = []
+
+    def run(command, **kwargs):
+        calls.append(list(command))
+        return ""
+
+    sched.activate_instances(
+        run, installed, None, max_concurrency=1, enable=False,
+        insights=False,
+    )
+    assert calls == [["systemctl", "--user", "daemon-reload"]]
+    write_insights_templates(tmp_path / "repo" / "systemd")
+    for name in systemd_deploy.INSIGHTS_UNIT_NAMES:
+        (installed / name).write_text("[Unit]\n", encoding="utf-8")
+    calls.clear()
+    sched.activate_instances(
+        run, installed, None, max_concurrency=1, enable=False,
+        insights=False,
+    )
+    assert [
+        "systemctl", "--user", "disable", "--now", "orbi-insights@1.timer",
+    ] in calls
+    # The self-heal path (enable=False) never re-enables the timer: it
+    # only applies the config's OFF, so an operator-disabled timer stays
+    # disabled (Issue #1364). `orbi setup` / `orbi install-units` is the
+    # step that turns the switch on.
+    calls.clear()
+    sched.activate_instances(
+        run, installed, None, max_concurrency=1, enable=False,
+    )
+    assert [
+        call for call in calls
+        if len(call) > 2 and call[2] in ("enable", "disable")
+    ] == []
+
+
+def test_a_never_installed_insights_timer_reports_not_enabled(tmp_path):
+    """``systemctl --user is-enabled`` answers ``not-found`` (non-zero exit)
+    for a unit file that does not exist at all — the documented upgrade
+    path: ``insights_timer`` defaults to true and an EXISTING deployment
+    has no insights timer until ``orbi setup`` runs once. That answer is
+    "not enabled", not a tool failure: ``orbi doctor`` must report the timer
+    as inactive while diagnosing that deployment instead of dying with a
+    traceback (Issue #2609)."""
+    sched = systemd_deploy.SystemdScheduler()
+
+    def run(command, **kwargs):
+        if command[2] == "list-timers":
+            return "NEXT\n"
+        if command[2] == "is-enabled":
+            raise subprocess.CalledProcessError(
+                4, command, output="not-found\n",
+            )
+        return ""
+
+    assert sched.insights_status(run, None) == {
+        "unit": "orbi-insights@1.timer",
+        "enabled": False,
+        "active": False,
+        "next": "-",
+    }
+
+
+def test_install_units_takes_the_insights_timer_back_when_off(tmp_path):
+    """``insights_timer = false``: nothing of the weekly insights run is
+    left installed or scheduled."""
+    repo = make_repo(tmp_path)
+    installed = tmp_path / "install"
+    calls: list[list[str]] = []
+
+    def run(command, **kwargs):
+        calls.append(list(command))
+        return ""
+
+    scheduler.install_units(
+        repo, installed, max_concurrency=1, run_command=run,
+    )
+    for name in systemd_deploy.INSIGHTS_UNIT_NAMES:
+        assert (installed / name).is_file()
+    calls.clear()
+    scheduler.install_units(
+        repo, installed, max_concurrency=1, run_command=run, insights=False,
+    )
+    for name in systemd_deploy.INSIGHTS_UNIT_NAMES:
+        assert not (installed / name).exists()
+    assert [
+        "systemctl", "--user", "disable", "--now", "orbi-insights@1.timer",
+    ] in calls
+    # The Runner units are untouched by the switch.
+    for name in systemd_deploy.UNIT_NAMES:
+        assert (installed / name).is_file()
+    assert not any(
+        entry["drifted"] for entry in scheduler.unit_status(
+            repo, installed, insights=False,
+        )
+    )

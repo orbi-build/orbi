@@ -1,0 +1,15 @@
+[Unit]
+Description=Orbi — trigger the weekly delivery insights (instance %i)
+
+[Timer]
+# Issue #2609: once a week, Monday 04:00 local time. Persistent=true
+# keeps a run that was missed while the machine was off: systemd
+# triggers it as soon as the timer is activated again.
+OnCalendar=Mon *-*-* 04:00:00
+Persistent=true
+# The timer instance triggers the insights service of the SAME instance
+# argument (orbi-insights@1.timer -> orbi-insights@1.service).
+Unit=orbi-insights@%i.service
+
+[Install]
+WantedBy=timers.target

@@ -402,6 +402,8 @@ def test_load_config_returns_the_frozen_runner_config(tmp_path):
     assert config.auto_next_milestone is True
     assert config.allow_stale_runner is False
     assert config.human_review_gate is False
+    # Issue #2609: a self-hosted deployment runs insights weekly by default.
+    assert config.insights_timer is True
     assert config.clarify_thin_tickets is False
     assert config.attribution_footer is True
     assert config.attribution_link == "https://github.com/orbi-build/orbi"
@@ -1542,4 +1544,25 @@ def test_load_config_rejects_an_invalid_installation_id(tmp_path, value):
         encoding="utf-8",
     )
     with pytest.raises(ValueError, match="installation_id must be a positive"):
+        config_domain.load_config(config_path)
+
+def test_load_config_reads_the_insights_timer_switch(tmp_path):
+    """Issue #2609: ``insights_timer`` is a host boolean; absent means the
+    weekly timer is installed, false means none is."""
+    config_path = tmp_path / "orbi.toml"
+    config_path.write_text(
+        'source_repos = ["owner/repo"]\ninsights_timer = false\n',
+        encoding="utf-8",
+    )
+    assert config_domain.load_config(config_path).insights_timer is False
+
+
+@pytest.mark.parametrize("value", ['"false"', "0", "[]"])
+def test_load_config_rejects_a_non_boolean_insights_timer(tmp_path, value):
+    config_path = tmp_path / "orbi.toml"
+    config_path.write_text(
+        f'source_repos = ["owner/repo"]\ninsights_timer = {value}\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="insights_timer must be a boolean"):
         config_domain.load_config(config_path)

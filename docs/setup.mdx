@@ -114,7 +114,12 @@ non-zero exit code.
    `max_concurrency`: instances `1`..`N` (`@1`..`@N` on systemd) are
    enabled and started (a hand-disabled instance is re-enabled), surplus
    instances are disabled, and the service is never started, stopped or
-   restarted.
+   restarted. The weekly insights unit
+   (`<deploy_home>/systemd/orbi-insights@{.service,.timer}`; macOS:
+   `launchd/org.orbi.insights.plist`) is installed with them, enabled and
+   left to its weekly calendar — unless `insights_timer = false` in
+   orbi.toml, which installs none and disables plus removes a previously
+   installed one (Issue #2609).
 6. **Checkout + git transport** — check of the configured delivery
    checkout `repo_dir` (the orbi checkout in bootstrap mode, the user
    repo X in the external single-repo mode): the `origin` remote's
@@ -184,11 +189,12 @@ The default output is stable `key=value` lines (one per concern; values
 containing spaces are quoted), so agents and scripts can parse it:
 
 ```text
-setup=ok version=4 base_branch=main
+setup=ok version=5 base_branch=main
 cli=verified source=/path/to/checkout/src/orbi/__init__.py
 repo=orbi-build/orbi permission=ADMIN default_branch=main labels=14/14
 service=installed path=~/.config/systemd/user/orbi@.service sha256=9f2c...
 timer=orbi@1.timer enabled active=true next="Fri 2026-09-18 16:45:00 UTC"
+insights=orbi-insights@1.timer enabled active=true next="Mon 2026-09-21 04:00:00 UTC"
 checkout=remote=origin branch=main clean=true base_fresh=true remote_url=https://github.com/orbi-build/orbi.git protocol=https migrated=false ssh_reachable=- transport_reachable=true
 model_provider=NOT CONFIGURED — edit orbi.toml (pi_providers/pi_provider/pi_model), fill /path/to/checkout/.orbi/pi-providers.json and put the key in /path/to/checkout/.orbi/env (PROVIDER_API_KEY)
 model_provider_guide=See https://docs.orbi.build/getting-started#4-configure-the-model-provider
@@ -199,7 +205,9 @@ from the deployment checkout (the editable install is in place);
 `cli=installed` means the force editable reinstall ran. `labels=14/14`
 means all fourteen platform labels match `labels.toml`. There is one
 `timer=` line per timer instance and its `next` is that instance's next
-trigger time (`-` when it has none). `model_provider=NOT CONFIGURED`
+trigger time (`-` when it has none). One `insights=` line reports the
+weekly insights timer the same way (`insights=none (insights_timer =
+false)` when the config switched it off). `model_provider=NOT CONFIGURED`
 is a warning: it never changes the setup exit code; the following
 `model_provider_guide` line tells you where to configure it.
 `migrated=true` means setup rewrote an `origin` on the opposite transport
@@ -220,11 +228,12 @@ Success (exit code `0`):
 
 ```bash
 $ orbi setup
-setup=ok version=4 base_branch=main
+setup=ok version=5 base_branch=main
 cli=verified source=/path/to/checkout/src/orbi/__init__.py
 repo=orbi-build/orbi permission=ADMIN default_branch=main labels=14/14
 service=installed path=~/.config/systemd/user/orbi@.service sha256=9f2c...
 timer=orbi@1.timer enabled active=true next="Fri 2026-09-18 16:45:00 UTC"
+insights=orbi-insights@1.timer enabled active=true next="Mon 2026-09-21 04:00:00 UTC"
 checkout=remote=origin branch=main clean=true base_fresh=true remote_url=https://github.com/orbi-build/orbi.git protocol=https migrated=false ssh_reachable=- transport_reachable=true
 model_provider=NOT CONFIGURED — edit orbi.toml (pi_providers/pi_provider/pi_model), fill /path/to/checkout/.orbi/pi-providers.json and put the key in /path/to/checkout/.orbi/env (PROVIDER_API_KEY)
 model_provider_guide=See https://docs.orbi.build/getting-started#4-configure-the-model-provider

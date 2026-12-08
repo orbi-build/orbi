@@ -1,0 +1,25 @@
+[Unit]
+Description=Orbi — run delivery insights weekly (instance %i)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Issue #2609: the weekly delivery-insights run, installed by
+# `orbi setup` when `insights_timer` is true (its default). One run
+# turns recurring delivery causes into proposal Issues; it is NOT a
+# delivery task, so it never takes a Runner slot and never touches a
+# running Runner.
+Type=oneshot
+WorkingDirectory={{ORBI_REPO_DIR}}
+Environment="PATH=%h/.npm-global/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin"
+Environment="ORBI_CONFIG={{ORBI_REPO_DIR}}/orbi.toml"
+# The provider keys live in the gitignored env file, exactly like the
+# Runner service; the `-` prefix keeps a deployment without one working.
+EnvironmentFile=-{{ORBI_REPO_DIR}}/.orbi/env
+# The insights run starts model sessions and can take as long as the
+# Runner's own oneshot work: disable systemd's default startup kill
+# limit (the Runner service does the same).
+TimeoutStartSec=infinity
+ExecStart=%h/.local/bin/orbi insights
+StandardOutput=journal
+StandardError=journal

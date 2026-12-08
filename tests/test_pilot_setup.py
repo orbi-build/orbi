@@ -127,6 +127,15 @@ def make_repo(tmp_path: Path) -> Path:
     (systemd / "orbi@.timer").write_text(
         "[Timer]\nOnCalendar=*-*-* *:00/5\n", encoding="utf-8",
     )
+    # Issue #2609: the weekly insights unit pair of the same deployment.
+    (systemd / "orbi-insights@.service").write_text(
+        "[Service]\nExecStart=%h/.local/bin/orbi insights\n",
+        encoding="utf-8",
+    )
+    (systemd / "orbi-insights@.timer").write_text(
+        "[Timer]\nOnCalendar=Mon *-*-* 04:00:00\nPersistent=true\n"
+        "Unit=orbi-insights@%i.service\n", encoding="utf-8",
+    )
     write_labels_toml(repo, VALID_DEFS)
     return repo
 
@@ -2106,6 +2115,16 @@ def sample_result() -> dict:
                 },
             },
         },
+        # Issue #2609: the weekly insights timer's own state.
+        "insights": {
+            "installed": True,
+            "timer": {
+                "unit": "orbi-insights@1.timer",
+                "enabled": True,
+                "active": False,
+                "next": "Mon 2026-08-31 04:00:00 +08",
+            },
+        },
         "checkout": {
             "remote": "origin",
             "branch": "main",
@@ -2156,6 +2175,18 @@ def test_format_setup_renders_stable_key_value_lines():
         "remote_url=git@github.com:owner.invalid/repo.git protocol=ssh "
         "migrated=false ssh_reachable=true transport_reachable=true"
     ) in lines
+    # Issue #2609: the weekly insights timer is reported like a timer.
+    assert (
+        'insights=orbi-insights@1.timer enabled active=false '
+        'next="Mon 2026-08-31 04:00:00 +08"'
+    ) in lines
+
+
+def test_format_setup_reports_the_insights_timer_switched_off():
+    result = sample_result()
+    result["insights"] = {"installed": False, "timer": None}
+    lines = pilot_setup.format_setup(result)
+    assert "insights=none (insights_timer = false)" in lines
 
 
 def test_format_setup_quotes_values_with_spaces():
@@ -2356,7 +2387,8 @@ def test_run_setup_routes_home_files_to_deploy_home(tmp_path, monkeypatch):
         seen["cli"] = Path(repo_dir)
         return {"action": "verified", "source": str(repo_dir)}
 
-    def spy_units(repo_dir, installed_dir, *, max_concurrency, run_command):
+    def spy_units(repo_dir, installed_dir, *, max_concurrency, run_command,
+                  insights=True):
         seen["units"] = Path(repo_dir)
         return {
             "service": {
@@ -2365,6 +2397,7 @@ def test_run_setup_routes_home_files_to_deploy_home(tmp_path, monkeypatch):
                 "sha256": "deadbeef",
             },
             "timer": {"instances": {}},
+            "insights": {"installed": insights, "timer": None},
         }
 
     def spy_checkout(repo_dir, base_branch, source_repos, *,
