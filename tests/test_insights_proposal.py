@@ -334,7 +334,7 @@ def test_the_report_body_reads_like_the_design_in_zh():
     intro = body.split("\n\n")[0]
     assert "ai-ready" in intro
     assert "12 个交付" in intro and "4 个在之后" in intro
-    assert "1 个原因反复出现" in intro
+    assert "反复出现且已有提案的原因：1 个" in intro
     assert "| 原因类别 | 次数 |" in body
     assert "| 票面漏写或写错 | 3 |" in body
     assert "| 交付本身做错 | 0 |" in body
@@ -354,7 +354,7 @@ def test_the_report_body_reads_like_the_design_in_en():
     intro = body.split("\n\n")[0]
     assert "ai-ready" in intro
     assert "12 deliveries" in intro and "4 of them" in intro
-    assert "1 causes recurred" in intro
+    assert "Causes that recurred and already have a proposal: 1" in intro
     assert "| Cause category | Count |" in body
     assert "| Ticket missing or wrong | 3 |" in body
     assert "| Delivery itself was wrong | 0 |" in body
@@ -384,6 +384,35 @@ def test_a_covered_cause_links_the_proposal_it_is_covered_by():
     assert "- #40 Older: CLOSED" in body
 
 
+def test_a_cause_covered_by_an_earlier_weeks_proposal_names_no_location():
+    """The intro counts the causes and links them, never places them.
+
+    A grouping answer may cover a cause with a proposal filed under an
+    EARLIER week's report (it is chosen from the 4-week window), so the
+    first paragraph must not say the proposals sit under this Issue.
+    """
+    decisions = [
+        _decision(insights_proposal.STATUS_COVERED, cause="c",
+                  verdicts=[_verdict(5, 55), _verdict(6, 66)],
+                  deliveries=[5, 6], covered_by=900, why="Covered cause."),
+    ]
+    for language_code in ("en", "zh"):
+        body = insights_proposal.report_body(
+            deliveries=3, reworked=2, counts={"spec_gap": 1},
+            decisions=decisions, last_week=[], label="ai-ready",
+            language_code=language_code,
+        )
+        assert "under this Issue" not in body
+        assert "本 Issue 之下" not in body
+        assert "→ #900" in body
+    intro = insights_proposal.report_body(
+        deliveries=3, reworked=2, counts={"spec_gap": 1},
+        decisions=decisions, last_week=[], label="ai-ready",
+        language_code="en",
+    ).split("\n\n")[0]
+    assert "Causes that recurred and already have a proposal:" in intro
+
+
 def test_a_given_up_cause_states_the_reason_in_words():
     body = insights_proposal.report_body(
         deliveries=3, reworked=2, counts={"spec_gap": 1},
@@ -405,6 +434,15 @@ def test_a_given_up_cause_states_the_reason_in_words():
     )
     assert "weekly_limit" not in weekly
     assert "weekly proposal limit is reached" in weekly
+    session = insights_proposal.report_body(
+        deliveries=3, reworked=2, counts={"spec_gap": 1},
+        decisions=[_decision(insights_proposal.STATUS_GIVEN_UP, cause="c",
+                             verdicts=[_verdict(5, 55)], deliveries=[5, 6],
+                             reason="drafted_2_issues", why="Gave up.")],
+        last_week=[], label="ai-ready", language_code="en",
+    )
+    assert "drafted_2_issues" not in session
+    assert "the drafting session produced no usable proposal" in session
 
 
 def test_an_empty_report_states_none_in_every_section():

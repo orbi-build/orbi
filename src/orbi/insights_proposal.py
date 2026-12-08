@@ -56,12 +56,14 @@ STATUS_SINGLE = "single"
 # Why a counted group filed nothing, in the report's own vocabulary.
 REASON_WEEKLY_LIMIT = "weekly_limit"
 REASON_CHECK_NOT_PASSED = "check_not_passed"
-# The two end states the report states in words (Issue #2619); any other
-# reason is a session diagnostic and stays verbatim, as evidence.
+# The two engine decisions the report states in words (Issue #2619); every
+# other reason is a drafting-session outcome (a question, N drafts, a failed
+# session) and reads as one sentence, so no run code reaches the reader.
 REASON_MESSAGES = {
     REASON_WEEKLY_LIMIT: "insights.reason_weekly_limit",
     REASON_CHECK_NOT_PASSED: "insights.reason_check_not_passed",
 }
+REASON_SESSION = "insights.reason_session"
 # The judge's five category keys as the three words of the design plus its
 # own "not decided" outcome, so no raw key reaches the reader.
 CATEGORY_ROWS = (
@@ -481,9 +483,10 @@ def _evidence_line(verdict: dict, key: str, language_code: str) -> str:
 
 
 def _reason_text(reason: str, language_code: str) -> str:
-    """One end state in words; an unexpected one stays verbatim."""
-    key = REASON_MESSAGES.get(reason)
-    return language.text(language_code, key) if key else str(reason)
+    """One end state in words; a session outcome reads as one sentence."""
+    return language.text(
+        language_code, REASON_MESSAGES.get(reason, REASON_SESSION),
+    )
 
 
 def _cause_section(index: int, decision: dict,

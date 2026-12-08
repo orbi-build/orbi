@@ -25,15 +25,15 @@ INSIGHTS_MESSAGES: dict[str, tuple[str, str]] = {
     ),
     "insights.report_intro": (
         "In the last 4 weeks Orbi looked at {deliveries} deliveries, and "
-        "{reworked} of them were changed again afterwards. {causes} causes "
-        "recurred, and each of them has a proposal under this Issue. To hand "
-        "one over, add the `{label}` label to that proposal; close it if you "
-        "do not need it. This Issue closes itself once every proposal under "
-        "it is done or closed.",
+        "{reworked} of them were changed again afterwards. Causes that "
+        "recurred and already have a proposal: {causes}, each linked from "
+        "its section below. To hand one over, add the `{label}` label to "
+        "that proposal; close it if you do not need it. This Issue closes "
+        "itself once every proposal under it is done or closed.",
         "最近 4 周里，Orbi 看了 {deliveries} 个交付，其中 {reworked} 个在之后"
-        "又被改动。有 {causes} 个原因反复出现，各提了一个提案，都在本 Issue "
-        "之下。要接手一个提案，就给它加上 `{label}` 标签；不需要的可以直接关闭。"
-        "本 Issue 下的提案都完成或关闭后，本 Issue 会自行关闭。",
+        "又被改动。反复出现且已有提案的原因：{causes} 个，下方每条原因都链到"
+        "它的提案。要接手一个提案，就给它加上 `{label}` 标签；不需要的可以直接"
+        "关闭。本 Issue 下的提案都完成或关闭后，本 Issue 会自行关闭。",
     ),
     "insights.report_table_header": (
         "| Cause category | Count |", "| 原因类别 | 次数 |",
@@ -79,6 +79,10 @@ INSIGHTS_MESSAGES: dict[str, tuple[str, str]] = {
     "insights.reason_check_not_passed": (
         "the drafted proposal did not pass its check",
         "拟好的提案未通过检查",
+    ),
+    "insights.reason_session": (
+        "the drafting session produced no usable proposal",
+        "起草会话没有产出可用的提案",
     ),
     "insights.report_single": (
         "## Single occurrences", "## 只出现一次的",
