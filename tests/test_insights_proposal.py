@@ -448,6 +448,9 @@ def _decision(status, *, cause, verdicts, deliveries, issue=None,
 RAW_KEYS = (
     "spec_gap", "delivery_defect", "requirement_change", "evolution",
     "2026w50", "派发标签", "Milestone", "**",
+    # The pre-#2626 category wording, superseded by the words the Cloud
+    # insights card and the weekly email use (#4225, #4229 in orbi-cloud).
+    "票面漏写或写错", "交付本身做错", "需求变了或正常演进", "证据不足",
 )
 
 
@@ -478,9 +481,10 @@ def test_the_report_body_reads_like_the_design_in_zh():
     assert "12 个交付" in intro and "4 个在之后" in intro
     assert "反复出现且已有提案的原因：1 个" in intro
     assert "| 原因类别 | 次数 |" in body
-    assert "| 票面漏写或写错 | 3 |" in body
-    assert "| 交付本身做错 | 0 |" in body
-    assert "| 需求变了或正常演进 | 51 |" in body
+    assert "| 需求没写清 | 3 |" in body
+    assert "| Orbi 没做对 | 0 |" in body
+    assert "| 正常调整（需求变了或顺手重构） | 51 |" in body
+    assert "| 看不出原因 | 0 |" in body
     assert "## 反复出现的原因" in body
     assert "### 1. 票面没有写清内容的边界。（2 次）→ #571" in body
     assert "https://github.com/o/r/pull/422" in body
@@ -498,9 +502,13 @@ def test_the_report_body_reads_like_the_design_in_en():
     assert "12 deliveries" in intro and "4 of them" in intro
     assert "Causes that recurred and already have a proposal: 1" in intro
     assert "| Cause category | Count |" in body
-    assert "| Ticket missing or wrong | 3 |" in body
-    assert "| Delivery itself was wrong | 0 |" in body
-    assert "| Requirement changed or normal improvement | 51 |" in body
+    assert "| The requirement was not clear enough | 3 |" in body
+    assert "| Orbi did not do it right | 0 |" in body
+    assert (
+        "| Normal adjustment (the requirement changed, or the code was "
+        "tidied up along the way) | 51 |"
+    ) in body
+    assert "| The cause is unclear | 0 |" in body
     assert "## Recurring causes" in body
     assert (
         "### 1. The ticket did not state the content boundary. "
@@ -708,7 +716,7 @@ def test_a_shared_cause_files_one_proposal_under_the_week_report(world):
     assert "- #900 Earlier proposal: OPEN" in body
     assert f"→ #{proposal['number']}" in body
     assert "→ #900" in body
-    assert "| Ticket missing or wrong |" in body
+    assert "| The requirement was not clear enough |" in body
     assert "spec_gap" not in body
     assert "ai-ready" in body.split("\n\n")[0]
     # The result carries the documented fields.
