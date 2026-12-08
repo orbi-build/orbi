@@ -41,17 +41,22 @@ INSIGHTS_MESSAGES: dict[str, tuple[str, str]] = {
     "insights.report_table_row": (
         "| {category} | {count} |", "| {category} | {count} |",
     ),
+    # The four cause words are the ones the Orbi Cloud insights card and the
+    # weekly insights email use (orbi-cloud#4225, #4229), so the report a
+    # reader reaches from the card names its causes with the same words.
     "insights.category_spec_gap": (
-        "Ticket missing or wrong", "票面漏写或写错",
+        "The requirement was not clear enough", "需求没写清",
     ),
     "insights.category_delivery_defect": (
-        "Delivery itself was wrong", "交付本身做错",
+        "Orbi did not do it right", "Orbi 没做对",
     ),
     "insights.category_requirement_change": (
-        "Requirement changed or normal improvement", "需求变了或正常演进",
+        "Normal adjustment (the requirement changed, or the code was "
+        "tidied up along the way)",
+        "正常调整（需求变了或顺手重构）",
     ),
     "insights.category_unclear": (
-        "Not clear from the evidence", "证据不足，无法判断",
+        "The cause is unclear", "看不出原因",
     ),
     "insights.report_causes": (
         "## Recurring causes", "## 反复出现的原因",
