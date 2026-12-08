@@ -1,0 +1,47 @@
+---
+title: "v0.7.83 release (latest)"
+description: "Orbi v0.7.83 release notes: orbi insights --dry-run: find reworked deliveries and judge why (no GitHub writes) and 4 more changes."
+---
+
+`v0.7.83` was published 2026-12-08T15:32:12Z as the GitHub Release [v0.7.83](https://github.com/orbi-build/orbi/releases/tag/v0.7.83).
+
+## Tag state (verified against origin)
+
+| Ref | Object | Points at |
+|---|---|---|
+| `v0.7.83` | annotated tag `883cb09a5c0cfae2d04fd53b4ce3f9013750602c` | commit `f68d6ad5a61d5a796ac70f11c190755e773b3123` |
+
+## Release notes
+
+## Changelog
+
+### Features
+
+- orbi insights --dry-run: find reworked deliveries and judge why (no GitHub writes) ([Issue #2603](https://github.com/orbi-build/orbi/issues/2603); [PR #2607](https://github.com/orbi-build/orbi/pull/2607))
+- Running `orbi insights` without `--dry-run` turns a cause recurring across at least 2 different deliveries in the last 4 weeks into a proposal Issue attached to the week's report Epic, with `--json` reporting week, report, proposals, counts and session_dirs. ([Issue #2608](https://github.com/orbi-build/orbi/issues/2608); [PR #2611](https://github.com/orbi-build/orbi/pull/2611))
+- Stop question offers to accept a failing CI check, but the merge gate can never honour it (burns the whole review budget) ([Issue #2613](https://github.com/orbi-build/orbi/issues/2613); [PR #2615](https://github.com/orbi-build/orbi/pull/2615))
+
+### Reliability and recovery
+
+- The dead #1115 e2e regression gate is removed: `tools/e2e_regression_gate.py` and `tests/test_e2e_regression_gate.py` no longer exist. ([Issue #2610](https://github.com/orbi-build/orbi/issues/2610); [PR #2612](https://github.com/orbi-build/orbi/pull/2612))
+
+### Deployment and operations
+
+- A self-hosted deployment runs insights weekly: `orbi setup` installs a prefixed `@` weekly timer (launchd job on macOS) that `orbi doctor` checks and repairs, and `insights_timer = false` disables it. ([Issue #2609](https://github.com/orbi-build/orbi/issues/2609); [PR #2614](https://github.com/orbi-build/orbi/pull/2614))
+
+## Contributors
+
+<a href="https://github.com/orbi-build"><img src="https://avatars.githubusercontent.com/in/4897724?v=4&s=48" width="32" height="32" alt="orbi-build" /></a>
+
+- tag: `v0.7.83`
+- release commit: `f68d6ad5a61d5a796ac70f11c190755e773b3123`
+- release task: Issue #2606
+
+## Tests
+
+- release tests gated by GitHub Actions CI on the release commit f68d6ad5a61d5a796ac70f11c190755e773b3123 (the #268 CI-wait gate; no local test execution)
+
+
+Released by [Orbi](https://orbi.build/?ref=prfoot-orbi-build)
+
+[![Download Orbi](https://a.fsdn.com/con/app/sf-download-button)](https://sourceforge.net/projects/orbi/files/v0.7.83/v0.7.83%20source%20code.zip/download)
