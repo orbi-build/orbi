@@ -90,19 +90,31 @@ def delivery_pr(number: int, issue: int, merge_commit: str,
 
 
 class FakeGhReads:
-    """Answer the three read-only gh calls insights makes."""
+    """Answer the read-only gh calls insights makes."""
 
     def __init__(self, *, pull_requests=None, issues=None,
-                 commit_prs=None):
+                 commit_prs=None, pr_view_payload=None):
         self.pull_requests = list(pull_requests or [])
         self.issues = dict(issues or {})
         self.commit_prs = dict(commit_prs or {})
+        # A payload that is not a PR object, for the shape check's test.
+        self.pr_view_payload = pr_view_payload
         self.commands: list[list[str]] = []
 
     def __call__(self, command: list[str], **kwargs) -> str:
         self.commands.append(list(command))
         if command[:3] == ["gh", "pr", "list"]:
             return json.dumps(self.pull_requests)
+        if command[:3] == ["gh", "pr", "view"]:
+            if self.pr_view_payload is not None:
+                return json.dumps(self.pr_view_payload)
+            number = int(command[3])
+            for pr in self.pull_requests:
+                if pr.get("number") == number:
+                    return json.dumps(pr)
+            raise subprocess.CalledProcessError(
+                1, command, stderr=f"gh: no pull request #{number}",
+            )
         if command[:3] == ["gh", "issue", "view"]:
             number = int(command[3])
             issue = self.issues.get(number)

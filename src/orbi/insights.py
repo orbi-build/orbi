@@ -8,10 +8,16 @@ reworked delivery once (`orbi.insights_judge`). Verdicts are cached under
 `<deploy_home>/.orbi/insights/`; a second run does not start a session for
 a delivery already judged.
 
-Nothing here writes to GitHub: discovery uses `gh pr list`, `gh issue
-view` and the commit-to-PR read, and the output is printed. `--dry-run`
-is accepted as the explicit guarantee; this first ticket has no write path
-at all.
+Nothing here writes to GitHub: discovery uses `gh pr list`, the
+delivery's own commit read and `gh issue view`, and the output is
+printed. `--dry-run` is accepted as the explicit guarantee; this first
+ticket has no write path at all.
+
+The merged-PR list deliberately does NOT ask for `--json commits`: one
+per-PR commit connection multiplies into GitHub's 500,000-node GraphQL
+budget, and `gh pr list --limit 50 --json commits` already fails on
+orbi-build/orbi with "requesting up to 505,050 possible nodes". A
+delivery's commits are resolved per delivery instead (`delivery_shas`).
 """
 from __future__ import annotations
 
@@ -40,7 +46,7 @@ MAX_EVIDENCE_CHARS = 60_000
 PULL_REQUEST_LIMIT = 500
 DELIVERY_PR_FIELDS = (
     "number,title,body,url,headRefName,baseRefName,mergedAt,mergeCommit,"
-    "closingIssuesReferences,commits"
+    "closingIssuesReferences"
 )
 
 
@@ -53,7 +59,6 @@ class Delivery:
     url: str
     merged_at: datetime
     merge_commit: str
-    commit_shas: frozenset[str]
 
 
 def _time(value: object, what: str) -> datetime:
@@ -114,11 +119,10 @@ def _merge_sha(pr: dict) -> str:
     return merge_sha
 
 
-def _commit_shas(pr: dict) -> frozenset[str]:
-    merge_sha = _merge_sha(pr)
-    commits = pr.get("commits")
+def _commit_shas(commits: object, merge_sha: str) -> frozenset[str]:
+    """The delivery's SHAs from one PR's `gh pr view --json commits` list."""
     if not isinstance(commits, list):
-        raise ValueError(f"delivery PR #{pr.get('number')} has no commit list")
+        raise ValueError("delivery pull request has no commit list")
     shas = {merge_sha}
     for commit in commits:
         oid = commit.get("oid") if isinstance(commit, dict) else None
@@ -144,7 +148,6 @@ def delivery_from_pr(pr: dict, repo: str) -> Delivery:
         f"https://github.com/{repo}/pull/{number}",
         merged_at=_time(pr.get("mergedAt"), "mergedAt"),
         merge_commit=_merge_sha(pr),
-        commit_shas=_commit_shas(pr),
     )
 
 
@@ -162,6 +165,31 @@ def select_deliveries(pull_requests: list[dict], repo: str,
         if oldest <= delivery.merged_at <= newest:
             kept.append(delivery)
     return sorted(kept, key=lambda item: item.merged_at)
+
+
+def delivery_shas(repo_dir: Path, repo: str,
+                  delivery: Delivery) -> frozenset[str]:
+    """Every commit that is part of one delivery, for `git blame`.
+
+    A merge merge's branch commits are exactly `merge^1..merge`, so git
+    answers without a GitHub read. A squash or rebase merge puts them on
+    the first-parent line, where only the PR's own commit list can name
+    them. The delivery always includes its merge commit.
+    """
+    parents = run_command(
+        ["git", "rev-list", "--parents", "-n", "1", delivery.merge_commit],
+        cwd=repo_dir,
+    ).split()[1:]
+    if len(parents) > 1:
+        branch = run_command(
+            ["git", "rev-list",
+             f"{delivery.merge_commit}^1..{delivery.merge_commit}"],
+            cwd=repo_dir,
+        ).split()
+        return frozenset({delivery.merge_commit, *branch})
+    # `github.pr_view` owns the shape check (a non-object fails fast there).
+    pr = github.pr_view(delivery.number, "number,commits", repo=repo)
+    return _commit_shas(pr.get("commits"), delivery.merge_commit)
 
 
 def base_reference(repo_dir: Path, base_branch: str) -> str:
@@ -236,7 +264,9 @@ def build_evidence(issue_text: str, delivery_patch: str, changes: list[dict],
     An oversized case keeps the hunks that touch delivery lines first
     (one block per change), then spends the remaining budget on the
     delivery diff, so the one piece that explains the judgment is never
-    the piece truncation removes.
+    the piece truncation removes. The Issue text is only background: it
+    gets at most a third of the budget, so a very long ticket can never
+    crowd the hunks out of the evidence entirely.
     """
     blocks = [
         f"# Delivery Issue\n\n{issue_text}",
@@ -250,7 +280,8 @@ def build_evidence(issue_text: str, delivery_patch: str, changes: list[dict],
     full = "\n\n".join(blocks)
     if len(full) <= max_chars:
         return full
-    parts = [f"# Delivery Issue\n\n{_cut(issue_text, max_chars)}"]
+    issue_share = max(1, max_chars // 3)
+    parts = [f"# Delivery Issue\n\n{_cut(issue_text, issue_share)}"]
     remaining = max_chars - len(parts[0])
     for change in changes:
         block = (
@@ -354,14 +385,15 @@ def run_insights(config, *, repo: str,
     base = base_reference(config.repo_dir, config.base_branch)
     reports: list[dict] = []
     for delivery in select_deliveries(list_pull_requests(repo), repo, now):
+        shas = set(delivery_shas(config.repo_dir, repo, delivery))
         raw_patch, _ = delivery_diff(
-            config.repo_dir, delivery.merge_commit, set(delivery.commit_shas),
+            config.repo_dir, delivery.merge_commit, shas,
         )
         changes = [
             _change_text(config.repo_dir, repo, item)
             for item in find_rework(
                 config.repo_dir, delivery.merge_commit,
-                set(delivery.commit_shas), delivery.merged_at, base,
+                shas, delivery.merged_at, base,
             )
         ]
         report = {

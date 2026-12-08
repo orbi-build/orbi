@@ -9,8 +9,8 @@ from pathlib import Path
 import pytest
 
 from fakes.insights import (
-    BASE_TIME, REPO, commit_file, delivery_pr, install_gh, install_judgment,
-    init_repo,
+    BASE_TIME, REPO, commit_file, delivery_pr, git, install_gh,
+    install_judgment, init_repo,
 )
 from orbi import insights, insights_cache
 from orbi.insights_diff import (
@@ -45,12 +45,20 @@ def test_delivery_from_pr_validates_its_evidence():
     for broken in (
         dict(PR, number="5"),
         dict(PR, mergeCommit=None),
-        dict(PR, commits=None),
-        dict(PR, commits=[{}]),
         dict(PR, closingIssuesReferences="bad"),
     ):
         with pytest.raises(ValueError):
             insights.delivery_from_pr(broken, REPO)
+
+
+def test_the_merged_list_read_never_asks_for_commits():
+    """The commit connection alone exceeds GitHub's 500,000-node budget.
+
+    `gh pr list --limit 50 --json commits` fails on orbi-build/orbi with
+    "requesting up to 505,050 possible nodes"; the delivery's commits are
+    read per delivery instead (`delivery_shas`).
+    """
+    assert "commits" not in insights.DELIVERY_PR_FIELDS.split(",")
 
 
 def test_select_deliveries_skips_a_non_orbi_head():
@@ -72,13 +80,74 @@ def test_base_reference_fails_when_no_branch_exists(tmp_path):
         insights.base_reference(repo, "main")
 
 
+def _delivery(number, merge_commit):
+    return insights.Delivery(
+        number=number, issue_number=number, title="", body="", url="",
+        merged_at=BASE_TIME, merge_commit=merge_commit,
+    )
+
+
+def test_a_merge_merge_takes_its_commits_from_git_alone(monkeypatch, tmp_path):
+    """Every SHA the branch contributes is reachable only through the merge."""
+    repo = init_repo(tmp_path / "repo")
+    commit_file(repo, "a.txt", "base\n", "base", BASE_TIME)
+    git(repo, "checkout", "-b", "delivery")
+    first = commit_file(repo, "a.txt", "one\n", "one", BASE_TIME)
+    second = commit_file(repo, "a.txt", "two\n", "two", BASE_TIME)
+    git(repo, "checkout", "main")
+    commit_file(repo, "b.txt", "main\n", "main", BASE_TIME)
+    git(repo, "merge", "--no-ff", "-m", "merge delivery", "delivery")
+    merged = git(repo, "rev-parse", "HEAD")
+
+    fake = install_gh(monkeypatch, pull_requests=[])
+
+    assert insights.delivery_shas(repo, REPO, _delivery(5, merged)) == \
+        frozenset({merged, first, second})
+    assert fake.commands == []
+
+
+def test_a_squash_or_rebase_merge_reads_the_pr_commit_list(
+        monkeypatch, tmp_path):
+    """A single-parent delivery can only be named by the PR's own commits."""
+    repo = init_repo(tmp_path / "repo")
+    commit_file(repo, "a.txt", "base\n", "base", BASE_TIME)
+    squashed = commit_file(repo, "a.txt", "one\n", "one", BASE_TIME)
+    install_gh(monkeypatch, pull_requests=[delivery_pr(
+        5, 5, squashed, BASE_TIME, commits=(squashed,),
+    )])
+
+    assert insights.delivery_shas(repo, REPO, _delivery(5, squashed)) == \
+        frozenset({squashed})
+
+
+def test_a_delivery_read_without_a_commit_list_fails_fast(monkeypatch, tmp_path):
+    repo = init_repo(tmp_path / "repo")
+    squashed = commit_file(repo, "a.txt", "one\n", "one", BASE_TIME)
+    pr = delivery_pr(5, 5, squashed, BASE_TIME)
+    install_gh(monkeypatch, pull_requests=[dict(pr, commits=None)])
+    with pytest.raises(ValueError, match="commit list"):
+        insights.delivery_shas(repo, REPO, _delivery(5, squashed))
+    install_gh(monkeypatch, pull_requests=[dict(pr, commits=[{}])])
+    with pytest.raises(ValueError, match="malformed"):
+        insights.delivery_shas(repo, REPO, _delivery(5, squashed))
+
+
+def test_a_delivery_read_that_is_not_an_object_fails_fast(
+        monkeypatch, tmp_path):
+    """`github.pr_view` owns the shape check; the read fails fast there."""
+    repo = init_repo(tmp_path / "repo")
+    squashed = commit_file(repo, "a.txt", "one\n", "one", BASE_TIME)
+    install_gh(monkeypatch, pull_requests=[], pr_view_payload=["not a PR"])
+    with pytest.raises(ValueError, match="JSON object"):
+        insights.delivery_shas(repo, REPO, _delivery(5, squashed))
+
+
 def test_delivery_issue_falls_back_to_the_pr_and_rejects_bad_evidence(
         monkeypatch, tmp_path):
     repo = init_repo(tmp_path / "repo")
     delivery = insights.Delivery(
         number=5, issue_number=5, title="Title", body="Body", url="url",
         merged_at=BASE_TIME, merge_commit="a" * 40,
-        commit_shas=frozenset({"a" * 40}),
     )
     assert insights.delivery_issue(delivery, REPO)["title"] == "Title"
 
@@ -86,7 +155,6 @@ def test_delivery_issue_falls_back_to_the_pr_and_rejects_bad_evidence(
     other = insights.Delivery(
         number=5, issue_number=6, title="", body="", url="",
         merged_at=BASE_TIME, merge_commit="a" * 40,
-        commit_shas=frozenset({"a" * 40}),
     )
     with pytest.raises(ValueError, match="malformed"):
         insights.delivery_issue(other, REPO)
@@ -118,14 +186,25 @@ def test_cut_clamps_zero_and_marks_truncation():
     assert "[truncated]" in insights._cut("abcdef", 5)
 
 
-def test_oversized_evidence_can_drop_every_change_block():
+def test_an_oversized_issue_never_crowds_out_the_touched_hunks():
+    """The hunks are the evidence; a long Issue body is only background."""
+    changes = [{
+        "change_id": "9", "text": "PR", "diff": "FULL",
+        "touched_diff": "TOUCHED-HUNK",
+    }]
+    evidence = insights.build_evidence("x" * 5000, "D", changes, max_chars=300)
+    assert evidence.startswith("# Delivery Issue")
+    assert "TOUCHED-HUNK" in evidence
+    assert len(evidence) < 600
+
+
+def test_a_budget_too_small_for_any_block_still_names_the_delivery():
     changes = [{
         "change_id": "9", "text": "PR", "diff": "FULL",
         "touched_diff": "TOUCHED",
     }]
-    evidence = insights.build_evidence("x" * 500, "D", changes, max_chars=50)
-    assert "TOUCHED" not in evidence
-    assert evidence.startswith("# Delivery Issue")
+    evidence = insights.build_evidence("issue", "D", changes, max_chars=20)
+    assert evidence.startswith("# Delivery Issue\n\n")
 
 
 def test_cached_verdicts_requires_a_judged_entry():
@@ -278,5 +357,7 @@ def test_the_fake_gh_rejects_unknown_reads():
     fake = FakeGhReads()
     with pytest.raises(subprocess.CalledProcessError):
         fake(["gh", "issue", "view", "404", "--json", "number"])
+    with pytest.raises(subprocess.CalledProcessError):
+        fake(["gh", "pr", "view", "404", "--json", "number"])
     with pytest.raises(subprocess.CalledProcessError):
         fake(["gh", "release", "list"])
