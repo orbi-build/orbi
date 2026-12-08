@@ -153,7 +153,8 @@ def doctor_report(config: config_domain.RunnerConfig, installed_dir: Path | None
     # templates (the same comparison the pre-start check uses).
     status = scheduler.unit_status(
         config.deploy_home, installed_dir, config.unit_name,
-        max_concurrency=config.max_concurrency, sched=sched,
+        max_concurrency=config.max_concurrency,
+        insights=config.insights_timer, sched=sched,
     )
     drifted = [entry for entry in status if entry["drifted"]]
     if drifted:
@@ -242,6 +243,15 @@ def doctor_report(config: config_domain.RunnerConfig, installed_dir: Path | None
                 config.unit_name, config.max_concurrency))):
         state = sched.unit_state(run_command, unit)
         lines.append(f"{unit}: {state}")
+    # The weekly insights timer is a managed unit like the Runner's
+    # (Issue #2609): its schedule state belongs in the report, and a
+    # config that turned it off says so instead of looking absent.
+    if config.insights_timer:
+        insights = sched.insights_status(run_command, config.unit_name)
+        active = "active" if insights["active"] else "inactive"
+        lines.append(f"{insights['unit']}: {active}")
+    else:
+        lines.append("insights_timer: disabled (insights_timer = false)")
     lines.extend(cli_status.slot_lines(
         config.slot_dir, config.max_concurrency,
     ))

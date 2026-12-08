@@ -650,7 +650,12 @@ def install_deployed_units(unit_dir: Path, repo_dir: Path) -> None:
     carries the installed mode a real install writes instead of the
     ambient umask (Issue #2455)."""
     unit_dir.mkdir(parents=True, exist_ok=True)
-    for name in ("orbi@.service", "orbi@.timer"):
+    # Every managed template of the deployment (the Runner pair plus the
+    # weekly insights pair, Issue #2609): a partial install is drift, and
+    # the self-heal's systemctl call would need a real systemd session.
+    for name in (
+        *systemd_deploy.UNIT_NAMES, *systemd_deploy.INSIGHTS_UNIT_NAMES,
+    ):
         template = (REPO_ROOT / "systemd" / name).read_text(encoding="utf-8")
         rendered = systemd_deploy.render_unit_template(template, repo_dir)
         installed_units.write_unit(unit_dir / name, rendered)

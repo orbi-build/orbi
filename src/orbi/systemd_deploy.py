@@ -37,6 +37,8 @@ from pathlib import Path
 from orbi.scheduler_units import (
     MAX_RUNNER_INSTANCES,
     REPO_DIR_PLACEHOLDER,
+    insights_timer_instance,
+    insights_unit_names,
     service_instances,
     timer_instances,
     unit_names,
@@ -46,6 +48,11 @@ from orbi.scheduler_units import (
 SERVICE_UNIT = "orbi@.service"
 TIMER_UNIT = "orbi@.timer"
 UNIT_NAMES = (SERVICE_UNIT, TIMER_UNIT)
+# The weekly delivery-insights run (Issue #2609): one service/timer
+# template pair, installed under the deployment's unit prefix.
+INSIGHTS_SERVICE_UNIT = "orbi-insights@.service"
+INSIGHTS_TIMER_UNIT = "orbi-insights@.timer"
+INSIGHTS_UNIT_NAMES = (INSIGHTS_SERVICE_UNIT, INSIGHTS_TIMER_UNIT)
 
 
 def repo_unit_dir(repo_dir: Path) -> Path:
@@ -84,6 +91,12 @@ def render_unit_template(template_text: str, repo_dir: Path,
     if unit_name is not None:
         rendered = rendered.replace(
             "orbi@%i.service", f"orbi-{unit_name}@%i.service",
+        )
+        # The insights timer triggers its own prefixed service, so a named
+        # deployment never starts another deployment's insights run.
+        rendered = rendered.replace(
+            "orbi-insights@%i.service",
+            f"orbi-{unit_name}-insights@%i.service",
         )
     return rendered
 
@@ -174,7 +187,7 @@ class SystemdScheduler:
     template_dir = "systemd"
 
     def template_units(self) -> tuple[str, ...]:
-        return UNIT_NAMES
+        return UNIT_NAMES + INSIGHTS_UNIT_NAMES
 
     def unit_pairs(self, unit_name: str | None,
                    count: int) -> list[tuple[str, str]]:
@@ -189,6 +202,24 @@ class SystemdScheduler:
     def service_instances(self, unit_name: str | None = None,
                           count: int = 1) -> tuple[str, ...]:
         return service_instances(unit_name, count)
+
+    def insights_pairs(self, unit_name: str | None) -> list[tuple[str, str]]:
+        """The weekly insights service/timer pair of this deployment."""
+        return list(zip(INSIGHTS_UNIT_NAMES, insights_unit_names(unit_name)))
+
+    def insights_status(self, run_command,
+                        unit_name: str | None = None) -> dict:
+        """The weekly insights timer's state: enabled, active, next trigger."""
+        instance = insights_timer_instance(unit_name)
+        list_timers = run_command([
+            "systemctl", "--user", "list-timers", "--no-pager",
+        ])
+        return {
+            "unit": instance,
+            "enabled": self.unit_enabled(run_command, instance),
+            "active": self.unit_state(run_command, instance) == "active",
+            "next": timer_next_trigger(list_timers, instance),
+        }
 
     def installed_unit_dir(self, override: str | None = None) -> Path:
         return installed_unit_dir(override)
@@ -249,16 +280,16 @@ class SystemdScheduler:
         """Whether the systemd unit is enabled.
 
         ``systemctl --user is-enabled`` exits non-zero with the state word on
-        stdout (``disabled``, ``masked``, ...) for a unit that is NOT enabled —
-        that non-zero exit is documented systemd behavior, not a command
-        failure. A genuine systemctl failure (no user bus: empty
-        stdout, error on stderr) re-raises so setup fails fast.
+        stdout (``disabled``, ``masked``, ``not-found`` for a missing unit
+        file (the insights timer before ``orbi setup``, Issue #2609) that is
+        NOT enabled: the state word IS systemd's answer, not a failure. A
+        genuine failure is empty stdout (no user bus), which re-raises.
         """
         try:
             state = run_command(["systemctl", "--user", "is-enabled", instance])
         except subprocess.CalledProcessError as exc:
             state = (exc.stdout or "").strip()
-            if state not in ("disabled", "masked", "static", "indirect"):
+            if not state:
                 raise
         return state == "enabled"
 
@@ -315,10 +346,33 @@ class SystemdScheduler:
     def restart_hint(self, unit_name: str | None = None) -> str:
         return f"systemctl --user start {service_instances(unit_name, 1)[0]}"
 
+    def _insights_timer(self, run_command, installed_dir: Path,
+                        unit_name: str | None, *, insights: bool) -> None:
+        """Enable the weekly insights timer, or disable it when off.
+
+        `insights` is the config switch (insights_timer): true enables
+        the instance (the timer fires on its own weekly calendar; the
+        service is never started here), false disables it before the
+        caller removes the managed files. Only the OFF direction runs
+        on the self-heal path (callers pass `enable=False` there), so
+        the Issue #1364 rule — a self-heal never re-enables a timer —
+        still holds; turning the switch ON is `orbi setup` /
+        `orbi install-units`. It reads the installed timer file, so a
+        deployment without that unit issues no systemctl command.
+        """
+        timer = insights_unit_names(unit_name)[1]
+        if not (Path(installed_dir) / timer).is_file():
+            return
+        run_command([
+            "systemctl", "--user", "enable" if insights else "disable",
+            "--now", insights_timer_instance(unit_name),
+        ])
+
     def activate_instances(self, run_command, installed_dir: Path,
                            unit_name: str | None = None, *,
                            max_concurrency: int,
-                           enable: bool = True) -> None:
+                           enable: bool = True,
+                           insights: bool = True) -> None:
         """daemon-reload, then converge the timer instances.
 
         With ``enable`` (the normal install), enables instances through
@@ -334,13 +388,23 @@ class SystemdScheduler:
         next service start.
         """
         run_command(["systemctl", "--user", "daemon-reload"])
-        if not enable:
-            return
-        instances = timer_instances(unit_name, MAX_RUNNER_INSTANCES)
-        for instance in instances[:max_concurrency]:
-            run_command(["systemctl", "--user", "enable", "--now", instance])
-        for instance in instances[max_concurrency:]:
-            run_command(["systemctl", "--user", "disable", "--now", instance])
+        if enable:
+            instances = timer_instances(unit_name, MAX_RUNNER_INSTANCES)
+            for instance in instances[:max_concurrency]:
+                run_command(
+                    ["systemctl", "--user", "enable", "--now", instance],
+                )
+            for instance in instances[max_concurrency:]:
+                run_command(
+                    ["systemctl", "--user", "disable", "--now", instance],
+                )
+        # Issue #2609: the insights switch is the CONFIG's decision, so
+        # turning it OFF runs on the self-heal path too; turning it ON
+        # never re-enables a timer behind the operator (Issue #1364).
+        if enable or not insights:
+            self._insights_timer(
+                run_command, installed_dir, unit_name, insights=insights,
+            )
 
     def unmanaged_entries(self, installed_dir: Path) -> list[dict]:
         return unmanaged_units(installed_dir)

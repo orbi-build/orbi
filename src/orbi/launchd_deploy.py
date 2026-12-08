@@ -55,6 +55,7 @@ from pathlib import Path
 from xml.parsers.expat import ExpatError
 
 from orbi.scheduler_units import (
+    INSIGHTS_LABEL_PLACEHOLDER,
     MAX_RUNNER_INSTANCES,
     REPO_DIR_PLACEHOLDER,
     USER_HOME_PLACEHOLDER,
@@ -62,6 +63,9 @@ from orbi.scheduler_units import (
 
 TEMPLATE_NAME = "org.orbi.runner.plist"
 LABEL_BASE = "org.orbi.runner"
+# The weekly delivery-insights agent (Issue #2609): one calendar job per
+# deployment, its own plist beside the Runner instances.
+INSIGHTS_TEMPLATE_NAME = "org.orbi.insights.plist"
 LOG_TAIL_LINES = 400
 
 
@@ -75,6 +79,17 @@ def label_for(unit_name: str | None, instance: int) -> str:
 
 def plist_name(label: str) -> str:
     return f"{label}.plist"
+
+
+def insights_label(unit_name: str | None = None) -> str:
+    """The weekly insights agent's label of this deployment."""
+    return "org.orbi.insights" if unit_name is None else (
+        f"org.orbi.{unit_name}.insights"
+    )
+
+
+def insights_plist_name(unit_name: str | None = None) -> str:
+    return plist_name(insights_label(unit_name))
 
 
 def log_path(repo_dir: Path, label: str) -> Path:
@@ -116,7 +131,7 @@ class LaunchdScheduler:
     template_dir = "launchd"
 
     def template_units(self) -> tuple[str, ...]:
-        return (TEMPLATE_NAME,)
+        return (TEMPLATE_NAME, INSIGHTS_TEMPLATE_NAME)
 
     def unit_pairs(self, unit_name: str | None,
                    count: int) -> list[tuple[str, str]]:
@@ -137,6 +152,21 @@ class LaunchdScheduler:
                           count: int = 1) -> tuple[str, ...]:
         return self.timer_instances(unit_name, count)
 
+    def insights_pairs(self, unit_name: str | None) -> list[tuple[str, str]]:
+        """The weekly insights agent plist of this deployment."""
+        return [(INSIGHTS_TEMPLATE_NAME, insights_plist_name(unit_name))]
+
+    def insights_status(self, run_command,
+                        unit_name: str | None = None) -> dict:
+        """The weekly insights agent's state (no next-fire on launchd)."""
+        label = insights_label(unit_name)
+        return {
+            "unit": label,
+            "enabled": self.unit_enabled(run_command, label),
+            "active": self.unit_state(run_command, label) == "active",
+            "next": "-",
+        }
+
     def installed_unit_dir(self, override: str | None = None) -> Path:
         override = override or os.environ.get("ORBI_UNIT_DIR")
         if override:
@@ -153,6 +183,9 @@ class LaunchdScheduler:
             .replace(REPO_DIR_PLACEHOLDER, str(Path(repo_dir).resolve()))
             .replace(USER_HOME_PLACEHOLDER, str(Path.home()))
             .replace("{{ORBI_LABEL}}", label_for(unit_name, instance))
+            .replace(
+                INSIGHTS_LABEL_PLACEHOLDER, insights_label(unit_name),
+            )
         )
 
     def content_sha(self, rendered: str) -> str:
@@ -278,10 +311,50 @@ class LaunchdScheduler:
             f"launchctl kickstart -k {self.target(label_for(unit_name, 1))}"
         )
 
+    def _insights_job(self, run_command, installed_dir: Path,
+                     unit_name: str | None, *, enable: bool,
+                     insights: bool) -> None:
+        """Converge the weekly insights agent onto the config switch.
+
+        Enabled: enable the label (FIRST — a stale disabled record fails
+        the bootstrap), bootstrap the plist when it is not loaded, and
+        re-bootstrap an IDLE loaded job whose plist was just rewritten
+        (the daemon-reload equivalent; a running insights run is never
+        killed). Disabled: bootout an idle job and disable the label so
+        no weekly run survives the switch. Only the OFF direction runs
+        on the self-heal path (`enable=False`), so the Issue #1364 rule
+        — a self-heal never re-enables a timer — still holds; turning
+        the switch ON is `orbi setup` / `orbi install-units`.
+        """
+        label = insights_label(unit_name)
+        plist = Path(installed_dir) / insights_plist_name(unit_name)
+        if not plist.is_file():
+            # Nothing is installed: nothing to load and, with the switch
+            # off, no disabled record to write either.
+            return
+        loaded = self._print_state(run_command, label) is not None
+        if not insights:
+            if loaded and self.unit_state(run_command, label) != "active":
+                run_command(["launchctl", "bootout", self.target(label)])
+            run_command(["launchctl", "disable", self.target(label)])
+            return
+        if enable:
+            run_command(["launchctl", "enable", self.target(label)])
+        if not loaded:
+            if enable:
+                run_command([
+                    "launchctl", "bootstrap", self.domain(), str(plist),
+                ])
+            return
+        if self.unit_state(run_command, label) != "active":
+            run_command(["launchctl", "bootout", self.target(label)])
+            run_command(["launchctl", "bootstrap", self.domain(), str(plist)])
+
     def activate_instances(self, run_command, installed_dir: Path,
                            unit_name: str | None = None, *,
                            max_concurrency: int,
-                           enable: bool = True) -> None:
+                           enable: bool = True,
+                           insights: bool = True) -> None:
         """Enable + bootstrap instances 1..max_concurrency, disable the
         surplus up to MAX_RUNNER_INSTANCES. A live instance is never
         booted out (bootout kills the job); an idle loaded instance is
@@ -315,6 +388,10 @@ class LaunchdScheduler:
                     "launchctl", "bootstrap", self.domain(),
                     str(installed_dir / plist_name(label)),
                 ])
+        self._insights_job(
+            run_command, Path(installed_dir), unit_name,
+            enable=enable, insights=insights,
+        )
         if not enable:
             return
         for label in labels[max_concurrency:]:
@@ -339,7 +416,9 @@ class LaunchdScheduler:
         installed_dir = Path(installed_dir)
         if not installed_dir.is_dir():
             return []
-        managed_re = re.compile(r"org\.orbi(?:\..+)?\.runner\.\d+\.plist")
+        managed_re = re.compile(
+            r"org\.orbi(?:\..+)?\.(?:runner\.\d+|insights)\.plist",
+        )
         entries: list[dict] = []
         for path in sorted(installed_dir.iterdir(), key=lambda p: p.name):
             name = path.name

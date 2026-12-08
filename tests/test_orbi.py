@@ -1749,11 +1749,18 @@ def _deploy_world(
     for name, body in (
         ("orbi@.service", "[Service]\nExecStart=/usr/bin/python3 bootstrap_runner.py\n"),
         ("orbi@.timer", "[Timer]\nOnCalendar=*-*-* *:00/5\n"),
+        # Issue #2609: the weekly insights unit pair of the deployment.
+        ("orbi-insights@.service",
+         "[Service]\nExecStart=%h/.local/bin/orbi insights\n"),
+        ("orbi-insights@.timer",
+         "[Timer]\nOnCalendar=Mon *-*-* 04:00:00\nPersistent=true\n"
+         "Unit=orbi-insights@%i.service\n"),
     ):
         (repo / "systemd" / name).write_text(body, encoding="utf-8")
     installed = tmp_path / "units"
     installed.mkdir()
-    for name in ("orbi@.service", "orbi@.timer"):
+    for name in ("orbi@.service", "orbi@.timer",
+                 "orbi-insights@.service", "orbi-insights@.timer"):
         installed_units.write_unit(
             installed / name,
             (repo / "systemd" / name).read_text(encoding="utf-8"),
@@ -1779,7 +1786,8 @@ def _deploy_world(
 
 def _fake_doctor_commands(monkeypatch, ssh_down: bool = False,
                           dirty: str = "",
-                          engine_expected: str | None = None) -> list:
+                          engine_expected: str | None = None,
+                          insights_state: str = "enabled") -> list:
     calls: list = []
 
     def fake_run(command, **kwargs):
@@ -1805,7 +1813,25 @@ def _fake_doctor_commands(monkeypatch, ssh_down: bool = False,
                 )
             return "abc\tHEAD"
         if command[:2] == ["systemctl", "--user"]:
-            assert command[2:5] == ["show", "-p", "ActiveState"]
+            # The instance state query, the timer list read and the
+            # insights timer's enablement (Issue #2609).
+            if command[2] == "list-timers":
+                return (
+                    "NEXT\n"
+                    "Mon 2026-08-31 04:00:00 +08  1h left  -  "
+                    "orbi-insights@1.timer orbi-insights@1.service\n"
+                )
+            if command[2] == "is-enabled":
+                # The real systemctl answer for a unit file that does not
+                # exist at all: the state word on stdout, exit 4.
+                if insights_state != "enabled":
+                    raise subprocess.CalledProcessError(
+                        4, command, output=insights_state + "\n",
+                    )
+                return "enabled"
+            assert command[2] == "show" and command[3:5] == [
+                "-p", "ActiveState",
+            ]
             return "active"
         if "journalctl" in command:
             return "line one\nline two"
@@ -1818,6 +1844,20 @@ def _fake_doctor_commands(monkeypatch, ssh_down: bool = False,
     return calls
 
 
+def _quiet_issue_read(monkeypatch) -> None:
+    """Answer the doctor's status issue read with an empty gh array.
+
+    A fake on the gh read itself (the external boundary), not on a
+    domain function: the patch ratchet hard-caps internal `setattr`
+    sites (Issue #789).
+    """
+    from orbi import github
+
+    monkeypatch.setattr(
+        github, "run_gh_read_command", lambda command, **kwargs: "[]",
+    )
+
+
 def test_install_units_command_reports_commit_and_hashes(monkeypatch,
                                                         tmp_path):
     from orbi import scheduler, systemd_deploy
@@ -1827,11 +1867,12 @@ def test_install_units_command_reports_commit_and_hashes(monkeypatch,
     captured = {}
 
     def fake_install(repo_dir, installed_dir, *, max_concurrency,
-                     run_command, unit_name=None, sched=None):
+                     run_command, unit_name=None, insights=True, sched=None):
         captured["repo_dir"] = repo_dir
         captured["installed_dir"] = installed_dir
         captured["max_concurrency"] = max_concurrency
         captured["run_command"] = run_command
+        captured["insights"] = insights
         return {
             "commit": "0123456789abcdef0123456789abcdef01234567",
             "installed_dir": installed,
@@ -1874,7 +1915,7 @@ def test_install_units_command_uses_deploy_home(monkeypatch, tmp_path):
     captured = {}
 
     def fake_install(repo_dir, installed_dir, *, max_concurrency, run_command,
-                     unit_name=None, sched=None):
+                     unit_name=None, insights=True, sched=None):
         captured["repo_dir"] = Path(repo_dir)
         captured["unit_name"] = unit_name
         return {
@@ -1912,7 +1953,7 @@ def test_doctor_report_routes_home_checks_to_deploy_home(
     seen = {}
 
     def spy_unit_status(repo_dir, installed_dir, unit_name=None, *,
-                        max_concurrency=1, sched=None):
+                        max_concurrency=1, insights=True, sched=None):
         seen["units"] = Path(repo_dir)
         seen["unit_name"] = unit_name
         return []
@@ -2067,6 +2108,16 @@ def _setup_result() -> dict:
                 "orbi@2.timer": {
                     "enabled": True, "active": True, "next": "-",
                 },
+            },
+        },
+        # Issue #2609: the weekly insights timer's own state.
+        "insights": {
+            "installed": True,
+            "timer": {
+                "unit": "orbi-insights@1.timer",
+                "enabled": True,
+                "active": False,
+                "next": "-",
             },
         },
         "checkout": {
@@ -3132,3 +3183,99 @@ def test_main_status_excludes_a_maintainer_blocked_delivery(
     out = capsys.readouterr().out
     assert "  active: -" in out
     assert "#42" not in out
+
+def test_doctor_report_reports_the_insights_timer_as_managed(
+    tmp_path, monkeypatch,
+):
+    """Issue #2609: the weekly insights timer is one of the deployment's
+    managed units — the drift section carries its hash, its schedule
+    state is reported and a tampered copy is DRIFT with the fix."""
+    from orbi import scheduler
+
+    config, installed = _deploy_world(tmp_path, drift=False)
+    _fake_doctor_commands(monkeypatch)
+    _quiet_issue_read(monkeypatch)
+    report = cli_doctor.doctor_report(config, installed)
+    lines = report.splitlines()
+    status = scheduler.unit_status(
+        config.repo_dir, installed, insights=config.insights_timer,
+    )
+    insights = [
+        entry for entry in status if entry["unit"].startswith(
+            "orbi-insights@"
+        )
+    ]
+    assert insights
+    for entry in insights:
+        assert (
+            f"  {entry['unit']}: sha256={entry['installed_sha256']}"
+        ) in lines
+    assert "orbi-insights@1.timer: active" in lines
+    # The next list-timers trigger is read for the insights timer too.
+    assert (
+        'insights=orbi-insights@1.timer enabled active=true '
+        'next="Mon 2026-08-31 04:00:00 +08"'
+    ) not in lines  # that line belongs to `orbi setup`, not doctor
+
+    # A tampered installed timer is DRIFT with the repair command.
+    tampered = installed / "orbi-insights@.timer"
+    tampered.write_text(
+        tampered.read_text(encoding="utf-8") + "# drift\n", encoding="utf-8",
+    )
+    report = cli_doctor.doctor_report(config, installed)
+    lines = report.splitlines()
+    assert "unit_drift: DRIFT" in lines
+    assert any(
+        line.strip().startswith("orbi-insights@.timer: repo=")
+        for line in lines
+    )
+    assert f"  fix: {scheduler.FIX_COMMAND}" in lines
+
+
+def test_doctor_report_reports_the_insights_timer_switched_off(
+    tmp_path, monkeypatch,
+):
+    """``insights_timer = false``: the timer is not a managed unit, so it
+    is neither checked nor silently expected — the report says why. A
+    deployment set up with the switch off carries no insights unit (the
+    install removes them), so nothing is reported as drift."""
+    from orbi import systemd_deploy
+
+    config, installed = _deploy_world(tmp_path, drift=False)
+    for name in systemd_deploy.INSIGHTS_UNIT_NAMES:
+        (installed / name).unlink()
+    _fake_doctor_commands(monkeypatch)
+    _quiet_issue_read(monkeypatch)
+    config = dataclasses.replace(config, insights_timer=False)
+    report = cli_doctor.doctor_report(config, installed)
+    lines = report.splitlines()
+    assert "unit_drift: clean" in lines
+    assert "insights_timer: disabled (insights_timer = false)" in lines
+    assert not any(line.startswith("orbi-insights@") for line in lines)
+
+
+def test_doctor_report_survives_a_never_installed_insights_timer(
+    tmp_path, monkeypatch,
+):
+    """The documented upgrade path (Issue #2609): ``insights_timer`` defaults
+    to true, an EXISTING deployment has no insights unit until ``orbi
+    setup`` runs once, and systemctl answers ``not-found`` for it. The
+    report is produced and names the timer (plus the missing managed unit
+    as drift with the fix) instead of dying with a traceback while
+    diagnosing the deployment."""
+    from orbi import scheduler, systemd_deploy
+
+    config, installed = _deploy_world(tmp_path, drift=False)
+    for name in systemd_deploy.INSIGHTS_UNIT_NAMES:
+        (installed / name).unlink()
+    _fake_doctor_commands(monkeypatch, insights_state="not-found")
+    _quiet_issue_read(monkeypatch)
+    report = cli_doctor.doctor_report(config, installed)
+    lines = report.splitlines()
+    # The report is produced (the ``not-found`` answer is not a tool
+    # failure) and names the timer plus the missing managed unit.
+    assert any(
+        line.startswith("orbi-insights@1.timer: ") for line in lines
+    )
+    assert "unit_drift: DRIFT" in lines
+    assert f"  fix: {scheduler.FIX_COMMAND}" in lines

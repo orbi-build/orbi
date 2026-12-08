@@ -29,6 +29,15 @@ MAX_RUNNER_INSTANCES = 5
 REPO_DIR_PLACEHOLDER = "{{ORBI_REPO_DIR}}"
 USER_HOME_PLACEHOLDER = "{{ORBI_USER_HOME}}"
 
+# The weekly delivery-insights schedule (Issue #2609): ONE unit beside the
+# Runner ticks. It carries the deployment's unit prefix and the same "@"
+# template form as the Runner units, so a named deployment (unit_name)
+# never collides with another one and the drift check sees it with the
+# rest. The launchd agent has no instance argument, so its plist carries
+# its own label placeholder.
+INSIGHTS_INSTANCE = 1
+INSIGHTS_LABEL_PLACEHOLDER = "{{ORBI_INSIGHTS_LABEL}}"
+
 
 def unit_prefix(unit_name: str | None = None) -> str:
     """The systemd-shape name prefix shared by every generated name."""
@@ -50,3 +59,15 @@ def service_instances(unit_name: str | None = None,
                       count: int = 1) -> tuple[str, ...]:
     prefix = unit_prefix(unit_name)
     return tuple(f"{prefix}@{index}.service" for index in range(1, count + 1))
+
+
+def insights_unit_names(unit_name: str | None = None) -> tuple[str, str]:
+    """The installed (service, timer) file names of the weekly insights run."""
+    prefix = unit_prefix(unit_name)
+    return f"{prefix}-insights@.service", f"{prefix}-insights@.timer"
+
+
+def insights_timer_instance(unit_name: str | None = None) -> str:
+    """The ONE schedule instance of the weekly insights timer."""
+    prefix = unit_prefix(unit_name)
+    return f"{prefix}-insights@{INSIGHTS_INSTANCE}.timer"

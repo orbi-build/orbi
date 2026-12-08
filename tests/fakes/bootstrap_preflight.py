@@ -31,11 +31,21 @@ def _drift_world(tmp_path, drift: bool) -> tuple[Path, Path]:
     for name, body in (
         ("orbi@.service", "[Service]\nExecStart=/usr/bin/python3 bootstrap_runner.py\n"),
         ("orbi@.timer", "[Timer]\nOnCalendar=*-*-* *:00/5\n"),
+        # Issue #2609: the weekly insights unit pair every deployment
+        # checkout carries, so the fixture is a complete deployment.
+        ("orbi-insights@.service",
+         "[Service]\nExecStart=%h/.local/bin/orbi insights\n"),
+        ("orbi-insights@.timer",
+         "[Timer]\nOnCalendar=Mon *-*-* 04:00:00\nPersistent=true\n"
+         "Unit=orbi-insights@%i.service\n"),
     ):
         (repo / "systemd" / name).write_text(body, encoding="utf-8")
     installed = tmp_path / "units"
     installed.mkdir()
-    for name in ("orbi@.service", "orbi@.timer"):
+    for name in (
+        "orbi@.service", "orbi@.timer",
+        "orbi-insights@.service", "orbi-insights@.timer",
+    ):
         text = (repo / "systemd" / name).read_text(encoding="utf-8")
         if drift and name == "orbi@.timer":
             text += "# drift\n"
