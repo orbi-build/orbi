@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -67,6 +68,9 @@ def test_judge_delivery_runs_the_review_session_and_reads_its_file(
     )
     assert verdicts[0]["category"] == "evolution"
     assert calls[0][3]["role"] == "review"
+    # A model session is a run-scoped attempt: it mints and binds its own
+    # run id, exactly like `orbi suggest` (the journal lines carry it).
+    assert re.fullmatch(r"[0-9a-f]{8}", calls[0][3]["run_id"])
     assert calls[0][3]["session_dir"] == tmp_path / "pr-7"
     assert calls[0][3]["timeout"] == 600
     assert calls[0][3]["env"]["ORBI_INSIGHTS_OUT"].endswith("verdict.json")

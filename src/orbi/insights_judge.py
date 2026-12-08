@@ -18,6 +18,7 @@ import json
 import subprocess
 from pathlib import Path
 
+from orbi.journal import new_run_id, set_run_id
 from orbi.pi_command import ROLE_REVIEW
 from orbi.pi_session import run_ticket_agent
 
@@ -136,14 +137,23 @@ def judge_delivery(issue: dict, change_ids: list[str], evidence: str, *,
     The out file is removed first: a stale answer from an earlier attempt
     must never be read as this session's answer. A missing file means the
     model ended without calling the tool.
+
+    The session mints its own run id and binds it, exactly like the
+    sibling maintainer-run session (`orbi suggest`): a model session is a
+    run-scoped attempt, so its journal lines carry the `[run_id]` prefix
+    and can be correlated with the `insights_judgment_failed` line the
+    caller writes.
     """
     session_dir = session_root / f"pr-{issue['number']}"
     session_dir.mkdir(parents=True, exist_ok=True)
     out_path = session_dir / "verdict.json"
     if out_path.exists():
         out_path.unlink()
+    run_id = new_run_id()
+    set_run_id(run_id)
     run_ticket_agent(
         issue, config, repo,
+        run_id=run_id,
         role=ROLE_REVIEW,
         session_dir=session_dir,
         system_prompt=render_system_prompt(language_code),
