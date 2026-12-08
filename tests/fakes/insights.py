@@ -14,6 +14,8 @@ import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from orbi import insights
+from orbi.insights_grouping import INSIGHTS_GROUPS_ENV
 from orbi.insights_judge import INSIGHTS_VERDICT_ENV
 from seam import seam
 
@@ -149,12 +151,69 @@ def install_gh(monkeypatch, **kwargs) -> FakeGhReads:
     return fake
 
 
-def install_judgment(monkeypatch, by_issue: dict[int, dict | None], *,
-                     calls: list | None = None,
-                     error: BaseException | None = None,
-                     raw_by_issue: dict[int, str] | None = None):
-    """Stub the review session as a fake Pi that writes the tool file."""
+def freeze_clock(monkeypatch, when: datetime) -> None:
+    """Pin the insights command's own clock (it runs without a `now`)."""
+    class FrozenDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return when if tz is not None else when.replace(tzinfo=None)
+
+    monkeypatch.setattr(insights, "datetime", FrozenDatetime)
+
+
+def install_github(monkeypatch, gh) -> object:
+    """Route the `gh` argv to FakeGh and every other command to git.
+
+    `seam.run_command` is the one subprocess seam: insights reads git
+    through it and GitHub through the adapter above it, so a fake that
+    answers ONLY gh would break the real repository the test built.
+    """
+    real = seam.run_command
+
+    def route(command, **call_kwargs):
+        if command[:1] == ["gh"]:
+            return gh(list(command), **call_kwargs)
+        return real(command, **call_kwargs)
+
+    monkeypatch.setattr(seam, "run_command", route)
+    return gh
+
+
+def install_judgment(
+    monkeypatch, by_issue: dict[int, dict | None], *,
+    calls: list | None = None, error: BaseException | None = None,
+    raw_by_issue: dict[int, str] | None = None,
+    grouping: dict | None = None,
+    grouping_calls: list | None = None,
+    grouping_error: BaseException | None = None,
+    raw_grouping: str | None = None,
+    write_grouping: bool = True,
+):
+    """Stub the two review-role sessions as one fake Pi.
+
+    A session whose env names the grouping file answers with `grouping`
+    (an empty group list by default), the other answers with the delivery's
+    verdicts, so a test that drives only one of them never needs a second
+    patch.
+    """
     def agent(issue, config, source_repo, **kwargs):
+        if INSIGHTS_GROUPS_ENV in kwargs["env"]:
+            if grouping_calls is not None:
+                grouping_calls.append((issue, config, source_repo, kwargs))
+            if grouping_error is not None:
+                raise grouping_error
+            if not write_grouping:
+                # A session that ended without calling the tool: no file.
+                return ""
+            path = Path(kwargs["env"][INSIGHTS_GROUPS_ENV])
+            answer = ({"groups": []} if grouping is None else grouping)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(
+                raw_grouping if raw_grouping is not None
+                else json.dumps(answer),
+                encoding="utf-8",
+            )
+            return ""
         if calls is not None:
             calls.append((issue, config, source_repo, kwargs))
         if error is not None:

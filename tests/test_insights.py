@@ -194,7 +194,7 @@ def test_the_recorded_answers_reach_the_output_and_counts_add_up(
     # means the fake gh and git are still in place.
     install_judgment(monkeypatch, FIXTURE_ANSWERS, calls=calls)
 
-    result = insights.run_insights(config, repo=REPO, now=NOW)
+    result = insights.run_insights(config, repo=REPO, now=NOW, dry_run=True)
 
     by_pr = {item["pr"]: item for item in result["deliveries"]}
     assert by_pr[1671]["reworked"] is True
@@ -223,7 +223,7 @@ def test_the_evidence_carries_the_issue_and_the_rework_diff(
     repo, fake, config = install_fixture(monkeypatch, tmp_path)
     install_judgment(monkeypatch, FIXTURE_ANSWERS, calls=calls)
 
-    insights.run_insights(config, repo=REPO, now=NOW)
+    insights.run_insights(config, repo=REPO, now=NOW, dry_run=True)
 
     evidence = calls[0][3]["context"]
     assert "Keep the first N entries after validation" in evidence
@@ -242,9 +242,9 @@ def test_a_second_run_does_not_start_a_session(monkeypatch, tmp_path):
     repo, fake, config = install_fixture(monkeypatch, tmp_path)
     install_judgment(monkeypatch, FIXTURE_ANSWERS, calls=calls)
 
-    insights.run_insights(config, repo=REPO, now=NOW)
+    insights.run_insights(config, repo=REPO, now=NOW, dry_run=True)
     assert len(calls) == 2
-    insights.run_insights(config, repo=REPO, now=NOW)
+    insights.run_insights(config, repo=REPO, now=NOW, dry_run=True)
     assert len(calls) == 2
 
 
@@ -276,7 +276,7 @@ def test_failures_are_retried_then_recorded_as_unclear(monkeypatch, tmp_path):
     calls = []
     install_judgment(monkeypatch, {}, calls=calls)
 
-    first = insights.run_insights(config, repo=REPO, now=NOW)
+    first = insights.run_insights(config, repo=REPO, now=NOW, dry_run=True)
     assert calls and len(calls) == 1
     assert first["deliveries"][0]["judgment"] == "failed"
     assert first["deliveries"][0]["changes"][0]["category"] is None
@@ -285,9 +285,9 @@ def test_failures_are_retried_then_recorded_as_unclear(monkeypatch, tmp_path):
     )
     assert cached["deliveries"]["10"]["failures"] == 1
 
-    insights.run_insights(config, repo=REPO, now=NOW)
+    insights.run_insights(config, repo=REPO, now=NOW, dry_run=True)
     assert len(calls) == 2
-    third = insights.run_insights(config, repo=REPO, now=NOW)
+    third = insights.run_insights(config, repo=REPO, now=NOW, dry_run=True)
     assert len(calls) == 3
     cached = insights_cache.load(
         insights_cache.cache_path(config.deploy_home, REPO),
@@ -297,7 +297,7 @@ def test_failures_are_retried_then_recorded_as_unclear(monkeypatch, tmp_path):
     assert third["deliveries"][0]["changes"][0]["category"] == "unclear"
     assert third["counts"]["unclear"] == 1
 
-    insights.run_insights(config, repo=REPO, now=NOW)
+    insights.run_insights(config, repo=REPO, now=NOW, dry_run=True)
     assert len(calls) == 3
 
 
@@ -314,7 +314,7 @@ def test_a_timed_out_session_records_one_failure(monkeypatch, tmp_path):
         error=subprocess.TimeoutExpired("pi", 600),
     )
 
-    result = insights.run_insights(config, repo=REPO, now=NOW)
+    result = insights.run_insights(config, repo=REPO, now=NOW, dry_run=True)
 
     cached = insights_cache.load(
         insights_cache.cache_path(config.deploy_home, REPO),
@@ -354,7 +354,7 @@ def test_dry_run_records_no_github_write_command(monkeypatch, tmp_path):
     repo, fake, config = install_fixture(monkeypatch, tmp_path)
     install_judgment(monkeypatch, FIXTURE_ANSWERS)
 
-    insights.run_insights(config, repo=REPO, now=NOW)
+    insights.run_insights(config, repo=REPO, now=NOW, dry_run=True)
 
     for command in fake.commands:
         assert command[0] == "gh"
@@ -367,7 +367,7 @@ def test_dry_run_records_no_github_write_command(monkeypatch, tmp_path):
 def test_text_output_names_the_categories_and_counts(monkeypatch, tmp_path):
     repo, fake, config = install_fixture(monkeypatch, tmp_path)
     install_judgment(monkeypatch, FIXTURE_ANSWERS)
-    result = insights.run_insights(config, repo=REPO, now=NOW)
+    result = insights.run_insights(config, repo=REPO, now=NOW, dry_run=True)
 
     text = insights.render_text(result)
 
@@ -417,8 +417,8 @@ def test_a_model_unclear_answer_is_recorded_and_not_retried(
         "reason": "The evidence does not support another category.",
     }]}}, calls=calls)
 
-    first = insights.run_insights(config, repo=REPO, now=NOW)
-    second = insights.run_insights(config, repo=REPO, now=NOW)
+    first = insights.run_insights(config, repo=REPO, now=NOW, dry_run=True)
+    second = insights.run_insights(config, repo=REPO, now=NOW, dry_run=True)
 
     assert len(calls) == 1
     assert first["deliveries"][0]["changes"][0]["category"] == "unclear"

@@ -133,6 +133,10 @@ class FakeGh:
         # ("1.png" for `![x](./1.png)`, Issue #2364): gh still creates the
         # Issue with the rest and exits non-zero.
         self.refuse_attachments: set[str] = set()
+        # The pull requests that closed each commit, keyed by commit SHA
+        # (the per-commit `GET /commits/{sha}/pulls` read the insights
+        # rework evidence uses, Issue #2608).
+        self.commit_prs: dict[str, list[dict]] = {}
         # Every uploaded attachment and every Markdown rendering, in order.
         # `markdown_fields` is the request behind each rendering: GitHub's
         # endpoint only signs a native image for `mode=gfm` with `context`
@@ -167,6 +171,14 @@ class FakeGh:
             "author": {"login": author},
             "_created": self._next_clock(),
         }
+
+    def add_commit_pull_request(self, sha: str, number: int, *,
+                                title: str = "Change",
+                                body: str = "") -> None:
+        """The pull request GitHub closes for one commit (Issue #2608)."""
+        self.commit_prs[sha] = [{
+            "number": number, "title": title, "body": body,
+        }]
 
     def add_blocker(self, number: int, blocker: int, *,
                     state: str = "OPEN") -> None:
@@ -212,7 +224,9 @@ class FakeGh:
                merged_at: str | None = None, body: str = "",
                merge_commit: str | None = None,
                title: str = "Pull request",
-               cross_repository: bool = False) -> None:
+               cross_repository: bool = False,
+               closing_issues: tuple[int, ...] = (),
+               commits: tuple[str, ...] = ()) -> None:
         owner, name = self.repo.split("/", 1)
         self.prs[number] = {
             "number": number, "title": title, "state": state,
@@ -238,6 +252,14 @@ class FakeGh:
             # GitHub's own "this PR's head is not in this repository"
             # (Issue #2234): a fork PR that reuses the delivery branch name.
             "isCrossRepository": cross_repository,
+            # The Issue a delivery PR closes and the commits it carries
+            # (`gh pr list --json closingIssuesReferences`, `gh pr view
+            # --json commits`): the insights delivery read asks for both
+            # (Issue #2608).
+            "closingIssuesReferences": [
+                {"number": issue} for issue in closing_issues
+            ],
+            "commits": [{"oid": sha} for sha in commits],
             "_created": self._next_clock(),
         }
 
@@ -383,6 +405,7 @@ class FakeGh:
         "close": ("--repo", "--reason", "--comment"),
         "create": ("--repo", "--title", "--body", "--milestone", "--label",
                    "--attach"),
+        "reopen": ("--repo",),
     }
 
     def _issue(self, args: list[str]) -> str:
@@ -416,6 +439,11 @@ class FakeGh:
             # (prShared.createComment); the adapter returns it so a caller
             # can link that comment (Issue #2287).
             return comment["url"]
+        if sub == "reopen":
+            # The documented `gh issue reopen`: a closed Issue reads OPEN
+            # again and keeps its body, labels and relations.
+            issue["state"] = "open"
+            return ""
         # `close` — the last verb `_ISSUE_FLAGS` admits above. Its
         # `--comment` posts the closing comment as the same verb's effect
         # (the answer's receipt rides the Issue close, Issue #2337).
@@ -893,6 +921,17 @@ class FakeGh:
                 milestone for milestone in self.milestones.values()
                 if state == "all" or milestone["state"] == state
             ]])
+        match = re.fullmatch(
+            r"repos/([^/]+/[^/]+)/commits/([^/]+)/pulls", path,
+        )
+        if match:
+            # The per-commit pull-request read (Issue #2608): the insights
+            # rework evidence names the change that reworked a delivery.
+            # `--paginate` prints one array per page; the fake holds one.
+            self._repo_or_fail(match.group(1))
+            self._known_flags(flags, ("--paginate",),
+                              ["gh", "api", path])
+            return json.dumps(self.commit_prs.get(match.group(2), []))
         match = re.fullmatch(
             r"repos/([^/]+/[^/]+)/commits/([^/]+)/check-runs", path,
         )

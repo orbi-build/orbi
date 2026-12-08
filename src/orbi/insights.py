@@ -1,4 +1,4 @@
-"""Delivery insights: find reworked Orbi deliveries and judge why (Issue #2603).
+"""Delivery insights: find reworked Orbi deliveries and judge why (Issues #2603, #2608).
 
 `orbi insights --dry-run` is a read-only maintainer command. It considers
 Orbi deliveries merged in the last 4 weeks and at least 14 days old,
@@ -8,10 +8,16 @@ reworked delivery once (`orbi.insights_judge`). Verdicts are cached under
 `<deploy_home>/.orbi/insights/`; a second run does not start a session for
 a delivery already judged.
 
-Nothing here writes to GitHub: discovery uses `gh pr list`, the
-delivery's own commit read and `gh issue view`, and the output is
-printed. `--dry-run` is accepted as the explicit guarantee; this first
-ticket has no write path at all.
+Without `--dry-run` the judged verdicts continue into the proposal path
+(`orbi.insights_proposal`): one grouping session per run, one drafted
+proposal Issue per cause that reworked at least 2 different deliveries,
+and the week's report Epic they are attached to. `--dry-run` stops after
+judging, so it records no GitHub write at all.
+
+`--json` only changes the output format: it adds `week`, `report`,
+`proposals`, `session_dirs` and `groups` (the per-cause decision the
+report is rendered from, so a run that filed nothing still says why) to
+the judgment result and its `counts`.
 
 The merged-PR list deliberately does NOT ask for `--json commits`: one
 per-PR commit connection multiplies into GitHub's 500,000-node GraphQL
@@ -27,7 +33,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from orbi import github, insights_cache, issue_material, timestamps
+from orbi import (
+    github, insights_cache, insights_proposal, issue_material, timestamps,
+)
 from orbi.gitops import is_delivery_branch
 from orbi.insights_diff import delivery_diff, find_rework
 from orbi.insights_judge import (
@@ -236,7 +244,10 @@ def _change_text(repo_dir: Path, repo: str, item: dict) -> dict:
         text = f"Pull request #{number}: {title}"
         if body:
             text = f"{text}\n\n{body}"
-        return {**item, "change_id": str(number), "text": text}
+        return {
+            **item, "change_id": str(number), "text": text,
+            "url": f"https://github.com/{repo}/pull/{number}",
+        }
     message = run_command(
         ["git", "show", "-s", "--format=%B", commit], cwd=repo_dir,
     ).strip()
@@ -244,6 +255,7 @@ def _change_text(repo_dir: Path, repo: str, item: dict) -> dict:
     return {
         **item, "change_id": change_id,
         "text": f"Commit {change_id}: {message}",
+        "url": f"https://github.com/{repo}/commit/{commit}",
     }
 
 
@@ -318,6 +330,7 @@ def _unclear_verdicts(change_ids: list[str], reason: str) -> list[dict]:
 def _report_change(change: dict, verdict: dict | None) -> dict:
     item = {
         "change": change["change_id"], "commit": change["commit"],
+        "url": change["url"],
         "category": None, "reason": None, "root_cause": None,
         "ticket_quote": None, "rule_suggestion": None,
     }
@@ -331,7 +344,8 @@ def _report_change(change: dict, verdict: dict | None) -> dict:
 
 def _judgment_entry(config, repo, delivery, changes, raw_patch, *,
                     language_code, session_root, cached,
-                    max_evidence_chars) -> tuple[dict, list[dict] | None]:
+                    max_evidence_chars,
+                    sessions: list[str]) -> tuple[dict, list[dict] | None]:
     """The cached or fresh judgment of one reworked delivery."""
     change_ids = [change["change_id"] for change in changes]
     entry = cached.get(str(delivery.number))
@@ -339,6 +353,7 @@ def _judgment_entry(config, repo, delivery, changes, raw_patch, *,
     if verdicts is not None:
         return entry, verdicts
     issue = delivery_issue(delivery, repo)
+    sessions.append(str(Path(session_root) / f"pr-{delivery.issue_number}"))
     evidence = build_evidence(
         issue_material.text(issue), raw_patch, changes,
         max_chars=max_evidence_chars,
@@ -372,8 +387,14 @@ def _judgment_entry(config, repo, delivery, changes, raw_patch, *,
 
 def run_insights(config, *, repo: str,
                  now: datetime | None = None,
-                 max_evidence_chars: int = MAX_EVIDENCE_CHARS) -> dict:
-    """Find reworked deliveries, judge them once, and return the result."""
+                 max_evidence_chars: int = MAX_EVIDENCE_CHARS,
+                 dry_run: bool = False) -> dict:
+    """Find reworked deliveries, judge them once, and return the result.
+
+    `dry_run` stops after the judgment: grouping and drafting exist only to
+    file a proposal, so a dry run starts no grouping or drafting session
+    and records no GitHub write.
+    """
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
@@ -384,6 +405,7 @@ def run_insights(config, *, repo: str,
     language_code = merged_repo_language(config, repo)
     base = base_reference(config.repo_dir, config.base_branch)
     reports: list[dict] = []
+    sessions: list[str] = []
     for delivery in select_deliveries(list_pull_requests(repo), repo, now):
         shas = set(delivery_shas(config.repo_dir, repo, delivery))
         raw_patch, _ = delivery_diff(
@@ -408,6 +430,7 @@ def run_insights(config, *, repo: str,
                 config, repo, delivery, changes, raw_patch,
                 language_code=language_code, session_root=session_root,
                 cached=cached, max_evidence_chars=max_evidence_chars,
+                sessions=sessions,
             )
             cached[str(delivery.number)] = entry
             by_change = {
@@ -428,10 +451,28 @@ def run_insights(config, *, repo: str,
         for change in report["changes"]:
             if change["category"] in counts:
                 counts[change["category"]] += 1
-    return {
+    result = {
         "repo": repo, "generated_at": now.isoformat(),
+        "week": insights_proposal.week_key(now),
         "deliveries": reports, "counts": counts,
+        "report": None, "proposals": [], "groups": [],
+        "session_dirs": sessions,
     }
+    if dry_run:
+        return result
+    verdicts = insights_proposal.proposal_verdicts(reports)
+    if not verdicts:
+        return result
+    report, proposals, decisions = insights_proposal.run_proposals(
+        config, repo, now=now, verdicts=verdicts, counts=counts,
+        language_code=language_code, session_root=session_root,
+        sessions=sessions,
+    )
+    result.update(
+        report=report, proposals=proposals,
+        groups=insights_proposal.group_summaries(decisions),
+    )
+    return result
 
 
 def render_text(result: dict) -> str:
@@ -466,6 +507,24 @@ def render_text(result: dict) -> str:
             for category in INSIGHTS_CATEGORIES
         )
     )
+    lines.append(f"week={result['week']}")
+    lines.append(
+        "report=" + (
+            "-" if result["report"] is None else f"#{result['report']}"
+        )
+    )
+    for proposal in result["proposals"]:
+        lines.append(
+            f"proposal=#{proposal['issue']} {proposal['title']}: "
+            f"{proposal['why']}"
+        )
+    for group in result["groups"]:
+        issue = "-" if group["issue"] is None else f"#{group['issue']}"
+        lines.append(
+            f"group={group['status']} verdicts={len(group['verdicts'])} "
+            f"deliveries={len(group['deliveries'])} proposal={issue} "
+            f"reason={group['reason'] or '-'}"
+        )
     return "\n".join(lines)
 
 
@@ -477,13 +536,14 @@ def register_cli(subparsers, common) -> None:
     """Register `orbi insights` (kept here so cli_parser stays a dispatcher)."""
     parser = subparsers.add_parser(
         "insights", parents=[common],
-        help="read-only delivery insights: find Orbi deliveries later "
-             "changes reworked and judge why (never writes to GitHub)",
+        help="delivery insights: find Orbi deliveries later changes "
+             "reworked, judge why and file a proposal under the week's "
+             "report Epic",
     )
     parser.add_argument(
         "--dry-run", action="store_true",
-        help="guarantee no GitHub write; this read-only version has no "
-             "write path at all",
+        help="only read and judge: no GitHub write, no grouping session "
+             "and no proposal",
     )
     parser.add_argument(
         "--json", action="store_true",

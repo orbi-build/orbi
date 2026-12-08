@@ -222,8 +222,32 @@ def test_render_text_shows_an_unjudged_change():
             "changes": [{"change": "3", "category": None}],
         }],
         "counts": {category: 0 for category in insights.INSIGHTS_CATEGORIES},
+        "week": "2026w04", "report": None, "proposals": [], "groups": [],
     }
     assert "judgment failed" in insights.render_text(result)
+
+
+def test_render_text_states_the_week_the_report_the_proposals_and_the_groups():
+    result = {
+        "repo": REPO, "deliveries": [], "week": "2026w04", "report": 7,
+        "proposals": [{
+            "issue": 8, "title": "State the rule", "why": "One cause.",
+        }],
+        "groups": [
+            {"status": "filed", "verdicts": ["1:11", "2:22"],
+             "deliveries": [1, 2], "issue": 8, "reason": None},
+            {"status": "single", "verdicts": ["3:33"],
+             "deliveries": [3], "issue": None, "reason": None},
+        ],
+        "counts": {category: 0 for category in insights.INSIGHTS_CATEGORIES},
+    }
+    text = insights.render_text(result)
+    assert "week=2026w04" in text
+    assert "report=#7" in text
+    assert "proposal=#8 State the rule: One cause." in text
+    assert "group=filed verdicts=2 deliveries=2 proposal=#8 reason=-" in text
+    assert "group=single verdicts=1 deliveries=1 proposal=- reason=-" in text
+    assert "report=-" in insights.render_text({**result, "report": None})
 
 
 def test_run_insights_accepts_a_naive_now_and_a_non_reworked_delivery(

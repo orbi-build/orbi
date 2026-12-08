@@ -142,11 +142,17 @@ def _selected_repo(config: config_domain.RunnerConfig, args,
 
 
 def command_insights(config: config_domain.RunnerConfig, args, parser) -> int:
-    """The read-only delivery insights (Issue #2603); no GitHub write."""
+    """The delivery insights (Issues #2603, #2608).
+
+    `--dry-run` guarantees no GitHub write; without it the command files
+    one proposal Issue per recurring cause under the week's report Epic.
+    """
     repo = _selected_repo(config, args, parser)
     LOGGER.info("insights repo=%s dry_run=%s", repo, args.dry_run)
     try:
-        result = insights.run_insights(config, repo=repo)
+        result = insights.run_insights(
+            config, repo=repo, dry_run=args.dry_run,
+        )
     except Exception as exc:
         print(f"insights_failed reason={exc}", file=sys.stderr)
         return 1
