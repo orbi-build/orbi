@@ -425,7 +425,10 @@ def _round_verdict_phase(work: _Round) -> bool:
         # The reviewer's question rides the exception into the stop report,
         # which renders it and may answer it once (Issue #2220).
         message, actions, stop = question.review_stop(
-            verdict, comments=question.question_history(number, source_repo))
+            verdict, comments=question.question_history(number, source_repo),
+            checks=work.checks, source_repo=source_repo,
+            language_code=language.of(config),
+        )
         raise HumanDecisionRequired(message, action=actions, question=stop)
     if not review_has_findings(verdict):
         # Issue #2482: keep the pass before the re-freeze read.

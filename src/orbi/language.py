@@ -40,6 +40,7 @@ from typing import Mapping
 from orbi.closed_issue_stop import CLOSED_ISSUE_MESSAGES
 from orbi.language_failure import FAILURE_MESSAGES
 from orbi.language_terms import EXTRA_MESSAGES
+from orbi.language_terms_question import CI_QUESTION_MESSAGES
 
 LANGUAGE_EN = "en"
 LANGUAGE_ZH = "zh"
@@ -919,9 +920,9 @@ MESSAGES: dict[str, tuple[str, str]] = {
 }
 
 # The display vocabulary (Issue #1729), the base-branch-red messages
-# (Issue #1825), the missing-permission scene (#1918) and the closed-Issue
-# stop notice (#2475): one reading point.
-MESSAGES.update(EXTRA_MESSAGES)
+# (Issue #1825), the missing-permission scene (#1918), the closed-Issue
+# stop notice (#2475) and the red-check question (#2613): one reading point.
+MESSAGES.update(EXTRA_MESSAGES | CI_QUESTION_MESSAGES)
 MESSAGES.update(FAILURE_MESSAGES)
 MESSAGES.update(CLOSED_ISSUE_MESSAGES)
 

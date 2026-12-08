@@ -640,14 +640,17 @@ def _target_pr(
 ) -> dict | None:
     """The pull request an answer closes: the question's, else the delivery's.
 
-    A question may name its PR (the external-contribution stop always does,
-    through its `link` option); otherwise the answer concerns this Issue's
-    own delivery branch.
+    A question may name its PR through a `link` option's pull-request URL
+    (the external-contribution stop always does); otherwise the answer
+    concerns this Issue's own delivery branch.
     """
     named = next(
         (
             option.url for option in stop.question.options
-            if option.action == question.ACTION_LINK and option.url
+            if option.action == question.ACTION_LINK
+            # A CI stop's link names the repository setting or the workflow
+            # the person must change, never a PR (Issue #2613).
+            and option.url and "/pull/" in option.url
         ),
         None,
     )

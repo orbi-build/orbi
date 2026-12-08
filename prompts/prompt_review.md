@@ -107,7 +107,18 @@ Write `summary`, `question` and every `consequence` for a person who does
 not know Orbi's internal verification flow: no SHAs, no commands, no exit
 codes, no internal step names. Those belong in `details`.
 
-Every option of this verdict uses `"action": "amend_requeue"`: its
+When the blocker is a failed CI check, its options are actions a
+person can take on GitHub, never an acceptance criterion: the merge gate
+reads check status only, so an `amend_requeue` option that accepts the
+failure or asks for a repository setting change is carried out, changes
+nothing and burns a review round. Use `"action": "link"` with a `url` to the
+repository setting or workflow page the person must change (for example
+`https://github.com/<owner>/<repo>/settings` or
+`https://github.com/<owner>/<repo>/actions`), and state the person's step in
+`description`.
+
+For every other blocker, every option of this verdict uses
+`"action": "amend_requeue"`: its
 `description` is the exact acceptance criterion appended to the Issue body,
 written as one verifiable sentence, and its `consequence` is the plain
 sentence the person reads in its place — what they authorize by picking it,
