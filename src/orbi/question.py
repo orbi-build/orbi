@@ -55,6 +55,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
 from orbi import acceptance_section, language, notify, requeue, user_summary
+from orbi.checks import classify_checks
 from orbi.comment_kind import (
     COMMENT_KIND_REQUEUED, comment_kind_marker, parse_versioned_block,
     # `answer.py` reads this pattern through this module.
@@ -97,6 +98,44 @@ ACTIONS = (
 
 # The drafting mark the shape reads back as the field (Issue #2198).
 RECOMMENDED_MARK = "(Recommended)"
+
+# Issue #2613: the merge gate reads check status, never the Issue body. A
+# stop question blocked by a failed CI check therefore never offers an
+# `amend_requeue` option that accepts the failure or asks for a repository
+# action the engine cannot perform: it is carried out, changes nothing and
+# burns a review round. Those options become person actions instead.
+_CI_FAILURE_NAME = re.compile(
+    r"(?:CI\s+)?check\s+'([^']+)'\s+"
+    r"(?:failed|is\s+(?:FAILURE|ERROR)|"
+    r"is\s+[A-Za-z]+/(?!SUCCESS|NEUTRAL|SKIPPED)[A-Za-z_]+)",
+    re.IGNORECASE,
+)
+_CI_FAILURE_TEXT = re.compile(
+    r"\b(?:failing|failed)\s+(?:ci\s+)?(?:check|test)\b|"
+    r"\b(?:ci|check|test)\s+(?:failure|failed)\b|"
+    r"\benvironmental\s+(?:failure|check)\b|"
+    r"(?:检查失败|失败的?检查|环境性失败)",
+    re.IGNORECASE,
+)
+_CI_WAIVER_TEXT = (
+    "accept", "acknowledg", "waiv", "ignore", "skip", "bypass",
+    "not a merge blocker", "not blocking", "environmental",
+    "接受", "认可", "忽略", "跳过", "绕过", "环境性", "不视为", "不阻塞",
+)
+_CI_REPOSITORY_ACTION_TEXT = (
+    "repository setting", "settings", "dependency graph", "workflow",
+    "enable", "disable", "permission", "credential",
+    "设置", "工作流", "启用", "禁用", "权限", "凭据",
+)
+_SETTINGS_DOCS_URL = (
+    "https://docs.github.com/en/repositories/"
+    "managing-your-repositorys-settings-and-features"
+)
+_WORKFLOW_DOCS_URL = (
+    "https://docs.github.com/en/actions/"
+    "managing-workflow-runs-and-deployments/"
+    "managing-workflow-runs/disabling-and-enabling-a-workflow"
+)
 
 ANSWER_ACCEPT = "accept"
 ANSWER_DECLINE = "decline"
@@ -621,7 +660,117 @@ def stop_reason(stop: StopQuestion | None, default: str) -> str:
     return (stop.question.summary or default) if stop is not None else default
 
 
+def _option_text(option: Option) -> str:
+    return " ".join(
+        part for part in (
+            option.label, option.description, option.consequence,
+        ) if part
+    )
+
+
+def _failed_check_names(
+    verdict: object, checks: Sequence[object] | None,
+) -> tuple[str, ...]:
+    """The failed checks the gate names, from the rollup and the verdict.
+
+    The rollup is the check data a review round already holds; the verdict's
+    finding repeats the gate line the reviewer saw. An unreadable list is no
+    evidence and never fails the stop.
+    """
+    names: list[str] = []
+    entries = list(checks or ())
+    dict_entries = [entry for entry in entries if isinstance(entry, dict)]
+    if dict_entries:
+        failed = classify_checks(dict_entries)[1]
+        names.extend(
+            entry["name"] for entry in failed
+            if isinstance(entry.get("name"), str) and entry["name"].strip()
+        )
+    names.extend(
+        entry.strip() for entry in entries
+        if isinstance(entry, str) and entry.strip()
+    )
+    text = json.dumps(verdict, ensure_ascii=False)
+    names.extend(
+        match.group(1).strip()
+        for match in _CI_FAILURE_NAME.finditer(text)
+        if match.group(1).strip()
+    )
+    return tuple(dict.fromkeys(names))
+
+
+def _waives_ci_failure(option: Option, failed_names: Sequence[str]) -> bool:
+    """True when an amend option accepts a failed check or repairs its repo.
+
+    The option must name a failed check (or say "the failing check") before
+    its wording is judged, so an ordinary criterion is never dropped.
+    """
+    text = _option_text(option).casefold()
+    named = any(name.casefold() in text for name in failed_names)
+    if not (named or _CI_FAILURE_TEXT.search(text)):
+        return False
+    return (
+        any(marker in text for marker in _CI_WAIVER_TEXT)
+        or any(marker in text for marker in _CI_REPOSITORY_ACTION_TEXT)
+    )
+
+
+def _ci_person_action_options(
+    language_code: str, source_repo: str | None,
+) -> tuple[Option, ...]:
+    base = f"https://github.com/{source_repo}" if source_repo else None
+    return (
+        Option(
+            label=language.text(language_code, "question.ci_setting_label"),
+            description=language.text(
+                language_code, "question.ci_setting_description",
+            ),
+            action=ACTION_LINK,
+            url=f"{base}/settings" if base else _SETTINGS_DOCS_URL,
+        ),
+        Option(
+            label=language.text(language_code, "question.ci_workflow_label"),
+            description=language.text(
+                language_code, "question.ci_workflow_description",
+            ),
+            action=ACTION_LINK,
+            url=f"{base}/actions" if base else _WORKFLOW_DOCS_URL,
+        ),
+    )
+
+
+def _without_ci_waivers(
+    stop: StopQuestion, *, failed_names: Sequence[str],
+    source_repo: str | None, language_code: str,
+) -> StopQuestion:
+    """Drop amend options the merge gate can never honour for a red check.
+
+    A dropped option is replaced by the person-action link when fewer than
+    two remain; an unchanged question is returned object-identical.
+    """
+    if not failed_names:
+        return stop
+    kept = [
+        option for option in stop.question.options
+        if not (
+            option.action == ACTION_AMEND_REQUEUE
+            and _waives_ci_failure(option, failed_names)
+        )
+    ]
+    if len(kept) == len(stop.question.options):
+        return stop
+    links = _ci_person_action_options(language_code, source_repo)
+    kept.extend(links[:max(0, 2 - len(kept))])
+    return StopQuestion(
+        stop.decision_class,
+        replace(stop.question, options=tuple(kept)),
+    )
+
+
 def review_stop(verdict: dict, *, comments: Sequence[dict] | None = None,
+               checks: Sequence[object] | None = None,
+               source_repo: str | None = None,
+               language_code: str = language.DEFAULT_LANGUAGE,
                ) -> tuple[str, str, StopQuestion | None]:
     """The (message, action, question) of a blocked_on_human_decision verdict.
 
@@ -631,6 +780,10 @@ def review_stop(verdict: dict, *, comments: Sequence[dict] | None = None,
     or wrote one the shape cannot read. Its id is the engine's own, one past
     the highest id already on the Issue: the model writes no id, so a stop
     that echoes an earlier one can never reuse it (Issue #2227).
+
+    When the blocker is a failed CI check, an `amend_requeue` option that
+    accepts it or asks for a repository action is replaced with the two
+    person actions the merge gate can actually honour (Issue #2613).
     """
     findings = verdict["findings"]
     decisions = "; ".join(
@@ -644,6 +797,10 @@ def review_stop(verdict: dict, *, comments: Sequence[dict] | None = None,
     )
     stop = parse_verdict_question(verdict)
     if stop is not None:
+        stop = _without_ci_waivers(
+            stop, failed_names=_failed_check_names(verdict, checks),
+            source_repo=source_repo, language_code=language_code,
+        )
         stop = StopQuestion(
             stop.decision_class,
             replace(stop.question, id=next_id(comments)),

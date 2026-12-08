@@ -401,6 +401,161 @@ def test_a_review_stop_needs_no_id_from_the_reviewer():
     assert stop.question.id == "q1"
 
 
+def test_a_review_stop_never_waives_a_failed_ci_check():
+    """Issue #2613: the merge gate reads check status, never the Issue body.
+    A stop blocked by a failed CI check must not offer an `amend_requeue`
+    option that accepts the failure or asks for a repository setting the
+    engine cannot perform: the answer is carried out, changes nothing and
+    burns a review round. Those options become person actions instead."""
+    verdict = {
+        "verdict": "blocked_on_human_decision",
+        "head": "5699093210c8fe3dc09aa7e42e358e9ea7e0fb29",
+        "blockers": 0, "majors": 1, "minors": 0,
+        "findings": [{
+            "level": "Major", "location": "PR round comments",
+            "note": (
+                "same failure repeated in 2 consecutive review rounds: "
+                "delivery gate: CI check 'dependency-review' failed on "
+                "PR #6: check 'dependency-review' is COMPLETED/FAILURE"
+            ),
+            "fix": "The person must repair the repository setting.",
+        }],
+        "question": {
+            "kind": "choice",
+            "summary": "The only blocker is an environmental check failure.",
+            "question": "How should the dependency-review check be handled?",
+            "options": [
+                {"label": "Enable Dependency graph and rerun",
+                 "description": "Enable Dependency graph in the repository "
+                                "settings and rerun dependency-review on the "
+                                "PR head.",
+                 "action": "amend_requeue"},
+                {"label": "Accept the environmental failure",
+                 "description": "dependency-review failing here is "
+                                "environmental and not a merge blocker; the "
+                                "other required checks passing on the PR head "
+                                "is enough to merge.",
+                 "action": "amend_requeue", "recommended": True,
+                 "reason": "The code change is unrelated to dependencies."},
+            ],
+        },
+        "decision_class": "pick_best",
+    }
+    stop = question.review_stop(verdict, comments=())[2]
+    assert stop is not None
+    assert all(
+        option.action != question.ACTION_AMEND_REQUEUE
+        for option in stop.question.options
+    ), [option.as_json() for option in stop.question.options]
+    links = [
+        option for option in stop.question.options
+        if option.action == question.ACTION_LINK
+    ]
+    assert links and all(option.url for option in links)
+    assert any(
+        "setting" in option.label.lower() for option in links
+    ), [option.label for option in links]
+    assert any(
+        "workflow" in option.label.lower() for option in links
+    ), [option.label for option in links]
+    assert question.takeable_option(stop) is None
+
+
+def _ci_question(*options: dict) -> dict:
+    """A blocked review verdict whose question asks about a failed check."""
+    return {
+        "verdict": "blocked_on_human_decision",
+        "head": "5699093210c8fe3dc09aa7e42e358e9ea7e0fb29",
+        "blockers": 0, "majors": 1, "minors": 0,
+        "findings": [{
+            "level": "Major", "location": "PR round comments",
+            "note": "the delivery gate cannot turn the check green",
+            "fix": "a person changes the repository setting",
+        }],
+        "question": {
+            "kind": "choice",
+            "summary": "A CI check on the PR head is failing.",
+            "question": "How should the failing check be handled?",
+            "options": list(options),
+        },
+        "decision_class": "pick_best",
+    }
+
+
+def test_a_failed_rollup_check_guards_the_review_question():
+    """The rollup is authoritative too: a question that only says "the
+    failing check" is still guarded when the current head has one."""
+    verdict = _ci_question(
+        {"label": "Ignore it", "description":
+         "The failing check does not block this merge.",
+         "action": "amend_requeue", "recommended": True, "reason": "Green."},
+        {"label": "Change the setting", "description":
+         "The failing check needs a repository setting change.",
+         "action": "amend_requeue"},
+    )
+    stop = question.review_stop(
+        verdict, comments=(),
+        checks=[{"name": "dependency-review", "status": "COMPLETED",
+                 "conclusion": "FAILURE"}],
+    )[2]
+    assert stop is not None
+    assert all(
+        option.action != question.ACTION_AMEND_REQUEUE
+        for option in stop.question.options
+    ), [option.as_json() for option in stop.question.options]
+    assert question.takeable_option(stop) is None
+
+
+def test_a_failed_check_keeps_an_ordinary_amend_option():
+    """Only options that accept the failure or repair its repository are
+    dropped; a normal acceptance criterion still reaches the person."""
+    verdict = _ci_question(
+        {"label": "Scope the gate", "description":
+         "The gate measures only first-party headings.",
+         "action": "amend_requeue"},
+        {"label": "Keep the ticket wording", "description":
+         "The cards keep their verbatim titles.",
+         "action": "amend_requeue"},
+    )
+    # The failure is supplied by the rollup; the options name neither it nor
+    # a failing check, so the question is unchanged.
+    checks = [{"name": "seo-gate", "status": "COMPLETED",
+               "conclusion": "FAILURE"}]
+    stop = question.review_stop(verdict, comments=(), checks=checks)[2]
+    assert stop is not None
+    assert [option.label for option in stop.question.options] == [
+        "Scope the gate", "Keep the ticket wording",
+    ]
+    assert all(
+        option.action == question.ACTION_AMEND_REQUEUE
+        for option in stop.question.options
+    )
+
+
+def test_removing_one_ci_option_keeps_the_other_person_action_choice():
+    """Three options minus one waiver leave two real choices: the person
+    action is only added when fewer than two remain."""
+    verdict = _ci_question(
+        {"label": "Accept the failure", "description":
+         "Accept the failing seo check as environmental.",
+         "action": "amend_requeue"},
+        {"label": "Scope the gate", "description":
+         "The gate measures only first-party headings.",
+         "action": "amend_requeue"},
+    )
+    verdict["question"]["options"].append({
+        "label": "Keep the ticket wording", "description":
+        "The cards keep their verbatim titles.", "action": "amend_requeue",
+    })
+    checks = [{"name": "seo", "status": "COMPLETED",
+               "conclusion": "FAILURE"}]
+    stop = question.review_stop(verdict, comments=(), checks=checks)[2]
+    assert stop is not None
+    assert [option.label for option in stop.question.options] == [
+        "Scope the gate", "Keep the ticket wording",
+    ]
+
+
 def test_the_external_stop_and_a_review_deadlock_get_different_ids():
     """Acceptance 3: whichever stop writes second, the two ids differ."""
     external = question.external_pr_stop(
