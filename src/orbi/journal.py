@@ -443,8 +443,7 @@ JOURNAL_EVENTS: dict[str, str] = {
     "pending_milestone_issue_deduplicated": "duplicate pending-milestone Issues were closed",
     "active_milestone_advanced": "the active Milestone advanced to the next pending one",
     "active_milestone_closed_unscoped": (
-        "the active Milestone is closed with no newer open one, so the tick "
-        "claims without a Milestone scope"
+        "the active Milestone is closed with no newer open one, so the tick claims without a Milestone scope"
     ),
     "active_milestone_advance_pending": "a pending Milestone candidate is waiting",
     "active_milestone_release_pending": (
@@ -494,6 +493,7 @@ JOURNAL_EVENTS: dict[str, str] = {
     "github_rate_limited": "GitHub's primary rate limit stopped a read: no retry, the tick ends",
     "gh_write_retry": "a transient `gh` write failure is retried with backoff",
     "insights_judgment_failed": "one delivery-insights model session produced no usable verdict (counted and retried)",
+    "insights_grouping_failed": "the delivery-insights grouping session produced no usable answer: this run files no proposal",
 }
 
 

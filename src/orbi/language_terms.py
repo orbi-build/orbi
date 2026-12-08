@@ -10,6 +10,7 @@ rows) has an entry here.
 from orbi.language_terms_criteria import CRITERIA_MESSAGES
 from orbi.language_terms_epic import EPIC_MESSAGES
 from orbi.language_terms_fix import BASE_CI_FIX_MESSAGES
+from orbi.language_terms_insights import INSIGHTS_MESSAGES
 
 DISPLAY_TERMS: dict[str, tuple[str, str]] = {
     # Display labels of the started / opened-PR scene field blocks. The
@@ -356,15 +357,14 @@ SPLIT_MESSAGES: dict[str, tuple[str, str]] = {
 EXTRA_MESSAGES: dict[str, tuple[str, str]] = {
     **DISPLAY_TERMS, **BASE_CI_RED_MESSAGES, **CHECK_PERMISSION_MESSAGES,
     **CLARIFY_SUGGESTION_MESSAGES, **SPLIT_MESSAGES,
-    **CRITERIA_MESSAGES, **BASE_CI_FIX_MESSAGES, **EPIC_MESSAGES,
+    **CRITERIA_MESSAGES, **BASE_CI_FIX_MESSAGES, **EPIC_MESSAGES, **INSIGHTS_MESSAGES,
     # The rejection a NO-ARGUMENT in-ticket command owes its author
     # (Issue #1922): the shared "write exactly one {label}" wording would
     # contradict the usage line printed beside it for an arity-0 command
     # (`/orbi fix-base now`). It lives here so the catalog owner stays
     # under the size ratchet's cap, like the three maps above.
     "command.reason_malformed_no_argument": (
-        "the command line is malformed: `{usage}` takes no argument — "
-        "write it on a line of its own",
+        "the command line is malformed: `{usage}` takes no argument — write it on a line of its own",
         "命令行格式不正确：`{usage}` 不接受参数，请单独一行只写它",
     ),
     # The rejection a command owes a caller that cannot supply the context

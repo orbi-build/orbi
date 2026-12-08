@@ -43,9 +43,9 @@ positional arguments:
                         scheduler user session, gh auth, pi, config, repo
                         access, transport, model provider — fails fast with
                         reason, fix and official docs link (Issue #163)
-    insights            read-only delivery insights: find Orbi deliveries
-                        later changes reworked and judge why (never writes to
-                        GitHub)
+    insights            delivery insights: find Orbi deliveries later changes
+                        reworked, judge why and file a proposal under the
+                        week's report Epic
     setup               one-time, idempotent initialization: gh auth + repo
                         permissions, platform labels, scheduler units,
                         checkout check (Issue #117)
@@ -176,8 +176,8 @@ usage: python3 -m orbi.cli insights [-h] [--config CONFIG] [--dry-run]
 options:
   -h, --help       show this help message and exit
   --config CONFIG
-  --dry-run        guarantee no GitHub write; this read-only version has no
-                   write path at all
+  --dry-run        only read and judge: no GitHub write, no grouping session
+                   and no proposal
   --json           print the same result as JSON
   --repo REPO      source repo (default: first configured source)
 $ orbi setup --help

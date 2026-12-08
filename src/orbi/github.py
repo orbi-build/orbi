@@ -373,6 +373,18 @@ def close_issue(number: int, *, repo: str, reason: str | None = None,
     )
 
 
+def reopen_issue(number: int, *, repo: str) -> None:
+    """Reopen one closed Issue by number (the insights report, #2608).
+
+    The caller reads the Issue's state first and reopens only a `CLOSED`
+    one, so a report a person closed is reopened only when a new proposal
+    of the same week needs it.
+    """
+    run_gh_write_command([
+        "gh", "issue", "reopen", str(number), "--repo", repo,
+    ], timeout=ISSUE_TIMEOUT_SECONDS)
+
+
 def issue_number_from_url(url: str) -> int:
     """The Issue number in one `gh issue create` URL (its last segment)."""
     match = re.search(r"/issues/([0-9]+)$", str(url).strip().rstrip("/"))
