@@ -36,7 +36,7 @@ from pathlib import Path
 from orbi import (
     github, insights_cache, insights_proposal, issue_material, timestamps,
 )
-from orbi.gitops import is_delivery_branch
+from orbi.gitops import fetch_base_ref, is_delivery_branch
 from orbi.insights_diff import delivery_diff, find_rework
 from orbi.insights_judge import (
     INSIGHTS_CATEGORIES,
@@ -403,6 +403,13 @@ def run_insights(config, *, repo: str,
     cached = cache["deliveries"]
     session_root = insights_cache.session_dir(config.deploy_home, repo)
     language_code = merged_repo_language(config, repo)
+    # Read the base branch as GitHub has it NOW (Issue #2616). Only a
+    # delivery or a merge fetches the deployment checkout, so on an idle
+    # repository `origin/<base>` is as old as the last one and a change
+    # merged since would never be found. Fetching is a read, so
+    # `--dry-run` fetches too; a failed fetch fails the run instead of
+    # judging a stale branch.
+    fetch_base_ref(config.repo_dir, config.base_branch)
     base = base_reference(config.repo_dir, config.base_branch)
     reports: list[dict] = []
     sessions: list[str] = []

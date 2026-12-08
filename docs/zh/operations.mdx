@@ -43,8 +43,9 @@ Runner unit 一样是受管 unit——drift 检查与 `orbi doctor` 都覆盖它
    tick 运行 `ExecStartPre`，并且自 Issue #171 起，所有更新共享
    remote-tracking ref 的 fetch 都走同一把锁：Runner 侧的
    `freeze_base` / `verify_pr` / `merge_gate` / `confirm_merged` fetch
-   统一经 `fetch_base_ref`（先取锁 → fetch → 释放，锁或 fetch 出错即
-   fail fast），implement/review 两个 prompt 指示 Pi 用
+   以及每周的 `orbi insights` 都统一经 `fetch_base_ref`（先取锁 →
+   fetch → 释放，锁或 fetch 出错即 fail fast），implement/review 两个
+   prompt 指示 Pi 用
    `flock <BASE_SYNC_LOCK> git fetch origin <base_branch>` 执行 base
    新鲜度 fetch（锁路径从配置的 `repo_dir` 渲染进两个 prompt）。两个
    并发 Runner（或 Runner 与 Pi 会话）因此不再争抢共享 ref（不会出现
