@@ -26,6 +26,10 @@ from orbi import systemd_deploy
 import orbi.journal as journal
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
+# The `systemd-analyze` binary the insights template checks need (None on
+# a host without systemd): the skip is decided once, so those tests carry
+# no uncovered `pytest.skip` line of their own (Issue #2609).
+SYSTEMD_ANALYZE = shutil.which("systemd-analyze")
 TIMER_FILE = REPO_ROOT / "systemd" / "orbi@.timer"
 SERVICE_FILE = REPO_ROOT / "systemd" / "orbi@.service"
 README_FILE = REPO_ROOT / "README.md"
@@ -443,3 +447,81 @@ def test_template_change_pins_the_self_healing_contract():
     for slug in ("operations.mdx", "zh/operations.mdx"):
         page = (REPO_ROOT / "docs" / slug).read_text(encoding="utf-8")
         template_change_contract(page)
+
+# --- the weekly insights timer (Issue #2609) ---------------------------------
+
+INSIGHTS_TIMER_FILE = REPO_ROOT / "systemd" / "orbi-insights@.timer"
+INSIGHTS_SERVICE_FILE = REPO_ROOT / "systemd" / "orbi-insights@.service"
+
+
+def test_insights_timer_runs_weekly_and_catches_up_after_boot():
+    """The weekly insights run follows the existing unit model: an `@`
+    template with its own service, one calendar run per week and
+    Persistent=true so a run missed while the machine was off is not
+    silently dropped."""
+    timer = parse_unit(INSIGHTS_TIMER_FILE)
+    assert timer["Timer"]["OnCalendar"] == [
+        "Mon *-*-* 04:00:00",
+    ]
+    assert timer["Timer"]["Persistent"] == ["true"]
+    assert timer["Timer"]["Unit"] == ["orbi-insights@%i.service"]
+    assert timer["Install"]["WantedBy"] == ["timers.target"]
+
+
+@pytest.mark.skipif(
+    SYSTEMD_ANALYZE is None,
+    reason="systemd-analyze not available on this machine",
+)
+def test_insights_timer_calendar_parses_with_systemd_analyze():
+    on_calendar = parse_unit(INSIGHTS_TIMER_FILE)["Timer"]["OnCalendar"][0]
+    result = subprocess.run(
+        [SYSTEMD_ANALYZE, "calendar", on_calendar],
+        capture_output=True, text=True, check=True, timeout=60,
+    )
+    assert "Normalized form" in result.stdout
+
+
+def test_insights_service_runs_the_cli_without_a_kill_limit():
+    """It runs `orbi insights` as a oneshot with the same config/env
+    contract as the Runner service, and no startup kill limit: the run
+    starts model sessions and can take longer than systemd's default."""
+    service = parse_unit(INSIGHTS_SERVICE_FILE)
+    section = service["Service"]
+    assert section["Type"] == ["oneshot"]
+    assert section["ExecStart"] == ["%h/.local/bin/orbi insights"]
+    assert section["WorkingDirectory"] == ["{{ORBI_REPO_DIR}}"]
+    assert section["TimeoutStartSec"] == ["infinity"]
+    assert 'ORBI_CONFIG={{ORBI_REPO_DIR}}/orbi.toml' in " ".join(
+        section["Environment"],
+    )
+    assert section["EnvironmentFile"] == ["-{{ORBI_REPO_DIR}}/.orbi/env"]
+
+
+@pytest.mark.skipif(
+    SYSTEMD_ANALYZE is None,
+    reason="systemd-analyze not available on this machine",
+)
+def test_insights_templates_pass_systemd_analyze_verify(
+    monkeypatch, tmp_path,
+):
+    unit_dir = tmp_path / "systemd" / "user"
+    unit_dir.mkdir(parents=True)
+    for path in (INSIGHTS_SERVICE_FILE, INSIGHTS_TIMER_FILE):
+        rendered = systemd_deploy.render_unit_template(
+            path.read_text(encoding="utf-8"), REPO_ROOT,
+        )
+        (unit_dir / path.name).write_bytes(rendered.encode("utf-8"))
+    # The timer names its service instance, so verify needs that file too.
+    (unit_dir / "orbi-insights@1.service").write_bytes(
+        (unit_dir / "orbi-insights@.service").read_bytes(),
+    )
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    for name in ("orbi-insights@.service", "orbi-insights@.timer"):
+        result = subprocess.run(
+            [SYSTEMD_ANALYZE, "--user", "verify", str(unit_dir / name)],
+            capture_output=True, text=True, timeout=60,
+        )
+        assert result.returncode == 0, (
+            f"systemd-analyze --user verify failed for {name}: "
+            f"{result.stdout} {result.stderr}"
+        )

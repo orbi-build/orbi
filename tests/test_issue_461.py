@@ -22,6 +22,9 @@ def test_named_units_are_distinct_and_install_without_touching_default(tmp_path)
     (systemd / "orbi@.timer").write_text(
         "[Timer]\nOnCalendar=hourly\nUnit=orbi@%i.service\n"
     )
+    # Issue #2609: the weekly insights pair is part of every managed set.
+    for name in systemd_deploy.INSIGHTS_UNIT_NAMES:
+        (systemd / name).write_text("[Unit]\n")
     installed = tmp_path / "units"
     calls = []
 
@@ -49,6 +52,8 @@ def test_named_setup_unit_step_passes_instance_name(tmp_path):
     systemd.mkdir(parents=True)
     (systemd / "orbi@.service").write_text("[Service]\n")
     (systemd / "orbi@.timer").write_text("[Timer]\n")
+    for name in systemd_deploy.INSIGHTS_UNIT_NAMES:
+        (systemd / name).write_text("[Unit]\n")
     result = pilot_setup.install_units_step(
         repo, tmp_path / "units", max_concurrency=1, unit_name="web",
         run_command=lambda command, **kwargs: "active" if command[:3] == ["systemctl", "--user", "show"] else "",

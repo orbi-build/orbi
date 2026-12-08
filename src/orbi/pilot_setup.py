@@ -84,7 +84,9 @@ if TYPE_CHECKING:  # annotation-only: the callers import it at runtime
 # 4 (Issue #849): the scheduler session check and its fields are
 # platform-named (`systemd_session` / `launchd_session`, the `paths`
 # key is the scheduler name), no longer systemd-only.
-SETUP_VERSION = 4
+# 5 (Issue #2609): the result document carries the weekly insights
+# timer (`insights`), either its state or an explicit "off".
+SETUP_VERSION = 5
 
 
 def install_cli_step(repo_dir: Path, module_file: Path, *,
@@ -132,6 +134,7 @@ def install_cli_step(repo_dir: Path, module_file: Path, *,
 def install_units_step(repo_dir: Path, installed_dir: Path | None,
                        *, max_concurrency: int,
                        unit_name: str | None = None, run_command,
+                       insights: bool = True,
                        sched=None) -> dict:
     """Install the repo's user units and report their live state.
 
@@ -140,13 +143,16 @@ def install_units_step(repo_dir: Path, installed_dir: Path | None,
     — never start/stop/restart a live Runner), then reports each
     configured instance (@1..@max_concurrency, Issue #827)'s enabled
     state, active state and next trigger time (``-`` on launchd,
-    which exposes no next-fire time).
+    which exposes no next-fire time), then the weekly insights timer's
+    own state (Issue #2609) — or an explicit "off" when ``insights``
+    (``insights_timer``) is false and nothing was installed.
     """
     sched = sched or scheduler.detect()
     try:
         result = scheduler.install_units(
             repo_dir, installed_dir, max_concurrency=max_concurrency,
-            unit_name=unit_name, run_command=run_command, sched=sched,
+            unit_name=unit_name, run_command=run_command, insights=insights,
+            sched=sched,
         )
     except Exception as exc:
         raise SetupError(
@@ -171,6 +177,15 @@ def install_units_step(repo_dir: Path, installed_dir: Path | None,
         },
         "timer": {
             "instances": instances,
+        },
+        # Issue #2609: the weekly insights timer this setup installed, or
+        # None when insights_timer switched it off.
+        "insights": {
+            "installed": insights,
+            "timer": (
+                sched.insights_status(run_command, unit_name)
+                if insights else None
+            ),
         },
     }
 
@@ -445,6 +460,7 @@ def run_setup(config: RunnerConfig, installed_dir: Path | None, *,
     unit_kwargs = {
         "max_concurrency": config.max_concurrency,
         "run_command": run_command,
+        "insights": config.insights_timer,
     }
     if config.unit_name is not None:
         unit_kwargs["unit_name"] = config.unit_name
@@ -465,6 +481,8 @@ def run_setup(config: RunnerConfig, installed_dir: Path | None, *,
         "cli": cli,
         "service": units["service"],
         "timer": units["timer"],
+        # Issue #2609: the weekly insights timer's state (or its off state).
+        "insights": units["insights"],
         **({"linger": linger} if linger is not None else {}),
         "checkout": checkout,
         "model_provider": {
@@ -509,6 +527,19 @@ def format_setup(result: dict) -> list[str]:
     for instance, entry in timer["instances"].items():
         lines.append(
             f"timer={instance} "
+            f"{'enabled' if entry['enabled'] else 'disabled'} "
+            f"active={'true' if entry['active'] else 'false'} "
+            f"next={quote_value(entry['next'])}"
+        )
+    # Issue #2609: the weekly insights timer, or the explicit off state
+    # the operator configured.
+    insights = result["insights"]
+    entry = insights["timer"]
+    if entry is None:
+        lines.append("insights=none (insights_timer = false)")
+    else:
+        lines.append(
+            f"insights={entry['unit']} "
             f"{'enabled' if entry['enabled'] else 'disabled'} "
             f"active={'true' if entry['active'] else 'false'} "
             f"next={quote_value(entry['next'])}"

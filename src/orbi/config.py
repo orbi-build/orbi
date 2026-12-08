@@ -159,6 +159,12 @@ class RunnerConfig:
     max_concurrency: int = 1
     allow_stale_runner: bool = False
     human_review_gate: bool = False
+    # The weekly delivery-insights timer (Issue #2609): ``orbi setup``
+    # installs it with the deployment's unit prefix when true (the
+    # default, so a self-hosted deployment runs insights weekly with no
+    # extra setup) and installs none - disabling and removing a previous
+    # one - when false (Orbi Cloud schedules its runs itself).
+    insights_timer: bool = True
     # Telegram notifications (Issue #1673): ON when `telegram_chat_id` is
     # set. `ORBI_TELEGRAM_BOT_TOKEN` lives in `<deploy_home>/.orbi/env`,
     # never here; the message language is the host-level
@@ -311,6 +317,13 @@ def load_config(path: Path, *, check_provider_api_keys: bool = True,
     human_review_gate = data.get("human_review_gate", False)
     if not isinstance(human_review_gate, bool):
         raise ValueError("human_review_gate must be a boolean")
+    # The weekly insights timer (Issue #2609, host-only): the deployment
+    # operator's own choice, like the delivery units themselves. Absent ->
+    # installed (a self-hosted deployment runs insights weekly); a
+    # non-boolean fails the load fast.
+    insights_timer = data.get("insights_timer", True)
+    if not isinstance(insights_timer, bool):
+        raise ValueError("insights_timer must be a boolean")
     # Notifications (Issue #1673): ON when `telegram_chat_id` is a
     # non-empty string; absent = off. A present-but-invalid value is a
     # misconfiguration and fails the load fast (Article 4.5); the bot
@@ -559,6 +572,7 @@ def load_config(path: Path, *, check_provider_api_keys: bool = True,
         version_file=version_file,
         max_concurrency=max_concurrency,
         allow_stale_runner=allow_stale_runner,
+        insights_timer=insights_timer,
         human_review_gate=human_review_gate,
         telegram_chat_id=telegram_chat_id,
         message_language=message_language,

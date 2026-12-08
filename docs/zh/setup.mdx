@@ -88,7 +88,11 @@ setup 是 **fail-fast**：核心前提失败会在任何后续变更之前停下
    （launchd 上为 `-`，launchd 不提供下次触发时间）。实例收敛到
    `max_concurrency`：实例 `1`..`N`（systemd 上是 `@1`..`@N`）被启用
    并启动（手动停用的实例也会被重新启用），多出的实例被停用——service
-   从不被启动、停止或重启。
+   从不被启动、停止或重启。每周洞察 unit
+   （`<deploy_home>/systemd/orbi-insights@{.service,.timer}`；macOS 上为
+   `launchd/org.orbi.insights.plist`）与它们一起安装、启用，并交给它
+   自己的每周日历——除非 orbi.toml 里 `insights_timer = false`：那样
+   什么都不装，并停用且移除先前安装的那个（Issue #2609）。
 6. **Checkout + git transport** — 检查配置的交付 checkout `repo_dir`
    （自举模式下是 orbi checkout，外部单仓库模式下是用户仓库 X）：
    `origin` remote 的**传输方式**（Issue #114、#580），由 orbi.toml 的
@@ -149,11 +153,12 @@ checkout）而不是 X——X 只在 Runner 创建任务 worktree 时被读取�
 agent 和脚本可以解析：
 
 ```text
-setup=ok version=4 base_branch=main
+setup=ok version=5 base_branch=main
 cli=verified source=/path/to/checkout/src/orbi/__init__.py
 repo=orbi-build/orbi permission=ADMIN default_branch=main labels=14/14
 service=installed path=~/.config/systemd/user/orbi@.service sha256=9f2c...
 timer=orbi@1.timer enabled active=true next="Fri 2026-09-18 16:45:00 UTC"
+insights=orbi-insights@1.timer enabled active=false next="Mon 2026-09-21 04:00:00 UTC"
 checkout=remote=origin branch=main clean=true base_fresh=true remote_url=https://github.com/orbi-build/orbi.git protocol=https migrated=false ssh_reachable=- transport_reachable=true
 model_provider=NOT CONFIGURED — edit orbi.toml (pi_providers/pi_provider/pi_model), fill /path/to/checkout/.orbi/pi-providers.json and put the key in /path/to/checkout/.orbi/env (PROVIDER_API_KEY)
 model_provider_guide=See https://docs.orbi.build/getting-started#4-configure-the-model-provider
@@ -162,7 +167,9 @@ model_provider_guide=See https://docs.orbi.build/getting-started#4-configure-the
 `cli=verified` 表示运行中的 CLI 已经从部署 checkout 导入 `orbi`
 （editable 安装就位）；`cli=installed` 表示 force editable 重装已执行。
 `labels=14/14` 表示十四个平台标签都与 `labels.toml` 一致；`next` 是
-timer 的下次触发时间（没有时为 `-`）。`model_provider=NOT CONFIGURED`
+timer 的下次触发时间（没有时为 `-`）。一行 `insights=` 以同样方式报告
+每周洞察定时器（配置关掉它时为 `insights=none (insights_timer =
+false)`）。`model_provider=NOT CONFIGURED`
 是 warning，从不改变 setup 退出码；下一行的 `model_provider_guide` 会
 告诉你在哪里配置。`migrated=true` 表示 setup 把处于相反
 传输的 `origin` 改写成了配置传输的 URL（重跑后报告 `migrated=false`）；
@@ -182,11 +189,12 @@ orbi setup --config orbi.toml --json
 
 ```bash
 $ orbi setup
-setup=ok version=4 base_branch=main
+setup=ok version=5 base_branch=main
 cli=verified source=/path/to/checkout/src/orbi/__init__.py
 repo=orbi-build/orbi permission=ADMIN default_branch=main labels=14/14
 service=installed path=~/.config/systemd/user/orbi@.service sha256=9f2c...
 timer=orbi@1.timer enabled active=true next="Fri 2026-09-18 16:45:00 UTC"
+insights=orbi-insights@1.timer enabled active=false next="Mon 2026-09-21 04:00:00 UTC"
 checkout=remote=origin branch=main clean=true base_fresh=true remote_url=https://github.com/orbi-build/orbi.git protocol=https migrated=false ssh_reachable=- transport_reachable=true
 model_provider=NOT CONFIGURED — edit orbi.toml (pi_providers/pi_provider/pi_model), fill /path/to/checkout/.orbi/pi-providers.json and put the key in /path/to/checkout/.orbi/env (PROVIDER_API_KEY)
 model_provider_guide=See https://docs.orbi.build/getting-started#4-configure-the-model-provider

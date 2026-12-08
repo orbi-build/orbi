@@ -23,7 +23,19 @@ N 个独立的 Runner 实例。实例不会同时触发：模板设置了
 machine id、用户和 timer 名称推导出各自的延迟（`systemd.timer(5)`），
 在该 timer 的多次触发和 manager 重启之间保持稳定。启动前的 drift
 自愈会修复已安装的 unit，但绝不改变 timer 的 enable 状态——operator
-禁用的 timer 保持禁用。每个 tick 的 service 实例：
+禁用的 timer 保持禁用。
+
+除这些 tick 外，部署还会安装**一个**每周洞察 unit：
+`systemd/orbi-insights@.timer`（设置 `unit_name` 时为
+`orbi-<unit_name>-insights@.timer`；macOS 上为 launchd agent
+`org.orbi.insights`）。它沿用同一部署前缀和 `@` 模板形式，
+`OnCalendar=Mon *-*-* 04:00:00` 且 `Persistent=true`（关机期间错过的
+一次会在恢复后补跑），执行 `orbi insights`（Issue #2609）。它和
+Runner unit 一样是受管 unit——drift 检查与 `orbi doctor` 都覆盖它——
+由主机配置键 `insights_timer`（默认 `true`）控制：`false` 不安装，并
+停用且移除先前安装的那个。由于自愈从不改变 enable 状态，**已存在**的
+部署需要在升级后运行一次 `orbi setup`（或 `orbi install-units`）来
+启用每周运行；在那之前 `orbi doctor` 会把该 timer 报告为 inactive。每个 tick 的 service 实例：
 
 1. **先同步 engine source**（`ExecStartPre`，在 Runner 进程外）。两个
    步骤，都包在一个短生命周期的 `flock`（共享状态目录下的

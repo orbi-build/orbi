@@ -16,6 +16,12 @@ import pytest
 from orbi import launchd_deploy, scheduler, systemd_deploy
 
 
+# The fake deployment's weekly insights unit (Issue #2609): one
+# service/timer pair, named like the platform implementations name it.
+INSIGHTS_TEMPLATES = ("fake-insights@.service", "fake-insights@.timer")
+INSIGHTS_INSTANCE = "fake-insights@1.timer"
+
+
 def make_repo(tmp_path: Path, template_dir: str = "fake-templates") -> Path:
     repo = tmp_path / "repo"
     (repo / template_dir).mkdir(parents=True)
@@ -24,6 +30,13 @@ def make_repo(tmp_path: Path, template_dir: str = "fake-templates") -> Path:
     )
     (repo / template_dir / "fake@.timer").write_text(
         "[Timer]\nOnCalendar=*\n", encoding="utf-8",
+    )
+    # Issue #2609: the weekly insights unit is part of the managed set.
+    (repo / template_dir / INSIGHTS_TEMPLATES[0]).write_text(
+        "[Service]\nExecStart={{R}}/bin/orbi insights\n", encoding="utf-8",
+    )
+    (repo / template_dir / INSIGHTS_TEMPLATES[1]).write_text(
+        "[Timer]\nOnCalendar=Mon *-*-* 04:00:00\n", encoding="utf-8",
     )
     return repo
 
@@ -49,6 +62,9 @@ class FakeScheduler:
 
     def unit_pairs(self, unit_name, count):
         return list(self.pairs)
+
+    def insights_pairs(self, unit_name):
+        return list(zip(INSIGHTS_TEMPLATES, INSIGHTS_TEMPLATES))
 
     def timer_instances(self, unit_name=None, count=1):
         return tuple(f"fake@{i}.timer" for i in range(1, count + 1))
@@ -79,8 +95,8 @@ class FakeScheduler:
 
     def activate_instances(self, run_command, installed_dir,
                            unit_name=None, *, max_concurrency=1,
-                           enable=True):
-        self.calls.append(("activate", max_concurrency, enable))
+                           enable=True, insights=True):
+        self.calls.append(("activate", max_concurrency, enable, insights))
         if self.damage_on_activate:
             for _, name in self.pairs:
                 path = Path(installed_dir) / name
@@ -149,7 +165,7 @@ def test_install_units_writes_rendered_units_through_the_hooks(tmp_path):
             fake.content_sha(text)
         )
     assert result["commit"] == "cafecafe"
-    assert ("activate", 2, True) in fake.calls
+    assert ("activate", 2, True, True) in fake.calls
 
 
 def test_install_units_rejects_capacity_outside_the_declared_range(tmp_path):
@@ -225,7 +241,7 @@ def test_install_units_accepts_the_loaded_unit_with_the_same_config(
         repo, empty, max_concurrency=1,
         run_command=recording_run_command, sched=fake,
     )
-    assert ("activate", 1, True) in fake.calls
+    assert ("activate", 1, True, True) in fake.calls
 
 
 def test_unit_status_reports_clean_drifted_and_missing(tmp_path):
@@ -273,8 +289,8 @@ def test_drift_lines_carry_paths_hashes_and_the_fix_command(tmp_path):
     fake.installed_root = installed
     status = scheduler.unit_status(repo, installed, sched=fake)
     lines = scheduler.drift_lines(status)
-    assert len(lines) == 2
-    for line, (_, name) in zip(lines, fake.pairs):
+    assert len(lines) == 4
+    for line, (_, name) in zip(lines, fake.pairs + fake.insights_pairs(None)):
         assert line.startswith(f"unit_drift unit={name} ")
         assert (
             f"repo={quote_value(str(repo / 'fake-templates' / name))}"
@@ -334,11 +350,12 @@ def test_sync_drifted_units_repairs_and_reports(tmp_path):
     )
     # Issue #1364: the self-heal passes enable=False through to the
     # scheduler hook, so the platform never re-enables a disabled timer.
-    assert ("activate", 1, False) in fake.calls
+    assert ("activate", 1, False, True) in fake.calls
     # The report covers EVERY managed unit with its before/after
     # identity; only the tampered unit actually changed.
     assert [entry["unit"] for entry in report] == [
         "fake@.service", "fake@.timer",
+        INSIGHTS_TEMPLATES[0], INSIGHTS_TEMPLATES[1],
     ]
     timer_entry = report[1]
     # before = the drifted bytes the sync started from;
@@ -392,4 +409,89 @@ def test_systemd_impl_keeps_the_user_unit_dir_contract(monkeypatch,
 def test_systemd_impl_exposes_its_template_units():
     assert systemd_deploy.SystemdScheduler().template_units() == (
         "orbi@.service", "orbi@.timer",
+        systemd_deploy.INSIGHTS_SERVICE_UNIT,
+        systemd_deploy.INSIGHTS_TIMER_UNIT,
+    )
+
+# --- the weekly insights unit (Issue #2609) ---------------------------------
+
+
+def test_managed_pairs_adds_the_insights_unit_only_when_selected(tmp_path):
+    fake = FakeScheduler(tmp_path)
+    with_insights = scheduler.managed_pairs(fake, None, 1, True)
+    assert [name for _, name in with_insights] == [
+        "fake@.service", "fake@.timer",
+        INSIGHTS_TEMPLATES[0], INSIGHTS_TEMPLATES[1],
+    ]
+    assert scheduler.managed_pairs(fake, None, 1, False) == fake.pairs
+
+
+def test_install_units_installs_the_insights_unit_and_removes_it_when_off(
+    tmp_path,
+):
+    """``insights_timer = false`` installs nothing and takes back what a
+    previous config installed: the timer is disabled (activate hook) and
+    its managed files are removed."""
+    repo = make_repo(tmp_path)
+    fake = FakeScheduler(tmp_path)
+    scheduler.install_units(
+        repo, fake.installed_root, max_concurrency=1,
+        run_command=recording_run_command, sched=fake,
+    )
+    for name in INSIGHTS_TEMPLATES:
+        assert (Path(fake.installed_root) / name).is_file()
+    assert not any(
+        entry["drifted"] for entry in scheduler.unit_status(
+            repo, fake.installed_root, sched=fake,
+        )
+    )
+
+    fake.calls.clear()
+    scheduler.install_units(
+        repo, fake.installed_root, max_concurrency=1,
+        run_command=recording_run_command, insights=False, sched=fake,
+    )
+    for name in INSIGHTS_TEMPLATES:
+        assert not (Path(fake.installed_root) / name).exists()
+    # The disable reaches the platform as part of the same activation.
+    assert ("activate", 1, True, False) in fake.calls
+    # And the deployment is clean again: no drift left behind.
+    assert not any(
+        entry["drifted"] for entry in scheduler.unit_status(
+            repo, fake.installed_root, insights=False, sched=fake,
+        )
+    )
+
+
+def test_a_leftover_insights_unit_is_drift_while_the_switch_is_off(
+    tmp_path,
+):
+    """A timer the operator switched off must not keep firing weekly: the
+    installed file is drift, so the pre-start self-heal removes it."""
+    repo = make_repo(tmp_path)
+    fake = FakeScheduler(tmp_path)
+    scheduler.install_units(
+        repo, fake.installed_root, max_concurrency=1,
+        run_command=recording_run_command, sched=fake,
+    )
+    status = scheduler.unit_status(
+        repo, fake.installed_root, insights=False, sched=fake,
+    )
+    leftovers = [entry for entry in status if entry["drifted"]]
+    assert [entry["unit"] for entry in leftovers] == list(INSIGHTS_TEMPLATES)
+    assert leftovers[0]["repo_sha256"] is None
+    with pytest.raises(scheduler.UnitDriftError, match="fake-insights@"):
+        scheduler.check_unit_drift(
+            repo, fake.installed_root, insights=False, sched=fake,
+        )
+    # The self-heal (the SAME install, enable=False) removes them.
+    report = scheduler.sync_drifted_units(
+        repo, fake.installed_root, max_concurrency=1,
+        run_command=recording_run_command, insights=False, sched=fake,
+    )
+    assert report
+    for name in INSIGHTS_TEMPLATES:
+        assert not (Path(fake.installed_root) / name).exists()
+    scheduler.check_unit_drift(
+        repo, fake.installed_root, insights=False, sched=fake,
     )

@@ -178,13 +178,15 @@ def test_setup_result_lines_are_byte_identical(tmp_path):
         config, installed, run_command=run_command,
     )
     assert pilot_setup.format_setup(result) == [
-        "setup=ok version=4 base_branch=main",
+        "setup=ok version=5 base_branch=main",
         f"cli=installed source={repo / 'src' / 'orbi'}",
         "repo=owner.invalid/repo permission=ADMIN default_branch=main labels=14/14",
         'service=installed path=' + str(installed / "orbi@.service")
         + " sha256=cb20e033651429a2c7fc54e6cce789ac72578b8f5605fa1709b8d3298a7b536c",
         'timer=orbi@1.timer enabled active=true next="Thu 2026-08-27 '
         '10:00:00 +08"',
+        # Issue #2609: the weekly insights timer installed beside it.
+        'insights=orbi-insights@1.timer enabled active=true next=-',
         # Issue #2496: the user session lingers, so the timer keeps
         # triggering after logout (an already-on Linger=yes runs no
         # enable-linger).
@@ -355,3 +357,23 @@ def test_the_platform_label_set_is_unchanged(tmp_path):
     assert [entry["name"] for entry in defs] == [
         entry["name"] for entry in VALID_DEFS
     ]
+
+def test_setup_with_insights_timer_off_installs_none(tmp_path):
+    """Issue #2609: ``insights_timer = false`` installs no weekly timer and
+    the output says so instead of staying silent."""
+    import dataclasses
+
+    repo, installed, state = make_run_state(tmp_path)
+    run_command, _ = setup_run_factory(state)
+    config = dataclasses.replace(
+        config_domain.load_config(make_config(tmp_path, repo)),
+        insights_timer=False,
+    )
+    result = pilot_setup.run_setup(config, installed, run_command=run_command)
+    lines = pilot_setup.format_setup(result)
+    assert "insights=none (insights_timer = false)" in lines
+    assert result["insights"] == {"installed": False, "timer": None}
+    assert not (installed / "orbi-insights@.timer").exists()
+    assert not (installed / "orbi-insights@.service").exists()
+    # The Runner units are untouched by the switch.
+    assert (installed / "orbi@.timer").is_file()

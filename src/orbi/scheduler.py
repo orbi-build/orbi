@@ -47,6 +47,8 @@ from orbi.scheduler_units import (
     MAX_RUNNER_INSTANCES,
     REPO_DIR_PLACEHOLDER,
     USER_HOME_PLACEHOLDER,
+    insights_timer_instance,
+    insights_unit_names,
     service_instances,
     timer_instances,
     unit_names,
@@ -124,6 +126,19 @@ class Scheduler(Protocol):
                         count: int) -> tuple[str, ...]:
         """The schedule instance names (@1..@count)."""
 
+    def insights_pairs(self, unit_name: str | None) -> list[tuple[str, str]]:
+        """The weekly delivery-insights unit's (template, installed) pair.
+
+        Issue #2609: ONE schedule beside the Runner ticks, in the same
+        `@` template form and under the same deployment prefix. It joins
+        the managed set (and therefore the drift check) only when the host
+        config enables it (insights_timer).
+        """
+
+    def insights_status(self, run_command,
+                        unit_name: str | None = None) -> dict:
+        """The weekly insights timer's state: unit, enabled, active, next."""
+
     def service_instances(self, unit_name: str | None,
                           count: int) -> tuple[str, ...]:
         """The process instance names (== timer names on launchd)."""
@@ -193,17 +208,21 @@ class Scheduler(Protocol):
     def activate_instances(self, run_command, installed_dir: Path,
                            unit_name: str | None = None, *,
                            max_concurrency: int,
-                           enable: bool = True) -> None:
+                           enable: bool = True,
+                           insights: bool = True) -> None:
         """Converge the instance schedules onto ``max_concurrency``.
 
         Activates instances 1..max_concurrency, deactivates the
-        surplus up to MAX_RUNNER_INSTANCES. A live Runner instance is
-        NEVER stopped or restarted. ``enable=False`` is the pre-start
-        self-heal path: it only makes the platform re-read the
-        rewritten files (systemd ``daemon-reload``; launchd reboots an
-        IDLE loaded instance onto the new plist) and never changes an
-        instance's enabled/disabled state — an operator-disabled timer
-        stays disabled.
+        surplus up to MAX_RUNNER_INSTANCES, and converges the weekly
+        insights timer onto ``insights`` (Issue #2609: enabled when the
+        config selects it, disabled and removable when it does not). A
+        live Runner instance is NEVER stopped or restarted.
+        ``enable=False`` is the pre-start self-heal path: it only makes
+        the platform re-read the rewritten files (systemd
+        ``daemon-reload``; launchd reboots an IDLE loaded instance onto
+        the new plist) and never changes a Runner instance's
+        enabled/disabled state — an operator-disabled Runner timer stays
+        disabled.
         """
 
     def unmanaged_entries(self, installed_dir: Path) -> list[dict]:
@@ -275,24 +294,42 @@ def reject_different_deployment(repo_dir: Path, installed_dir: Path,
     raise UnitConflictError(message)
 
 
+def managed_pairs(sched: Scheduler, unit_name: str | None,
+                  max_concurrency: int,
+                  insights: bool) -> list[tuple[str, str]]:
+    """The managed (template, installed) pairs of this deployment.
+
+    The Runner units first, then the weekly insights unit when the host
+    config selects it (Issue #2609). The install and the drift check
+    share this ONE list, so a unit can never be written by one and
+    checked by the other under a different name or instance index.
+    """
+    pairs = sched.unit_pairs(unit_name, max_concurrency)
+    return pairs + sched.insights_pairs(unit_name) if insights else pairs
+
+
 def unit_status(repo_dir: Path, installed_dir: Path,
                 unit_name: str | None = None, *,
                 max_concurrency: int = 1,
+                insights: bool = True,
                 sched: Scheduler | None = None) -> list[dict]:
     """Compare the installed units against the repo templates.
 
-    One entry per managed unit (the impl's ``unit_pairs`` set): the
-    repo and installed paths, both content identities (None when the
-    file is missing) and whether the unit drifted. A missing template
-    or a missing installed unit is drift: the deployment is not
-    verifiable.
+    One entry per managed unit (the impl's ``unit_pairs`` set plus the
+    weekly insights unit when ``insights``): the repo and installed
+    paths, both content identities (None when the file is missing) and
+    whether the unit drifted. A missing template or a missing installed
+    unit is drift: the deployment is not verifiable. With ``insights``
+    off, an installed insights unit is drift too — the switch says the
+    deployment must not have one, so the next install removes it.
     """
     sched = sched or detect()
     repo_dir = Path(repo_dir)
     installed_dir = Path(installed_dir)
     entries: list[dict] = []
     for index, (template_name, name) in enumerate(
-        sched.unit_pairs(unit_name, max_concurrency), start=1,
+        managed_pairs(sched, unit_name, max_concurrency, insights),
+        start=1,
     ):
         repo_path = repo_template_dir(repo_dir, sched) / template_name
         installed_path = installed_dir / name
@@ -319,6 +356,27 @@ def unit_status(repo_dir: Path, installed_dir: Path,
             "drifted": installed_units.unit_drifted(
                 repo_sha, installed_sha, installed_path),
         })
+    if not insights:
+        # The config turns the weekly insights run off: a unit a previous
+        # config installed is drift (repo_sha None — this deployment
+        # manages no template for it), so the pre-start self-heal and
+        # ``orbi install-units`` remove it instead of leaving a weekly run
+        # nobody asked for.
+        for template_name, name in sched.insights_pairs(unit_name):
+            installed_path = installed_dir / name
+            if not installed_path.is_file():
+                continue
+            entries.append({
+                "unit": name,
+                "repo_path": (
+                    repo_template_dir(repo_dir, sched) / template_name
+                ),
+                "installed_path": installed_path,
+                "repo_sha256": None,
+                "installed_sha256": sched.installed_sha(installed_path),
+                "missing": False,
+                "drifted": True,
+            })
     return entries
 
 
@@ -363,6 +421,7 @@ def check_unit_drift(repo_dir: Path,
                      installed_dir: Path | None = None,
                      unit_name: str | None = None, *,
                      max_concurrency: int = 1,
+                     insights: bool = True,
                      sched: Scheduler | None = None) -> None:
     """Pre-start deployment check.
 
@@ -376,7 +435,8 @@ def check_unit_drift(repo_dir: Path,
     if installed_dir is None:
         installed_dir = sched.installed_unit_dir()
     status = unit_status(repo_dir, installed_dir, unit_name,
-                         max_concurrency=max_concurrency, sched=sched)
+                         max_concurrency=max_concurrency, insights=insights,
+                         sched=sched)
     lines = drift_lines(status)
     if not lines:
         event("unit_drift", result="clean", installed_dir=installed_dir)
@@ -388,10 +448,30 @@ def check_unit_drift(repo_dir: Path,
     )
 
 
+def remove_insights_units(sched: Scheduler, installed_dir: Path,
+                          unit_name: str | None) -> list[str]:
+    """Remove the managed insights units the config switched off.
+
+    Only the managed insights files are touched (a user's own unit is not
+    Orbi's state, Issue #2067), and only after ``activate_instances``
+    disabled the timer — a removed unit file leaves no weekly run behind.
+    Idempotent: a deployment without those files removes nothing.
+    """
+    installed_dir = Path(installed_dir)
+    removed: list[str] = []
+    for _, name in sched.insights_pairs(unit_name):
+        path = installed_dir / name
+        if path.is_file():
+            path.unlink()
+            removed.append(name)
+    return removed
+
+
 def install_units(repo_dir: Path, installed_dir: Path | None = None,
                   *, max_concurrency: int,
                   unit_name: str | None = None, run_command,
                   enable: bool = True,
+                  insights: bool = True,
                   sched: Scheduler | None = None) -> dict:
     """Idempotently install the repo templates as the platform units.
 
@@ -405,8 +485,12 @@ def install_units(repo_dir: Path, installed_dir: Path | None = None,
     rewritten files but never re-enables an operator-disabled instance
     (Issue #1364). Every written unit gets the explicit installed mode
     (``installed_units.INSTALLED_UNIT_MODE``), never the caller's umask
-    (Issue #2455). Returns the deployed commit (the deployment
-    checkout's HEAD) and the installed units' content identities.
+    (Issue #2455). The weekly insights unit is installed with the rest
+    when ``insights`` (the host config's insights_timer) selects it;
+    when it does not, the timer is disabled and its managed files are
+    removed, so no weekly run survives the switch. Returns the deployed
+    commit (the deployment checkout's HEAD) and the installed units'
+    content identities.
     """
     sched = sched or detect()
     if not 1 <= max_concurrency <= MAX_RUNNER_INSTANCES:
@@ -421,7 +505,7 @@ def install_units(repo_dir: Path, installed_dir: Path | None = None,
     if installed_dir is None:
         installed_dir = sched.installed_unit_dir()
     installed_dir = Path(installed_dir)
-    pairs = sched.unit_pairs(unit_name, max_concurrency)
+    pairs = managed_pairs(sched, unit_name, max_concurrency, insights)
     reject_different_deployment(repo_dir, installed_dir, unit_name,
                                 run_command=run_command, sched=sched)
     for template_name, _ in pairs:
@@ -445,8 +529,11 @@ def install_units(repo_dir: Path, installed_dir: Path | None = None,
         installed_units.write_unit(installed_dir / name, rendered)
     sched.activate_instances(
         run_command, installed_dir, unit_name,
-        max_concurrency=max_concurrency, enable=enable,
+        max_concurrency=max_concurrency, enable=enable, insights=insights,
     )
+    removed = remove_insights_units(sched, installed_dir, unit_name) if (
+        not insights
+    ) else []
     commit = run_command(["git", "rev-parse", "HEAD"], cwd=repo_dir)
     units = {
         name: {
@@ -461,6 +548,8 @@ def install_units(repo_dir: Path, installed_dir: Path | None = None,
         instances=",".join(
             sched.timer_instances(unit_name, max_concurrency),
         ),
+        insights="on" if insights else "off",
+        insights_removed=",".join(removed) or "-",
     )
     return {
         "commit": commit,
@@ -473,6 +562,7 @@ def sync_drifted_units(repo_dir: Path,
                        installed_dir: Path | None = None,
                        *, max_concurrency: int,
                        unit_name: str | None = None, run_command,
+                       insights: bool = True,
                        sched: Scheduler | None = None) -> list[dict]:
     """Pre-start self-heal for drifted units.
 
@@ -497,16 +587,18 @@ def sync_drifted_units(repo_dir: Path,
         installed_dir = sched.installed_unit_dir()
     installed_dir = Path(installed_dir)
     before = unit_status(repo_dir, installed_dir, unit_name,
-                         max_concurrency=max_concurrency, sched=sched)
+                         max_concurrency=max_concurrency, insights=insights,
+                         sched=sched)
     if not any(entry["drifted"] for entry in before):
         return []
     result = install_units(
         repo_dir, installed_dir, max_concurrency=max_concurrency,
         unit_name=unit_name, run_command=run_command, enable=False,
-        sched=sched,
+        insights=insights, sched=sched,
     )
     after = unit_status(repo_dir, installed_dir, unit_name,
-                        max_concurrency=max_concurrency, sched=sched)
+                        max_concurrency=max_concurrency, insights=insights,
+                        sched=sched)
     lines = drift_lines(after)
     if lines:
         _log_drifted_units(after)
