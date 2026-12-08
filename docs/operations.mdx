@@ -836,6 +836,7 @@ registry — in both directions (a name only in code or only in docs fails
 | `gh_read_retry` | a transient `gh` read failure is retried with backoff |
 | `github_rate_limited` | GitHub's primary rate limit stopped a read: no retry, the tick ends |
 | `gh_write_retry` | a transient `gh` write failure is retried with backoff |
+| `insights_judgment_failed` | one delivery-insights model session produced no usable verdict (counted and retried) |
 | `suggest_started` | an `orbi suggest` run started (first line of its run) |
 | `suggest_created` | `orbi suggest` filed or labeled an Issue |
 | `suggest_failed` | an `orbi suggest` run failed (invalid result or failed `gh` call) |
@@ -1264,10 +1265,10 @@ downstream automation can migrate deliberately:
 
 - **CLI:** the bare `orbi` tick and the `add`, `suggest`, `draft`, `status`,
   `doctor`, `setup`, `install-units`, `session`, `milestone set`,
-  `notify test`, `check`, and `sync-engine-source` subcommands, plus the
-  `fix-base`, `split` and `amend` subcommands (one per registered arity-0
-  ticket command, Issue #1930), including `--config` and the `ORBI_CONFIG`
-  environment variable.
+  `notify test`, `check`, `insights`, and `sync-engine-source` subcommands,
+  plus the `fix-base`, `split` and `amend` subcommands (one per registered
+  arity-0 ticket command, Issue #1930), including `--config` and the
+  `ORBI_CONFIG` environment variable.
 - **Suggestions:** the document `orbi suggest --json` prints (`repo`,
   `base_sha`, `session_dir` and up to three suggestions), the kept run
   directory `<deploy_home>/.orbi/suggest/<run_id>/` and the skill

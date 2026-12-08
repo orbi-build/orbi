@@ -1,0 +1,463 @@
+"""Delivery insights: find reworked Orbi deliveries and judge why (Issue #2603).
+
+`orbi insights --dry-run` is a read-only maintainer command. It considers
+Orbi deliveries merged in the last 4 weeks and at least 14 days old,
+detects later first-parent changes that rework the delivery's lines with
+git only (`orbi.insights_diff`), then has the review model judge every
+reworked delivery once (`orbi.insights_judge`). Verdicts are cached under
+`<deploy_home>/.orbi/insights/`; a second run does not start a session for
+a delivery already judged.
+
+Nothing here writes to GitHub: discovery uses `gh pr list`, `gh issue
+view` and the commit-to-PR read, and the output is printed. `--dry-run`
+is accepted as the explicit guarantee; this first ticket has no write path
+at all.
+"""
+from __future__ import annotations
+
+import json
+import logging
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from orbi import github, insights_cache, issue_material, timestamps
+from orbi.gitops import is_delivery_branch
+from orbi.insights_diff import delivery_diff, find_rework
+from orbi.insights_judge import (
+    INSIGHTS_CATEGORIES,
+    INSIGHTS_FAILURE_LIMIT,
+    INSIGHTS_SESSION_ERRORS,
+    judge_delivery,
+    parse_verdicts,
+)
+from orbi.journal import event, run_command
+from orbi.repo_config import merged_repo_language
+
+WINDOW_DAYS = 28
+MIN_AGE_DAYS = 14
+MAX_EVIDENCE_CHARS = 60_000
+PULL_REQUEST_LIMIT = 500
+DELIVERY_PR_FIELDS = (
+    "number,title,body,url,headRefName,baseRefName,mergedAt,mergeCommit,"
+    "closingIssuesReferences,commits"
+)
+
+
+@dataclass(frozen=True)
+class Delivery:
+    number: int
+    issue_number: int
+    title: str
+    body: str
+    url: str
+    merged_at: datetime
+    merge_commit: str
+    commit_shas: frozenset[str]
+
+
+def _time(value: object, what: str) -> datetime:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"delivery {what} is missing")
+    parsed = timestamps.parse(value)
+    if parsed is None:
+        raise ValueError(f"delivery {what} is malformed: {value!r}")
+    return parsed
+
+
+def _json_items(raw: str) -> list:
+    """Parse one JSON array or the pages `gh api --paginate` prints."""
+    decoder = json.JSONDecoder()
+    items: list = []
+    index = 0
+    while index < len(raw):
+        while index < len(raw) and raw[index].isspace():
+            index += 1
+        if index >= len(raw):
+            break
+        value, index = decoder.raw_decode(raw, index)
+        if isinstance(value, list):
+            items.extend(value)
+        else:
+            items.append(value)
+    return items
+
+
+def list_pull_requests(repo: str) -> list[dict]:
+    items = github.list_pull_requests(
+        repo, state="merged", json_fields=DELIVERY_PR_FIELDS,
+        limit=PULL_REQUEST_LIMIT,
+    )
+    if not all(isinstance(item, dict) for item in items):
+        raise ValueError("merged pull-request list must be JSON objects")
+    return items
+
+
+def _closing_issue(pr: dict) -> int:
+    references = pr.get("closingIssuesReferences")
+    if references is None:
+        return int(pr["number"])
+    if not isinstance(references, list):
+        raise ValueError("delivery closingIssuesReferences is malformed")
+    for reference in references:
+        number = reference.get("number") if isinstance(reference, dict) else None
+        if isinstance(number, int):
+            return number
+    return int(pr["number"])
+
+
+def _merge_sha(pr: dict) -> str:
+    merge = pr.get("mergeCommit")
+    merge_sha = merge.get("oid") if isinstance(merge, dict) else None
+    if not isinstance(merge_sha, str) or not merge_sha:
+        raise ValueError(f"delivery PR #{pr.get('number')} has no merge commit")
+    return merge_sha
+
+
+def _commit_shas(pr: dict) -> frozenset[str]:
+    merge_sha = _merge_sha(pr)
+    commits = pr.get("commits")
+    if not isinstance(commits, list):
+        raise ValueError(f"delivery PR #{pr.get('number')} has no commit list")
+    shas = {merge_sha}
+    for commit in commits:
+        oid = commit.get("oid") if isinstance(commit, dict) else None
+        if not isinstance(oid, str) or not oid:
+            raise ValueError("delivery commit list is malformed")
+        shas.add(oid)
+    return frozenset(shas)
+
+
+def delivery_from_pr(pr: dict, repo: str) -> Delivery:
+    number = pr.get("number")
+    if not isinstance(number, int):
+        raise ValueError("delivery pull request has no number")
+    title = pr.get("title")
+    body = pr.get("body")
+    url = pr.get("url")
+    return Delivery(
+        number=number,
+        issue_number=_closing_issue(pr),
+        title=title if isinstance(title, str) else "",
+        body=body if isinstance(body, str) else "",
+        url=url if isinstance(url, str) else
+        f"https://github.com/{repo}/pull/{number}",
+        merged_at=_time(pr.get("mergedAt"), "mergedAt"),
+        merge_commit=_merge_sha(pr),
+        commit_shas=_commit_shas(pr),
+    )
+
+
+def select_deliveries(pull_requests: list[dict], repo: str,
+                      now: datetime) -> list[Delivery]:
+    """Deliveries merged in the last 4 weeks and at least 14 days old."""
+    oldest = now - timedelta(days=WINDOW_DAYS)
+    newest = now - timedelta(days=MIN_AGE_DAYS)
+    kept: list[Delivery] = []
+    for pr in pull_requests:
+        head = pr.get("headRefName")
+        if not isinstance(head, str) or not is_delivery_branch(repo, head):
+            continue
+        delivery = delivery_from_pr(pr, repo)
+        if oldest <= delivery.merged_at <= newest:
+            kept.append(delivery)
+    return sorted(kept, key=lambda item: item.merged_at)
+
+
+def base_reference(repo_dir: Path, base_branch: str) -> str:
+    """The local ref the insights window is read from."""
+    for ref in (f"origin/{base_branch}", base_branch):
+        result = run_command(
+            ["git", "rev-parse", "--verify", "--quiet", ref],
+            cwd=repo_dir, check=False,
+        )
+        if getattr(result, "returncode", 1) == 0:
+            return ref
+    raise ValueError(f"base branch not found: {base_branch}")
+
+
+def delivery_issue(delivery: Delivery, repo: str) -> dict:
+    if delivery.issue_number == delivery.number:
+        return {
+            "number": delivery.number, "title": delivery.title,
+            "body": delivery.body, "url": delivery.url,
+        }
+    issue = github.issue_view(
+        delivery.issue_number, "number,title,body,url", repo=repo,
+    )
+    if not isinstance(issue, dict) or issue.get("number") != \
+            delivery.issue_number:
+        raise ValueError("delivery Issue evidence is malformed")
+    return issue
+
+
+def _change_text(repo_dir: Path, repo: str, item: dict) -> dict:
+    commit = item["commit"]
+    raw = github.run_gh_read_command([
+        "gh", "api", f"repos/{repo}/commits/{commit}/pulls", "--paginate",
+    ])
+    pull_requests = [
+        pr for pr in _json_items(raw)
+        if isinstance(pr, dict) and isinstance(pr.get("number"), int)
+    ]
+    if pull_requests:
+        pr = pull_requests[0]
+        number = pr["number"]
+        title = pr.get("title") if isinstance(pr.get("title"), str) else ""
+        body = pr.get("body") if isinstance(pr.get("body"), str) else ""
+        text = f"Pull request #{number}: {title}"
+        if body:
+            text = f"{text}\n\n{body}"
+        return {**item, "change_id": str(number), "text": text}
+    message = run_command(
+        ["git", "show", "-s", "--format=%B", commit], cwd=repo_dir,
+    ).strip()
+    change_id = commit[:8]
+    return {
+        **item, "change_id": change_id,
+        "text": f"Commit {change_id}: {message}",
+    }
+
+
+def _cut(text: str, limit: int) -> str:
+    if limit <= 0:
+        return ""
+    if len(text) <= limit:
+        return text
+    marker = "\n[truncated]\n"
+    return text[:max(0, limit - len(marker))] + marker
+
+
+def build_evidence(issue_text: str, delivery_patch: str, changes: list[dict],
+                   max_chars: int = MAX_EVIDENCE_CHARS) -> str:
+    """The evidence a judgment session receives.
+
+    A small case carries the whole delivery diff and every later change.
+    An oversized case keeps the hunks that touch delivery lines first
+    (one block per change), then spends the remaining budget on the
+    delivery diff, so the one piece that explains the judgment is never
+    the piece truncation removes.
+    """
+    blocks = [
+        f"# Delivery Issue\n\n{issue_text}",
+        f"# Delivery diff on the base branch\n\n{delivery_patch}",
+    ]
+    for change in changes:
+        blocks.append(
+            f"# Later change {change['change_id']}\n\n{change['text']}\n\n"
+            f"## Diff on the delivery's files\n\n{change['diff']}"
+        )
+    full = "\n\n".join(blocks)
+    if len(full) <= max_chars:
+        return full
+    parts = [f"# Delivery Issue\n\n{_cut(issue_text, max_chars)}"]
+    remaining = max_chars - len(parts[0])
+    for change in changes:
+        block = (
+            f"# Later change {change['change_id']}\n\n{change['text']}\n\n"
+            f"## Diff on the delivery's files\n\n{change['touched_diff']}"
+        )
+        if remaining <= 0:
+            break
+        kept = _cut(block, remaining)
+        parts.append(kept)
+        remaining -= len(kept)
+    if remaining > 80:
+        parts.append(
+            f"# Delivery diff on the base branch\n\n"
+            f"{_cut(delivery_patch, remaining - 40)}"
+        )
+    return "\n\n".join(parts)
+
+
+def _cached_verdicts(entry: object, change_ids: list[str]) -> list[dict] | None:
+    if not isinstance(entry, dict) or entry.get("status") not in (
+            "judged", "unclear"):
+        return None
+    return parse_verdicts({"verdicts": entry.get("verdicts")}, change_ids)
+
+
+def _unclear_verdicts(change_ids: list[str], reason: str) -> list[dict]:
+    return [{
+        "change": change_id, "category": "unclear", "reason": reason,
+        "root_cause": None, "ticket_quote": None, "rule_suggestion": None,
+    } for change_id in change_ids]
+
+
+def _report_change(change: dict, verdict: dict | None) -> dict:
+    item = {
+        "change": change["change_id"], "commit": change["commit"],
+        "category": None, "reason": None, "root_cause": None,
+        "ticket_quote": None, "rule_suggestion": None,
+    }
+    if verdict is not None:
+        item.update({key: verdict.get(key) for key in (
+            "category", "reason", "root_cause", "ticket_quote",
+            "rule_suggestion",
+        )})
+    return item
+
+
+def _judgment_entry(config, repo, delivery, changes, raw_patch, *,
+                    language_code, session_root, cached,
+                    max_evidence_chars) -> tuple[dict, list[dict] | None]:
+    """The cached or fresh judgment of one reworked delivery."""
+    change_ids = [change["change_id"] for change in changes]
+    entry = cached.get(str(delivery.number))
+    verdicts = _cached_verdicts(entry, change_ids)
+    if verdicts is not None:
+        return entry, verdicts
+    issue = delivery_issue(delivery, repo)
+    evidence = build_evidence(
+        issue_material.text(issue), raw_patch, changes,
+        max_chars=max_evidence_chars,
+    )
+    try:
+        verdicts = judge_delivery(
+            issue, change_ids, evidence,
+            language_code=language_code, config=config,
+            repo=repo, session_root=session_root,
+        )
+        return {"status": "judged", "failures": 0, "verdicts": verdicts}, verdicts
+    except INSIGHTS_SESSION_ERRORS as exc:
+        failures = (
+            int(entry.get("failures") or 0) if isinstance(entry, dict) else 0
+        ) + 1
+        event(
+            "insights_judgment_failed", level=logging.WARNING,
+            repo=repo, pr=delivery.number, failures=failures, error=str(exc),
+        )
+        if failures >= INSIGHTS_FAILURE_LIMIT:
+            verdicts = _unclear_verdicts(
+                change_ids,
+                "judgment failed three times; recorded as unclear",
+            )
+            return {
+                "status": "unclear", "failures": failures,
+                "verdicts": verdicts,
+            }, verdicts
+        return {"status": "failed", "failures": failures, "verdicts": []}, None
+
+
+def run_insights(config, *, repo: str,
+                 now: datetime | None = None,
+                 max_evidence_chars: int = MAX_EVIDENCE_CHARS) -> dict:
+    """Find reworked deliveries, judge them once, and return the result."""
+    now = now or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    cache_file = insights_cache.cache_path(config.deploy_home, repo)
+    cache = insights_cache.load(cache_file)
+    cached = cache["deliveries"]
+    session_root = insights_cache.session_dir(config.deploy_home, repo)
+    language_code = merged_repo_language(config, repo)
+    base = base_reference(config.repo_dir, config.base_branch)
+    reports: list[dict] = []
+    for delivery in select_deliveries(list_pull_requests(repo), repo, now):
+        raw_patch, _ = delivery_diff(
+            config.repo_dir, delivery.merge_commit, set(delivery.commit_shas),
+        )
+        changes = [
+            _change_text(config.repo_dir, repo, item)
+            for item in find_rework(
+                config.repo_dir, delivery.merge_commit,
+                set(delivery.commit_shas), delivery.merged_at, base,
+            )
+        ]
+        report = {
+            "pr": delivery.number, "issue": delivery.issue_number,
+            "title": delivery.title, "url": delivery.url,
+            "merged_at": delivery.merged_at.isoformat(),
+            "reworked": bool(changes), "changes": [],
+            "judgment": "not_reworked",
+        }
+        if changes:
+            entry, verdicts = _judgment_entry(
+                config, repo, delivery, changes, raw_patch,
+                language_code=language_code, session_root=session_root,
+                cached=cached, max_evidence_chars=max_evidence_chars,
+            )
+            cached[str(delivery.number)] = entry
+            by_change = {
+                verdict["change"]: verdict for verdict in verdicts or []
+            }
+            report["changes"] = [
+                _report_change(change, by_change.get(change["change_id"]))
+                for change in changes
+            ]
+            report["judgment"] = (
+                "unclear" if entry.get("status") == "unclear"
+                else "judged" if verdicts is not None else "failed"
+            )
+        reports.append(report)
+    insights_cache.save(cache_file, cache)
+    counts = {category: 0 for category in INSIGHTS_CATEGORIES}
+    for report in reports:
+        for change in report["changes"]:
+            if change["category"] in counts:
+                counts[change["category"]] += 1
+    return {
+        "repo": repo, "generated_at": now.isoformat(),
+        "deliveries": reports, "counts": counts,
+    }
+
+
+def render_text(result: dict) -> str:
+    counts = result["counts"]
+    lines = [
+        f"repo={result['repo']}",
+        f"deliveries={len(result['deliveries'])}",
+        f"reworked={sum(1 for item in result['deliveries'] if item['reworked'])}",
+    ]
+    for item in result["deliveries"]:
+        lines.append(
+            f"PR #{item['pr']} (Issue #{item['issue']}) merged="
+            f"{item['merged_at']} reworked={str(item['reworked']).lower()}"
+        )
+        for change in item["changes"]:
+            if change["category"] is None:
+                lines.append(
+                    f"  {change['change']} judgment failed; retried on the "
+                    "next run"
+                )
+                continue
+            lines.append(
+                f"  {change['change']} {change['category']}: "
+                f"{change['reason']}"
+            )
+            for key in ("root_cause", "ticket_quote", "rule_suggestion"):
+                if change[key]:
+                    lines.append(f"    {key}: {change[key]}")
+    lines.append(
+        "counts " + " ".join(
+            f"{category}={counts[category]}"
+            for category in INSIGHTS_CATEGORIES
+        )
+    )
+    return "\n".join(lines)
+
+
+def render_json(result: dict) -> str:
+    return json.dumps(result, indent=2, sort_keys=True)
+
+
+def register_cli(subparsers, common) -> None:
+    """Register `orbi insights` (kept here so cli_parser stays a dispatcher)."""
+    parser = subparsers.add_parser(
+        "insights", parents=[common],
+        help="read-only delivery insights: find Orbi deliveries later "
+             "changes reworked and judge why (never writes to GitHub)",
+    )
+    parser.add_argument(
+        "--dry-run", action="store_true",
+        help="guarantee no GitHub write; this read-only version has no "
+             "write path at all",
+    )
+    parser.add_argument(
+        "--json", action="store_true",
+        help="print the same result as JSON",
+    )
+    parser.add_argument(
+        "--repo", default=None,
+        help="source repo (default: first configured source)",
+    )

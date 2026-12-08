@@ -1,6 +1,6 @@
 $ orbi --help
 usage: python3 -m orbi.cli [-h] [--config CONFIG] [--version]
-                           {add,suggest,draft,status,session,install-units,sync-engine-source,doctor,check,setup,fix-base,amend,split,milestone,notify} ...
+                           {add,suggest,draft,status,session,install-units,sync-engine-source,doctor,check,insights,setup,fix-base,amend,split,milestone,notify} ...
 
 Orbi task dispatch and status CLI. With NO subcommand the CLI IS the Runner
 entry: it runs one tick, exactly like `python3 -m orbi.runner` — this is what
@@ -17,7 +17,7 @@ queue, or web UI. Command failures are logged and raised by the reused
 runner.run_command; there is no fallback.
 
 positional arguments:
-  {add,suggest,draft,status,session,install-units,sync-engine-source,doctor,check,setup,fix-base,amend,split,milestone,notify}
+  {add,suggest,draft,status,session,install-units,sync-engine-source,doctor,check,insights,setup,fix-base,amend,split,milestone,notify}
     add                 create an Issue in a source repo and add ai-ready
     suggest             read the repository and propose up to three Issues to
                         deliver (interactive; --json prints the Suggestions
@@ -43,6 +43,9 @@ positional arguments:
                         scheduler user session, gh auth, pi, config, repo
                         access, transport, model provider — fails fast with
                         reason, fix and official docs link (Issue #163)
+    insights            read-only delivery insights: find Orbi deliveries
+                        later changes reworked and judge why (never writes to
+                        GitHub)
     setup               one-time, idempotent initialization: gh auth + repo
                         permissions, platform labels, scheduler units,
                         checkout check (Issue #117)
@@ -166,6 +169,17 @@ usage: python3 -m orbi.cli check [-h] [--config CONFIG]
 options:
   -h, --help       show this help message and exit
   --config CONFIG
+$ orbi insights --help
+usage: python3 -m orbi.cli insights [-h] [--config CONFIG] [--dry-run]
+                                    [--json] [--repo REPO]
+
+options:
+  -h, --help       show this help message and exit
+  --config CONFIG
+  --dry-run        guarantee no GitHub write; this read-only version has no
+                   write path at all
+  --json           print the same result as JSON
+  --repo REPO      source repo (default: first configured source)
 $ orbi setup --help
 usage: python3 -m orbi.cli setup [-h] [--config CONFIG] [--repo REPO]
                                  [--installed-dir INSTALLED_DIR] [--json]

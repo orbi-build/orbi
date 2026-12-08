@@ -10,7 +10,6 @@ state machine (Article 3.3): every dependency is a leaf module, and
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import math
@@ -53,6 +52,7 @@ from orbi.pi_process import (
 from orbi.pi_stream_log import log_provider_config_loaded
 from orbi import attachments, issue_material, model_catalog
 from orbi.repo_config import validate_context_file
+from orbi.review_body import issue_body_sha256, rendered_issue_body_sha256
 from orbi.comment_own import is_own_comment
 
 # Runner-owned runtime paths inside a task worktree: the DIRECTORIES the
@@ -768,31 +768,6 @@ class ReviewSessionResult:
     issue_body_sha256: str
 
 
-def issue_body_sha256(issue_body: str) -> str:
-    """The SHA-256 of one review prompt's rendered Issue body (Issue #1626)."""
-    return hashlib.sha256(issue_body.encode("utf-8")).hexdigest()
-
-
-def rendered_issue_body_sha256(prompt_review: Path, issue_body: str) -> str:
-    """The hash of the Issue body a review prompt will render (Issue #1626).
-
-    The template is the authority: when it does not consume
-    {{ISSUE_BODY}} the rendered body is empty, so the hash a session
-    records and the hash a later merge-only tick compares share one rule
-    (a custom prompt without the placeholder keeps the same behavior). A
-    hand-built config carries the `Path(".")` placeholder instead of a
-    template (Issue #2333); the stock prompt is assumed there, so the
-    body is the reviewed input. Any other path that is not a template
-    still fails fast on the read below.
-    """
-    if prompt_review == Path("."):
-        return issue_body_sha256(issue_body)
-    template = prompt_review.read_text(encoding="utf-8")
-    if "{{ISSUE_BODY}}" not in template:
-        return issue_body_sha256("")
-    return issue_body_sha256(issue_body)
-
-
 def run_review(ctx: RunContext, pr: dict, config: config_domain.RunnerConfig, round: int,
                timeout: int | None = None,
                progress: Callable[[dict], None] | None = None) -> ReviewSessionResult:
@@ -924,6 +899,8 @@ def run_ticket_agent(
     progress: Callable[[dict], None] | None = None,
     extension: str | None = None,
     env: dict[str, str] | None = None,
+    role: str = ROLE_TICKET,
+    session_dir: Path | None = None,
 ) -> str:
     """Run one tool-less Pi session and return its stdout.
 
@@ -952,6 +929,13 @@ def run_ticket_agent(
     is materialized inside that temp dir so the session reaches the
     same provider/model a delivery would; without one, Pi keeps its own
     agent dir.
+
+    `role` (Issue #2603) selects the role's model and skill boundary
+    (the insights judgment runs as `review`); the default keeps the
+    ticket-only behavior exactly. `session_dir`, when given, is the
+    caller-owned Pi session directory instead of a temporary one — the
+    insights judgment keeps it under its cache so usage can be counted
+    later. The Issue material is still staged in the transient dir.
     """
     started = time.monotonic()
     if system_prompt is None:
@@ -960,7 +944,10 @@ def run_ticket_agent(
     # artifact. Its output and all terminal evidence are kept on the Issue.
     with tempfile.TemporaryDirectory(prefix="orbi-ticket-") as directory:
         ticket_dir = Path(directory)
-        session_dir = ticket_dir / ".pi-session"
+        pi_session_dir = (
+            session_dir if session_dir is not None
+            else ticket_dir / ".pi-session"
+        )
         # Issue #2390: the ticket-only content agent and the thin-ticket gate
         # receive the SAME material as every other Issue session, staged in
         # this transient session dir.
@@ -970,8 +957,12 @@ def run_ticket_agent(
         if context is None:
             context = f"{material.text()}\n\n{TICKET_CONTENT_INSTRUCTION}"
         context = material.decorate(context)
+        excluded_skills = (
+            REVIEW_EXCLUDED_SKILLS if role == ROLE_REVIEW
+            else IMPLEMENT_EXCLUDED_SKILLS
+        )
         command, log_command = build_pi_command(
-            config, ROLE_TICKET, IMPLEMENT_EXCLUDED_SKILLS, session_dir,
+            config, role, excluded_skills, pi_session_dir,
             system_prompt, context,
             context_placeholder="<issue-context-redacted>",
             tools=False, extensions=extension is None,
@@ -989,7 +980,7 @@ def run_ticket_agent(
                 run_id=run_id or config.run_id, issue=int(issue["number"]),
                 branch="-", worktree=Path("-"), source_repo=source_repo,
             ),
-            agent_root=ticket_dir, role=ROLE_TICKET,
+            agent_root=ticket_dir, role=role,
             extensions=extension is None, started=started,
             timeout=timeout, log_command=log_command, progress=progress,
             env=env,

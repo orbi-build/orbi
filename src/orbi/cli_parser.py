@@ -13,7 +13,7 @@ import argparse
 import os
 from pathlib import Path
 
-from orbi import __version__, cli_ticket_command, draft_cli, notify, suggest
+from orbi import __version__, cli_ticket_command, draft_cli, insights, notify, suggest
 
 
 def build_parser(description: str) -> argparse.ArgumentParser:
@@ -62,10 +62,7 @@ def build_parser(description: str) -> argparse.ArgumentParser:
         help="keep observing: local events every 0.5s, GitHub state every "
              "15s, until Ctrl-C",
     )
-    session_parser = subparsers.add_parser(
-        "session", parents=[common],
-        help="print the live Pi session JSONL path, or follow it like tail -f",
-    )
+    session_parser = subparsers.add_parser("session", parents=[common], help="print the live Pi session JSONL path, or follow it like tail -f")
     session_parser.add_argument(
         "--follow", action="store_true",
         help="keep printing new lines of the selected file (tail -f)",
@@ -106,6 +103,7 @@ def build_parser(description: str) -> argparse.ArgumentParser:
              "transport, model provider — fails fast with reason, fix and "
              "official docs link (Issue #163)",
     )
+    insights.register_cli(subparsers, common)
     setup_parser = subparsers.add_parser(
         "setup", parents=[common],
         help="one-time, idempotent initialization: gh auth + repo "

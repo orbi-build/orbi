@@ -1,0 +1,168 @@
+"""Delivery-insights seams as test fakes (Issue #2603).
+
+The insights command reads GitHub through `github.run_gh_read_command`,
+reads git through the real `journal.run_command`, and starts one model
+session through `pi_session.run_ticket_agent`. Tests never patch those
+seams directly; the installers here own the patches, so the patch ratchet
+sees no new internal site.
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from orbi.insights_judge import INSIGHTS_VERDICT_ENV
+from seam import seam
+
+REPO = "orbi-build/orbi"
+BASE_TIME = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+
+def git(repo: Path, *args: str, env: dict[str, str] | None = None) -> str:
+    result = subprocess.run(
+        ["git", *args], cwd=repo, capture_output=True, text=True,
+        timeout=30, env={**os.environ, **(env or {})},
+    )
+    if result.returncode != 0:
+        raise AssertionError(
+            f"git {args} failed rc={result.returncode} "
+            f"stdout={result.stdout.strip()} stderr={result.stderr.strip()}"
+        )
+    return result.stdout.strip()
+
+
+def init_repo(path: Path) -> Path:
+    path.mkdir(parents=True, exist_ok=True)
+    git(path, "init", "-b", "main")
+    git(path, "config", "user.email", "insights@test.local")
+    git(path, "config", "user.name", "Insights")
+    return path
+
+
+def stamp(when: datetime) -> dict[str, str]:
+    value = f"{int(when.timestamp())} +0000"
+    return {"GIT_AUTHOR_DATE": value, "GIT_COMMITTER_DATE": value}
+
+
+def commit_file(repo: Path, relative: str, content: str, message: str,
+                when: datetime) -> str:
+    path = repo / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", message, env=stamp(when))
+    return git(repo, "rev-parse", "HEAD")
+
+
+def scenario_repo(path: Path, delivered: str, later: str, *,
+                  later_day: int = 2) -> tuple[Path, str, datetime]:
+    """A base file, one delivery commit and one later change on main."""
+    repo = init_repo(path)
+    commit_file(repo, "a.txt", "alpha\nbeta\ngamma\n", "base", BASE_TIME)
+    merged_at = BASE_TIME + timedelta(days=1)
+    delivery = commit_file(
+        repo, "a.txt", delivered, "delivery", merged_at,
+    )
+    commit_file(
+        repo, "a.txt", later, "later change",
+        BASE_TIME + timedelta(days=1 + later_day),
+    )
+    return repo, delivery, merged_at
+
+
+def delivery_pr(number: int, issue: int, merge_commit: str,
+                merged_at: datetime, *,
+                title: str = "Delivery", body: str = "body",
+                commits: tuple[str, ...] | None = None) -> dict:
+    return {
+        "number": number, "title": title, "body": body,
+        "url": f"https://github.com/{REPO}/pull/{number}",
+        "headRefName": f"orbi/{REPO.replace('/', '-')}-issue-{issue}",
+        "baseRefName": "main",
+        "mergedAt": merged_at.isoformat(),
+        "mergeCommit": {"oid": merge_commit},
+        "closingIssuesReferences": [{"number": issue}],
+        "commits": [{"oid": sha} for sha in (commits or (merge_commit,))],
+    }
+
+
+class FakeGhReads:
+    """Answer the three read-only gh calls insights makes."""
+
+    def __init__(self, *, pull_requests=None, issues=None,
+                 commit_prs=None):
+        self.pull_requests = list(pull_requests or [])
+        self.issues = dict(issues or {})
+        self.commit_prs = dict(commit_prs or {})
+        self.commands: list[list[str]] = []
+
+    def __call__(self, command: list[str], **kwargs) -> str:
+        self.commands.append(list(command))
+        if command[:3] == ["gh", "pr", "list"]:
+            return json.dumps(self.pull_requests)
+        if command[:3] == ["gh", "issue", "view"]:
+            number = int(command[3])
+            issue = self.issues.get(number)
+            if issue is None:
+                raise subprocess.CalledProcessError(
+                    1, command, stderr=f"gh: no Issue #{number}",
+                )
+            return json.dumps(issue)
+        if command[:2] == ["gh", "api"] and \
+                "/commits/" in command[2] and command[2].endswith("/pulls"):
+            sha = command[2].split("/commits/", 1)[1].split("/", 1)[0]
+            return json.dumps(self.commit_prs.get(sha, []))
+        raise subprocess.CalledProcessError(
+            1, command, stderr=f"fake-gh: unsupported read: {command!r}",
+        )
+
+
+def install_gh(monkeypatch, **kwargs) -> FakeGhReads:
+    fake = FakeGhReads(**kwargs)
+    monkeypatch.setattr(seam, "run_gh_read_command", fake)
+    # `merged_repo_language` reads `.github/orbi.toml` through the raw
+    # run_command seam. A repository without the file answers with an empty
+    # object (no policy); git commands still run for real.
+    real_run_command = seam.run_command
+
+    def run_command(command, **call_kwargs):
+        if command[:2] == ["gh", "api"] and "/contents/" in command[2]:
+            return "{}"
+        return real_run_command(command, **call_kwargs)
+
+    monkeypatch.setattr(seam, "run_command", run_command)
+    return fake
+
+
+def install_judgment(monkeypatch, by_issue: dict[int, dict | None], *,
+                     calls: list | None = None,
+                     error: BaseException | None = None,
+                     raw_by_issue: dict[int, str] | None = None):
+    """Stub the review session as a fake Pi that writes the tool file."""
+    def agent(issue, config, source_repo, **kwargs):
+        if calls is not None:
+            calls.append((issue, config, source_repo, kwargs))
+        if error is not None:
+            raise error
+        path = Path(kwargs["env"][INSIGHTS_VERDICT_ENV])
+        if raw_by_issue is not None and issue["number"] in raw_by_issue:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(raw_by_issue[issue["number"]], encoding="utf-8")
+            return ""
+        payload = by_issue.get(issue["number"])
+        if payload is not None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(payload), encoding="utf-8")
+        return ""
+
+    monkeypatch.setattr(seam, "run_ticket_agent", agent)
+    return calls
+
+
+def install_stream_pi(monkeypatch, callback):
+    """Stand in for the Pi process of one ticket-agent launch."""
+    monkeypatch.setattr(seam, "stream_pi", callback)
+    return callback
