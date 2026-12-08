@@ -118,3 +118,35 @@ def test_a_blank_added_line_next_to_the_delivery_is_not_rework(tmp_path):
         tmp_path / "repo", DELIVERED, "alpha\nBETA delivery\n\ngamma\n",
     )
     assert _reworks(repo, delivery, merged_at) == []
+
+
+def test_a_rebase_merge_is_recognised_from_the_delivery_commit_set(tmp_path):
+    """A rebase puts the delivery's commits on the first-parent line.
+
+    The delivery is two commits (the SHAs a rebase merge reports), so the
+    base is the commit before the FIRST one and both belong to it.
+    """
+    from datetime import timedelta as _timedelta
+    from fakes.insights import init_repo, BASE_TIME
+
+    repo = init_repo(tmp_path / "repo")
+    commit_file(repo, "a.txt", "base\n", "base", BASE_TIME)
+    merged_at = BASE_TIME + _timedelta(days=1)
+    first = commit_file(
+        repo, "a.txt", "alpha\nBETA first\ngamma\n", "first", merged_at,
+    )
+    second = commit_file(
+        repo, "a.txt", "alpha\nBETA first\nDELTA second\n",
+        "second", merged_at + _timedelta(minutes=5),
+    )
+    commit_file(
+        repo, "a.txt", "alpha\nBETA changed\nDELTA second\n", "later",
+        merged_at + _timedelta(days=2),
+    )
+
+    reworks = find_rework(
+        repo, second, {first, second}, merged_at, "main",
+    )
+
+    assert len(reworks) == 1
+    assert "-BETA first" in reworks[0]["touched_diff"]
