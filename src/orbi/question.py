@@ -123,9 +123,8 @@ _CI_WAIVER_TEXT = (
     "接受", "认可", "忽略", "跳过", "绕过", "环境性", "不视为", "不阻塞",
 )
 _CI_REPOSITORY_ACTION_TEXT = (
-    "repository setting", "settings", "dependency graph", "workflow",
-    "enable", "disable", "permission", "credential",
-    "设置", "工作流", "启用", "禁用", "权限", "凭据",
+    "repository setting", "dependency graph", "workflow", "github actions",
+    "permission", "credential", "设置", "工作流", "权限", "凭据",
 )
 _SETTINGS_DOCS_URL = (
     "https://docs.github.com/en/repositories/"
@@ -678,18 +677,12 @@ def _failed_check_names(
     evidence and never fails the stop.
     """
     names: list[str] = []
-    entries = list(checks or ())
-    dict_entries = [entry for entry in entries if isinstance(entry, dict)]
-    if dict_entries:
-        failed = classify_checks(dict_entries)[1]
+    entries = [entry for entry in checks or () if isinstance(entry, dict)]
+    if entries:
         names.extend(
-            entry["name"] for entry in failed
+            entry["name"] for entry in classify_checks(entries)[1]
             if isinstance(entry.get("name"), str) and entry["name"].strip()
         )
-    names.extend(
-        entry.strip() for entry in entries
-        if isinstance(entry, str) and entry.strip()
-    )
     text = json.dumps(verdict, ensure_ascii=False)
     names.extend(
         match.group(1).strip()
@@ -702,17 +695,19 @@ def _failed_check_names(
 def _waives_ci_failure(option: Option, failed_names: Sequence[str]) -> bool:
     """True when an amend option accepts a failed check or repairs its repo.
 
-    The option must name a failed check (or say "the failing check") before
-    its wording is judged, so an ordinary criterion is never dropped.
+    Repairing the repository needs no anchor: a check is failing and the
+    engine cannot change a GitHub setting, so such an option is carried out
+    and changes nothing whatever check it names. Accepting a failure is
+    judged only when the option names the failed check or says "the failing
+    check", so an ordinary criterion is never dropped.
     """
     text = _option_text(option).casefold()
+    if any(marker in text for marker in _CI_REPOSITORY_ACTION_TEXT):
+        return True
     named = any(name.casefold() in text for name in failed_names)
     if not (named or _CI_FAILURE_TEXT.search(text)):
         return False
-    return (
-        any(marker in text for marker in _CI_WAIVER_TEXT)
-        or any(marker in text for marker in _CI_REPOSITORY_ACTION_TEXT)
-    )
+    return any(marker in text for marker in _CI_WAIVER_TEXT)
 
 
 def _ci_person_action_options(

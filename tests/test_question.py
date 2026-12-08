@@ -506,6 +506,33 @@ def test_a_failed_rollup_check_guards_the_review_question():
     assert question.takeable_option(stop) is None
 
 
+def test_a_repository_setting_amend_option_becomes_a_person_action():
+    """Issue #2613: changing a repository setting is a person's action on
+    GitHub. The engine cannot enable one, so an amend option that asks for
+    it is an acceptance criterion the next round ignores — and the option
+    need NOT name the check for that to hold."""
+    verdict = _ci_question(
+        {"label": "Enable Dependency graph", "description":
+         "Enable Dependency graph in the repository settings and rerun the "
+         "check.",
+         "action": "amend_requeue"},
+        {"label": "Scope the gate", "description":
+         "The gate measures only first-party headings.",
+         "action": "amend_requeue"},
+    )
+    stop = question.review_stop(
+        verdict, comments=(), source_repo="orbi-build/orbi",
+        checks=[{"name": "dependency-review", "status": "COMPLETED",
+                 "conclusion": "FAILURE"}],
+    )[2]
+    assert stop is not None
+    assert [option.label for option in stop.question.options] == [
+        "Scope the gate", "Change the repository setting",
+    ]
+    assert stop.question.options[1].action == question.ACTION_LINK
+    assert stop.question.options[1].url.endswith("/orbi-build/orbi/settings")
+
+
 def test_a_failed_check_keeps_an_ordinary_amend_option():
     """Only options that accept the failure or repair its repository are
     dropped; a normal acceptance criterion still reaches the person."""

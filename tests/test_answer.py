@@ -495,6 +495,47 @@ def test_a_cancel_closes_the_issue_its_delivery_pr_and_the_branch(
     assert "orbi-answer-command comment=" in " ".join(closes[0])
 
 
+def test_a_cancel_over_a_ci_stop_closes_the_delivery_pr(
+    monkeypatch, tmp_path,
+):
+    """Issue #2613: the stop blocked by a failed CI check offers person
+    actions on GitHub, so its only `link` options name the repository
+    settings and the workflow page — never a PR. A cancel still closes THIS
+    Issue's delivery PR, found on its stable delivery branch."""
+    gh = _gh(monkeypatch)
+    gh.add_pr(9, head="orbi/acme-app-issue-100")
+    stopped_ticket(gh, {
+        "id": "q1",
+        "kind": "choice",
+        "summary": "The only blocker is a failing CI check.",
+        "question": "How should the failing check be cleared?",
+        "options": [
+            {
+                "label": "Change the repository setting",
+                "description": "Change the setting this check needs in the "
+                               "repository, then re-queue this Issue.",
+                "action": "link",
+                "url": "https://github.com/acme/app/settings",
+            },
+            {
+                "label": "Remove or disable the failing workflow",
+                "description": "Remove or disable the workflow that runs "
+                               "this check, then re-queue this Issue.",
+                "action": "link",
+                "url": "https://github.com/acme/app/actions",
+            },
+        ],
+    })
+    post(gh, action="cancel", value="cancel")
+
+    tick(monkeypatch, tmp_path, gh)
+
+    assert gh.prs[9]["state"] == "CLOSED"
+    assert gh.issues[TICKET]["state"] == "closed"
+    assert "orbi/acme-app-issue-100" in gh.deleted_branches
+    assert len(successes(gh)) == 1
+
+
 # --------------------------------------------------------------------------
 # Issue #2337: a cancel is a strict, replayable cleanup with one receipt
 # --------------------------------------------------------------------------
