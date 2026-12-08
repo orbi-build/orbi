@@ -63,10 +63,18 @@ INSIGHTS_MESSAGES: dict[str, tuple[str, str]] = {
         "- #{number} {title}：{state}",
     ),
     "insights.proposal_handover": (
-        "Part of the insights report #{report}. To hand this proposal over, "
-        "add the `{label}` label; when this repository uses an active "
-        "Milestone, set it on this Issue too.",
-        "属于洞察报告 #{report}。要接手这个提案，请加上 `{label}` 标签；"
-        "如果本仓库使用活跃 Milestone，请同时把它设到本 Issue 上。",
+        "> From [Orbi delivery review #{report}]({url}). Add `{label}` "
+        "(this repository's dispatch label) to hand it to Orbi; close it if "
+        "you don't need it.",
+        "> 来自 [Orbi 交付复盘 #{report}]({url})。加上 `{label}`"
+        "（这个仓库的开工标签）就交给 Orbi；不需要就关掉这张票。",
+    ),
+    "insights.proposal_handover_milestone": (
+        "> From [Orbi delivery review #{report}]({url}). Add `{label}` "
+        "(this repository's dispatch label) and set milestone "
+        "`{milestone}` to hand it to Orbi; close it if you don't need it.",
+        "> 来自 [Orbi 交付复盘 #{report}]({url})。加上 `{label}`"
+        "（这个仓库的开工标签）并把 Milestone 设成 `{milestone}`，"
+        "就交给 Orbi；不需要就关掉这张票。",
     ),
 }
