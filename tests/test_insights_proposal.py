@@ -12,6 +12,7 @@ import json
 import logging
 import subprocess
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -277,8 +278,148 @@ def test_the_request_names_the_section_the_rules_and_the_links():
     assert "English" in request
     spec = dict(decision, category="spec_gap")
     request = insights_proposal.proposal_request(spec, language_code="zh")
-    assert "## Writing requirements" in request
-    assert "Simplified Chinese" in request
+    assert "## 写需求" in request
+
+
+def test_the_section_is_named_in_the_repository_language():
+    """Issue #2621: the section follows the repository's message language."""
+    decision = {
+        "category": "spec_gap", "why": "一张工单。", "deliveries": [1],
+        "verdicts": [{
+            "delivery": "https://github.com/o/r/pull/1",
+            "url": "https://github.com/o/r/pull/11", "reason": "first",
+            "rule_suggestion": "Rule one.",
+        }],
+    }
+    for category, zh_section, en_section in (
+        ("spec_gap", "## 写需求", "## Writing requirements"),
+        ("delivery_defect", "## 交付规则", "## Delivery rules"),
+    ):
+        item = dict(decision, category=category)
+        zh = insights_proposal.proposal_request(item, language_code="zh")
+        assert zh.count(zh_section) == 2
+        assert en_section not in zh
+        en = insights_proposal.proposal_request(item, language_code="en")
+        assert en.count(en_section) == 2
+        assert zh_section not in en
+
+
+def test_the_request_asks_for_the_rule_of_the_cause_not_of_one_option():
+    """Issue #2621: the rule covers the next ticket of the same kind.
+
+    The #422/#448 evidence names one option (`--days`) in every suggestion;
+    the request must ask for the rule at the level of the recurring cause,
+    with the concrete names kept in the evidence section of the Issue.
+    """
+    decision = {
+        "category": "spec_gap",
+        "why": "两张工单都只写了 --days 的正常行为。",
+        "deliveries": [422, 448],
+        "verdicts": [
+            {"delivery": "https://github.com/o/r/pull/422",
+             "url": "https://github.com/o/r/pull/423",
+             "reason": "窗口为空时没有报错。",
+             "rule_suggestion": "工单必须写明 --days 的非法取值。"},
+            {"delivery": "https://github.com/o/r/pull/448",
+             "url": "https://github.com/o/r/pull/454",
+             "reason": "非整数 N 没有校验。",
+             "rule_suggestion": "工单必须写明 --days 的非法取值。"},
+        ],
+    }
+    request = insights_proposal.proposal_request(decision, language_code="zh")
+    assert (
+        "rule at the level of the recurring cause, not of one occurrence"
+        in request
+    )
+    assert 'class of input or situation this cause belongs to' in request
+    assert "No single option, file or command name" in request
+    assert "evidence section" in request
+    # The per-delivery suggestions are still handed over, as each delivery's
+    # own occurrence, not as the rule to write.
+    assert request.count("工单必须写明 --days 的非法取值。") == 1
+    assert "for its own occurrence" in request
+
+
+# --- the recorded draft of one real cause (Issue #2621) -----------------
+
+RECORDED_DRAFT = (
+    Path(__file__).resolve().parent / "fixtures" / "insights"
+    / "proposal-422-448.zh.json"
+)
+# The concrete names of the #422/#448 evidence: they belong in that Issue's
+# evidence section, never in the rule it proposes.
+SPECIFIC_NAMES = ("--days", "--until", "--since", "--top")
+
+
+def recorded_draft() -> dict:
+    """The real model answer recorded for the #422/#448 cause.
+
+    ONE Pi run of the request `proposal_request` builds for that cause
+    (message language `zh`, deepseek-flash, 2026-12-08), so the fixture is
+    the raw drafting answer, not a hand-written title: the two deliveries
+    (#422 -> Issue #390, #448 -> Issue #442) are real, and so are their
+    reworking commits.
+    """
+    return json.loads(RECORDED_DRAFT.read_text(encoding="utf-8"))
+
+
+def test_the_recorded_draft_proposes_the_rule_of_the_class():
+    """Issue #2621 acceptance 1: no single option name in the rule.
+
+    The request names `--days` only in the per-delivery suggestions and the
+    evidence, and the model's own draft keeps it there: the title and the
+    statement of the rule talk about a class of input, so the next ticket
+    about `--top` or `--since` is covered by the same rule.
+    """
+    draft_in = recorded_draft()
+    issue, = draft_in["issues"]
+    assert not any(name in issue["title"] for name in SPECIFIC_NAMES)
+    assert "一类输入" in issue["title"]
+    statement = issue["body"].split("## 验收条件")[0]
+    # The rule states the class of input: invalid values and contradictory
+    # combinations, for any option, file or command.
+    assert "按**类别**表述的规则" in statement
+    assert "非法取值" in statement and "互相矛盾的取值组合" in statement
+    assert not any(name in statement for name in SPECIFIC_NAMES)
+    evidence = issue["body"].split("## 具体证据")[1]
+    for delivery in ("pull/422", "pull/448"):
+        assert f"https://github.com/xqliu/orbi-e2e-2609260042/{delivery}" in \
+            evidence
+
+
+def test_the_recorded_draft_files_a_proposal_titled_by_the_general_rule(world):
+    """Issue #2621 acceptance 2: the filing path keeps that title.
+
+    The recorded answer goes through the real filing path -- the week's
+    report, the drafting round, the check and `file_proposal` -- and the
+    Issue it files is the rule of the class, with both deliveries in its
+    evidence section and the repository's own `## 写需求` section name.
+    """
+    draft_in = recorded_draft()
+    world.grouping["groups"] = [
+        counted_group("days", "101:111", "201:211", why=
+                      "两张工单都只描述 --days 的正常行为。"),
+    ]
+    world.sessions.queue(draft_in)
+
+    insights.run_insights(
+        config_for(world.repo, world.tmp_path, language="zh"),
+        repo=REPO, now=NOW,
+    )
+
+    filed = proposals(world.gh)
+    assert len(filed) == 1
+    proposal = filed[0]
+    assert proposal["title"] == draft_in["issues"][0]["title"]
+    assert not any(name in proposal["title"] for name in SPECIFIC_NAMES)
+    body = proposal["body"]
+    assert "## 写需求" in body
+    evidence = body.split("## 具体证据")[1]
+    for delivery in ("pull/422", "pull/448"):
+        assert f"https://github.com/xqliu/orbi-e2e-2609260042/{delivery}" in \
+            evidence
+    report = the_report(world.gh)
+    assert f"→ #{proposal['number']}" in report["body"]
 
 
 # --- the report body ----------------------------------------------------

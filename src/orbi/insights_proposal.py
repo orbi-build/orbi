@@ -43,10 +43,11 @@ SEARCH_LIMIT = 200
 CLOSED_STATE = "CLOSED"
 # The AGENTS.md section each category writes its rule into: a spec_gap
 # proposes a rule for writing requirements, a delivery_defect one for the
-# delivery itself.
+# delivery itself. The entries are catalog keys, so the section is named
+# in the repository's own message language (Issue #2621).
 SECTIONS = {
-    "spec_gap": "Writing requirements",
-    "delivery_defect": "Delivery rules",
+    "spec_gap": "insights.section_writing_requirements",
+    "delivery_defect": "insights.section_delivery_rules",
 }
 STATUS_COUNTED = "counted"
 STATUS_FILED = "filed"
@@ -315,11 +316,15 @@ def _language_name(language_code: str) -> str:
 def proposal_request(decision: dict, *, language_code: str) -> str:
     """The one request handed to the drafting session.
 
-    It names the cause, the AGENTS.md section the rule belongs to, the rules
-    the evidence suggests and every piece of evidence with its links, and it
-    asks for exactly ONE Issue in the repository's message language.
+    It names the cause, the AGENTS.md section the rule belongs to (in the
+    repository's own language) and every piece of evidence with its links,
+    and it asks for a rule at the level of the recurring CAUSE (Issue
+    #2621): a rule written about one occurrence's option, file or command
+    name leaves the next ticket of the same kind uncovered, which is the
+    rework the proposal exists to end. The per-delivery suggestions are
+    handed over as each delivery's own occurrence, not as the rule.
     """
-    section = SECTIONS[decision["category"]]
+    section = language.text(language_code, SECTIONS[decision["category"]])
     rules: list[str] = []
     for verdict in decision["verdicts"]:
         rule = verdict["rule_suggestion"]
@@ -332,7 +337,17 @@ def proposal_request(decision: dict, *, language_code: str) -> str:
         f"Cause: {decision['why']}",
         f"AGENTS.md section: ## {section}",
         "",
-        "Rules the delivery evidence suggests:",
+        "Write the rule at the level of the recurring cause, not of one "
+        "occurrence: its title and its rule text name the class of input "
+        "or situation this cause belongs to (for example \"an option's "
+        "invalid or contradictory values\"), so the next Issue about a "
+        "different option, file or command of that class is covered by the "
+        "same rule. No single option, file or command name stands for the "
+        "class in the title or the rule text: those concrete names belong "
+        "in the Issue's evidence section, next to the deliveries below.",
+        "",
+        "Rules each delivery suggested for its own occurrence (their "
+        "concrete names stay in the evidence):",
         *(f"- {rule}" for rule in rules),
         "",
         f"Evidence ({len(decision['deliveries'])} deliveries):",
