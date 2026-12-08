@@ -47,8 +47,6 @@ from orbi.scheduler_units import (
     MAX_RUNNER_INSTANCES,
     REPO_DIR_PLACEHOLDER,
     USER_HOME_PLACEHOLDER,
-    insights_timer_instance,
-    insights_unit_names,
     service_instances,
     timer_instances,
     unit_names,

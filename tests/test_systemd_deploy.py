@@ -1185,8 +1185,10 @@ def test_insights_pairs_follow_the_deployment_prefix():
         ("orbi-insights@.service", "orbi-core-insights@.service"),
         ("orbi-insights@.timer", "orbi-core-insights@.timer"),
     ]
-    assert scheduler.insights_timer_instance(None) == "orbi-insights@1.timer"
-    assert scheduler.insights_timer_instance("core") == (
+    assert systemd_deploy.insights_timer_instance(None) == (
+        "orbi-insights@1.timer"
+    )
+    assert systemd_deploy.insights_timer_instance("core") == (
         "orbi-core-insights@1.timer"
     )
 
