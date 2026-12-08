@@ -3,8 +3,15 @@
 One catalog entry per human sentence of the weekly report Epic and of a
 filed proposal's first line, in the two message languages. The keys,
 the markers (`insights-report-<week>`, `insights-proposal-<week>-<hash>`),
-the counts row, GitHub's own `OPEN`/`CLOSED` states and every link are
-machine text and stay verbatim; only the prose around them moves.
+GitHub's own `OPEN`/`CLOSED` states and every link are machine text and
+stay verbatim; only the prose around them moves.
+
+The report reads like the approved design (Issue #2619): its title names
+the ISO week's Monday and Sunday as dates, its first paragraph says what
+was looked at and what to do with the proposal Issues, its categories are
+words instead of the judge's raw keys, and nothing internal -- the week
+key, a category key, an internal term for the dispatch label -- reaches
+the reader.
 
 Split out of `language_terms.py` so the catalog owner stays under the
 size ratchet's cap, the same way the criteria and epic maps are.
@@ -13,42 +20,71 @@ from __future__ import annotations
 
 INSIGHTS_MESSAGES: dict[str, tuple[str, str]] = {
     "insights.report_title": (
-        "**Orbi insights report {week}**",
-        "**Orbi 洞察报告 {week}**",
+        "Orbi delivery review: {start} – {end}",
+        "Orbi 交付复盘：{start} 至 {end}",
     ),
     "insights.report_intro": (
-        "One proposal Issue per cause that reworked at least 2 different "
-        "deliveries in the last 4 weeks. To hand a proposal over, add its "
-        "dispatch label; when this repository uses an active Milestone, set "
-        "it on the proposal too.",
-        "最近 4 周内在至少 2 个不同交付上重复出现的原因，各提一个提案 Issue。"
-        "要接手一个提案，请给它加上派发标签；如果本仓库使用活跃 Milestone，"
-        "请同时把 Milestone 设到该提案上。",
+        "In the last 4 weeks Orbi looked at {deliveries} deliveries, and "
+        "{reworked} of them were changed again afterwards. {causes} causes "
+        "recurred, and each of them has a proposal under this Issue. To hand "
+        "one over, add the `{label}` label to that proposal; close it if you "
+        "do not need it. This Issue closes itself once every proposal under "
+        "it is done or closed.",
+        "最近 4 周里，Orbi 看了 {deliveries} 个交付，其中 {reworked} 个在之后"
+        "又被改动。有 {causes} 个原因反复出现，各提了一个提案，都在本 Issue "
+        "之下。要接手一个提案，就给它加上 `{label}` 标签；不需要的可以直接关闭。"
+        "本 Issue 下的提案都完成或关闭后，本 Issue 会自行关闭。",
     ),
-    "insights.report_counts": (
-        "Counts (last 4 weeks): {counts}",
-        "统计（最近 4 周）：{counts}",
+    "insights.report_table_header": (
+        "| Cause category | Count |", "| 原因类别 | 次数 |",
     ),
-    "insights.report_proposals": ("## Proposals", "## 提案"),
-    "insights.report_proposal": ("- #{number} {title}", "- #{number} {title}"),
-    "insights.report_placeholder": ("- none", "- 无"),
-    "insights.report_causes": ("## Causes", "## 原因"),
-    "insights.report_cause": ("- {why}", "- {why}"),
+    "insights.report_table_row": (
+        "| {category} | {count} |", "| {category} | {count} |",
+    ),
+    "insights.category_spec_gap": (
+        "Ticket missing or wrong", "票面漏写或写错",
+    ),
+    "insights.category_delivery_defect": (
+        "Delivery itself was wrong", "交付本身做错",
+    ),
+    "insights.category_requirement_change": (
+        "Requirement changed or normal improvement", "需求变了或正常演进",
+    ),
+    "insights.category_unclear": (
+        "Not clear from the evidence", "证据不足，无法判断",
+    ),
+    "insights.report_causes": (
+        "## Recurring causes", "## 反复出现的原因",
+    ),
+    "insights.report_cause_heading": (
+        "### {index}. {why} ({count}×) → #{proposal}",
+        "### {index}. {why}（{count} 次）→ #{proposal}",
+    ),
+    "insights.report_cause_heading_unfiled": (
+        "### {index}. {why} ({count}×)",
+        "### {index}. {why}（{count} 次）",
+    ),
     "insights.report_evidence": (
-        "  - delivery {delivery} → change {change}: {reason}",
-        "  - 交付 {delivery} → 变更 {change}：{reason}",
+        "- delivery {delivery} → reworking change {change}: {reason}",
+        "- 交付 {delivery} → 变更 {change}：{reason}",
     ),
     "insights.report_not_filed": (
-        "  - no proposal: {reason}",
-        "  - 未提出提案：{reason}",
+        "- no proposal: {reason}",
+        "- 未提出提案：{reason}",
     ),
-    "insights.report_covered": (
-        "- {why} — covered by #{proposal}",
-        "- {why} — 已由 #{proposal} 覆盖",
+    "insights.reason_weekly_limit": (
+        "the weekly proposal limit is reached",
+        "本周提案数已达上限",
+    ),
+    "insights.reason_check_not_passed": (
+        "the drafted proposal did not pass its check",
+        "拟好的提案未通过检查",
     ),
     "insights.report_single": (
-        "## Single occurrences (no proposal)",
-        "## 单次出现（不提议案）",
+        "## Single occurrences", "## 只出现一次的",
+    ),
+    "insights.report_single_summary": (
+        "Expand to see them ({count})", "共 {count} 处，展开查看",
     ),
     "insights.report_single_item": (
         "- delivery {delivery} → change {change}: {reason}",
@@ -62,6 +98,7 @@ INSIGHTS_MESSAGES: dict[str, tuple[str, str]] = {
         "- #{number} {title}: {state}",
         "- #{number} {title}：{state}",
     ),
+    "insights.report_placeholder": ("- none", "- 无"),
     "insights.proposal_handover": (
         "Part of the insights report #{report}. To hand this proposal over, "
         "add the `{label}` label; when this repository uses an active "

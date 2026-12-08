@@ -465,6 +465,8 @@ def run_insights(config, *, repo: str,
         return result
     report, proposals, decisions = insights_proposal.run_proposals(
         config, repo, now=now, verdicts=verdicts, counts=counts,
+        deliveries=len(reports),
+        reworked=sum(1 for item in reports if item["reworked"]),
         language_code=language_code, session_root=session_root,
         sessions=sessions,
     )

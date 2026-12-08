@@ -33,11 +33,11 @@ WEEK = "2026w04"
 LAST_WEEK = "2026w03"
 
 
-def config_for(repo, tmp_path):
+def config_for(repo, tmp_path, language="en"):
     return config_domain.RunnerConfig(
         repo_dir=repo, deploy_home=tmp_path, base_branch="main",
         source_repos=(REPO,), workspace_root=tmp_path,
-        context_files=(), skills=(),
+        context_files=(), skills=(), message_language=language,
     )
 
 
@@ -163,6 +163,29 @@ def test_the_week_key_uses_the_iso_year():
     )
 
 
+def test_the_report_title_states_the_iso_week_as_dates():
+    """Issue #2619: the design's dated title, no markdown, no week key."""
+    assert insights_proposal.report_title("2026w50", "zh") == (
+        "Orbi 交付复盘：12-07 至 12-13"
+    )
+    assert insights_proposal.report_title("2026w50", "en") == (
+        "Orbi delivery review: Dec 7 – Dec 13"
+    )
+
+
+def test_the_report_title_keeps_a_year_crossing_week_as_its_own_dates():
+    """2026w53 is Monday 2026-12-28 to Sunday 2027-01-03."""
+    assert insights_proposal.week_key(
+        datetime(2027, 1, 1, tzinfo=timezone.utc),
+    ) == "2026w53"
+    assert insights_proposal.report_title("2026w53", "zh") == (
+        "Orbi 交付复盘：12-28 至 01-03"
+    )
+    assert insights_proposal.report_title("2026w53", "en") == (
+        "Orbi delivery review: Dec 28 – Jan 3"
+    )
+
+
 def test_a_proposal_key_is_the_same_for_the_same_cause():
     first = insights_proposal.proposal_key(WEEK, ["101:111", "201:211"])
     second = insights_proposal.proposal_key(WEEK, ["201:211", "101:111"])
@@ -278,43 +301,119 @@ def _decision(status, *, cause, verdicts, deliveries, issue=None,
     }
 
 
-def test_the_report_body_lists_the_counts_the_causes_and_last_week():
-    decisions = [
-        _decision(insights_proposal.STATUS_FILED, cause="filed",
-                  verdicts=[_verdict(1, 11), _verdict(2, 22)],
-                  deliveries=[1, 2], issue=41),
-        _decision(insights_proposal.STATUS_GIVEN_UP, cause="given",
-                  verdicts=[_verdict(3, 33)], deliveries=[3, 4],
-                  reason="check_not_passed", why="Given up."),
-        _decision(insights_proposal.STATUS_COVERED, cause="covered",
-                  verdicts=[_verdict(5, 55)], deliveries=[5, 6],
-                  covered_by=9, why="Covered."),
-        _decision(insights_proposal.STATUS_SINGLE, cause=None,
-                  verdicts=[_verdict(7, 77)], deliveries=[7], why=None),
-    ]
-    body = insights_proposal.report_body(
-        WEEK, counts={"spec_gap": 3, "unclear": 0}, decisions=decisions,
-        proposals=[{"number": 41, "title": "Proposal"}],
-        last_week=[{"number": 40, "title": "Older", "state": "CLOSED"}],
-        language_code="en",
+# What the report must never show: the judge's raw category keys, the
+# internal week key, the pre-#2619 vocabulary and markdown emphasis.
+RAW_KEYS = (
+    "spec_gap", "delivery_defect", "requirement_change", "evolution",
+    "2026w50", "派发标签", "Milestone", "**",
+)
+
+
+def fixture_report(language_code):
+    """The design's fixture: 2026w50, one recurring cause, one occurrence."""
+    why = ("票面没有写清内容的边界。" if language_code == "zh"
+           else "The ticket did not state the content boundary.")
+    return insights_proposal.report_body(
+        deliveries=12, reworked=4,
+        counts={"spec_gap": 3, "delivery_defect": 0,
+                "requirement_change": 23, "evolution": 28, "unclear": 0},
+        decisions=[
+            _decision(insights_proposal.STATUS_FILED, cause="spec_gap",
+                      verdicts=[_verdict(422, 511), _verdict(448, 533)],
+                      deliveries=[422, 448], issue=571, why=why),
+            _decision(insights_proposal.STATUS_SINGLE, cause=None,
+                      verdicts=[_verdict(333, 344)], deliveries=[333],
+                      why=None),
+        ],
+        last_week=[], label="ai-ready", language_code=language_code,
     )
-    assert WEEK in body
-    assert "spec_gap=3 unclear=0" in body
-    assert "- #41 Proposal" in body
-    assert "Filed cause." in body
-    assert "no proposal: check_not_passed" in body
-    assert "Covered." in body and "#9" in body
-    assert "reason 77" in body
+
+
+def test_the_report_body_reads_like_the_design_in_zh():
+    body = fixture_report("zh")
+    intro = body.split("\n\n")[0]
+    assert "ai-ready" in intro
+    assert "12 个交付" in intro and "4 个在之后" in intro
+    assert "1 个原因反复出现" in intro
+    assert "| 原因类别 | 次数 |" in body
+    assert "| 票面漏写或写错 | 3 |" in body
+    assert "| 交付本身做错 | 0 |" in body
+    assert "| 需求变了或正常演进 | 51 |" in body
+    assert "## 反复出现的原因" in body
+    assert "### 1. 票面没有写清内容的边界。（2 次）→ #571" in body
+    assert "https://github.com/o/r/pull/422" in body
+    assert "## 只出现一次的" in body
+    assert "<details>" in body and "</details>" in body
+    assert "reason 344" in body
+    for raw in RAW_KEYS:
+        assert raw not in body
+
+
+def test_the_report_body_reads_like_the_design_in_en():
+    body = fixture_report("en")
+    intro = body.split("\n\n")[0]
+    assert "ai-ready" in intro
+    assert "12 deliveries" in intro and "4 of them" in intro
+    assert "1 causes recurred" in intro
+    assert "| Cause category | Count |" in body
+    assert "| Ticket missing or wrong | 3 |" in body
+    assert "| Delivery itself was wrong | 0 |" in body
+    assert "| Requirement changed or normal improvement | 51 |" in body
+    assert "## Recurring causes" in body
+    assert (
+        "### 1. The ticket did not state the content boundary. "
+        "(2×) → #571"
+    ) in body
+    assert "## Single occurrences" in body
+    assert "<details>" in body and "</details>" in body
+    for raw in RAW_KEYS:
+        assert raw not in body
+
+
+def test_a_covered_cause_links_the_proposal_it_is_covered_by():
+    body = insights_proposal.report_body(
+        deliveries=3, reworked=2, counts={"spec_gap": 1},
+        decisions=[_decision(insights_proposal.STATUS_COVERED, cause="c",
+                             verdicts=[_verdict(5, 55)], deliveries=[5, 6],
+                             covered_by=9, why="Covered cause.")],
+        last_week=[{"number": 40, "title": "Older", "state": "CLOSED"}],
+        label="ai-ready", language_code="en",
+    )
+    assert "### 1. Covered cause. (1×) → #9" in body
+    assert "reason 55" in body
     assert "- #40 Older: CLOSED" in body
-    assert "https://github.com/o/r/pull/11" in body
+
+
+def test_a_given_up_cause_states_the_reason_in_words():
+    body = insights_proposal.report_body(
+        deliveries=3, reworked=2, counts={"spec_gap": 1},
+        decisions=[_decision(insights_proposal.STATUS_GIVEN_UP, cause="c",
+                             verdicts=[_verdict(5, 55), _verdict(6, 66)],
+                             deliveries=[5, 6],
+                             reason="check_not_passed", why="Gave up.")],
+        last_week=[], label="ai-ready", language_code="en",
+    )
+    assert "### 1. Gave up. (2×)" in body
+    assert "check_not_passed" not in body
+    assert "did not pass its check" in body
+    weekly = insights_proposal.report_body(
+        deliveries=3, reworked=2, counts={"spec_gap": 1},
+        decisions=[_decision(insights_proposal.STATUS_GIVEN_UP, cause="c",
+                             verdicts=[_verdict(5, 55)], deliveries=[5, 6],
+                             reason="weekly_limit", why="Gave up.")],
+        last_week=[], label="ai-ready", language_code="en",
+    )
+    assert "weekly_limit" not in weekly
+    assert "weekly proposal limit is reached" in weekly
 
 
 def test_an_empty_report_states_none_in_every_section():
     body = insights_proposal.report_body(
-        WEEK, counts={"spec_gap": 0}, decisions=[], proposals=[],
-        last_week=[], language_code="zh",
+        deliveries=0, reworked=0, counts={"spec_gap": 0}, decisions=[],
+        last_week=[], label="ai-ready", language_code="zh",
     )
     assert body.count("- 无") == 3
+    assert "<details>" not in body
 
 
 # --- one drafting round -------------------------------------------------
@@ -424,9 +523,14 @@ def test_a_shared_cause_files_one_proposal_under_the_week_report(world):
     assert "The cause alpha reworked two deliveries." in body
     assert f"https://github.com/{REPO}/pull/111" in body
     assert f"https://github.com/{REPO}/pull/311" in body
-    assert "#900" in body
-    assert f"- #900 Earlier proposal: OPEN" in body
-    assert "spec_gap=" in body
+    # The design's shape (#2619): the cause heading links its proposal, the
+    # categories are words, and no raw key reaches the reader.
+    assert "- #900 Earlier proposal: OPEN" in body
+    assert f"→ #{proposal['number']}" in body
+    assert "→ #900" in body
+    assert "| Ticket missing or wrong |" in body
+    assert "spec_gap" not in body
+    assert "ai-ready" in body.split("\n\n")[0]
     # The result carries the documented fields.
     assert result["week"] == WEEK
     assert result["report"] == report["number"]
@@ -445,6 +549,40 @@ def test_a_shared_cause_files_one_proposal_under_the_week_report(world):
     assert statuses["covered"] == insights_proposal.STATUS_COVERED
 
 
+def test_the_filed_report_issue_reads_like_the_design(world):
+    """Issue #2619, the real path: the report a maintainer opens.
+
+    The weekly timer runs `orbi insights`; the report Issue it files must
+    carry the design's dated title and a body with no internal vocabulary.
+    """
+    world.grouping["groups"] = [
+        counted_group("alpha", "101:111", "201:211"),
+    ]
+    world.sessions.queue_draft({"title": "State the rule", "body": "B"})
+
+    insights.run_insights(
+        config_for(world.repo, world.tmp_path, language="zh"),
+        repo=REPO, now=NOW,
+    )
+
+    report = the_report(world.gh)
+    assert report["title"] == "Orbi 交付复盘：01-19 至 01-25"
+    body = report["body"]
+    intro = body.split("\n\n")[0]
+    assert "ai-ready" in intro
+    assert "| 原因类别 | 次数 |" in body
+    assert f"→ #{proposals(world.gh)[0]['number']}" in body
+    # The drafting marker is the ONE machine line (it is how the report is
+    # recognised); the prose around it carries no internal vocabulary.
+    prose = "\n".join(
+        line for line in body.splitlines() if not line.startswith("<!--")
+    )
+    for raw in RAW_KEYS + ("2026w04", "unclear"):
+        assert raw not in prose
+    mark = draft_marker.parse_draft_marker(body)
+    assert mark.key == insights_proposal.report_key(WEEK)
+
+
 def test_a_failed_check_lists_the_cause_and_files_nothing(world, monkeypatch):
     marked_issue(world.gh, 900, insights_proposal.report_key(WEEK),
                  title="Orbi insights report 2026w04")
@@ -461,7 +599,8 @@ def test_a_failed_check_lists_the_cause_and_files_nothing(world, monkeypatch):
     assert result["groups"][0]["reason"] == "check_not_passed"
     assert proposals(world.gh) == []
     body = world.gh.issues[900]["body"]
-    assert "no proposal: check_not_passed" in body
+    assert "no proposal: the drafted proposal did not pass its check" in body
+    assert "check_not_passed" not in body
     assert "The cause alpha reworked two deliveries." in body
 
 
@@ -557,8 +696,11 @@ def test_a_second_run_attaches_to_the_same_report_and_reopens_it(world):
     filed = proposals(world.gh)
     assert [item["title"] for item in filed] == ["First", "Second"]
     assert all(item["parent"] == report["number"] for item in filed)
+    # The body is the week's report for THIS run's causes: the cause filed
+    # now is linked from its heading, and every earlier proposal stays a
+    # native sub-issue of the report (where GitHub lists the children).
     body = world.gh.issues[report["number"]]["body"]
-    assert f"#{filed[0]['number']}" in body and f"#{filed[1]['number']}" in body
+    assert f"→ #{filed[1]['number']}" in body
     assert len(issues_with(world.gh, "insights-report-")) == 1
 
 
@@ -600,6 +742,11 @@ def test_the_hand_over_line_names_the_repositorys_dispatch_label(world):
 
     first_line = proposals(world.gh)[0]["body"].splitlines()[0]
     assert "`merge-me`" in first_line
+    # The report's first paragraph names the same label, so a maintainer
+    # reading it adds the one that actually queues the proposal (#2619).
+    report_body = world.gh.issues[the_report(world.gh)["number"]]["body"]
+    assert "`merge-me`" in report_body.split("\n\n")[0]
+    assert "ai-ready" not in report_body
 
 
 def test_a_dry_run_records_no_github_write(world):
