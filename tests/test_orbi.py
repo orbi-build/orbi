@@ -3260,9 +3260,9 @@ def test_doctor_report_survives_a_never_installed_insights_timer(
     """The documented upgrade path (Issue #2609): ``insights_timer`` defaults
     to true, an EXISTING deployment has no insights unit until ``orbi
     setup`` runs once, and systemctl answers ``not-found`` for it. The
-    report names the timer as inactive (and the missing unit as drift with
-    the fix) instead of dying with a traceback while diagnosing the
-    deployment."""
+    report is produced and names the timer (plus the missing managed unit
+    as drift with the fix) instead of dying with a traceback while
+    diagnosing the deployment."""
     from orbi import scheduler, systemd_deploy
 
     config, installed = _deploy_world(tmp_path, drift=False)
