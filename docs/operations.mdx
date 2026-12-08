@@ -50,8 +50,9 @@ service instance:
    SAME lock; two instances may start in the same tick, and since Issue
    #171 EVERY fetch that updates the shared remote-tracking ref runs
    under that same lock — the Runner-side `freeze_base` / `verify_pr` /
-   `merge_gate` / `confirm_merged` fetches go through `fetch_base_ref`,
-   and the implement/review prompts instruct Pi to run the
+   `merge_gate` / `confirm_merged` fetches and the weekly
+   `orbi insights` run go through `fetch_base_ref`, and the
+   implement/review prompts instruct Pi to run the
    base-freshness fetch as `flock <BASE_SYNC_LOCK> git fetch origin
    <base_branch>`, so two concurrent Runners — or a Runner and a Pi
    session — never race the shared ref). The checkout both steps act on
