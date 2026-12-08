@@ -16,8 +16,8 @@ from types import SimpleNamespace
 import pytest
 
 from fakes.draft import (
-    install_sessions, judge_failing, judge_passing, judge_unavailable,
-    stop_repo_view,
+    install_sessions, judge_failing, judge_passing, judge_sequence,
+    judge_unavailable, stop_repo_view,
 )
 from fakes.github import FakeGh
 from fakes.insights import (
@@ -479,6 +479,27 @@ def test_an_unrunnable_check_files_nothing(world, monkeypatch):
     assert result["report"] is None
 
 
+def test_a_round_whose_own_check_failed_files_nothing(world, monkeypatch):
+    """The round judged the draft and it did not pass: never re-judged up."""
+    world.grouping["groups"] = [
+        counted_group("alpha", "101:111", "201:211"),
+    ]
+    # The check fails, the round's ONE rewrite fails it again, and only
+    # the strict reading afterwards would pass it.
+    judge_sequence(monkeypatch, [
+        (False, ("single_outcome",)), (False, ("single_outcome",)),
+        (True, ()),
+    ])
+    world.sessions.queue_draft({"title": "First", "body": "a"})
+    world.sessions.queue_draft({"title": "Rewritten", "body": "b"})
+
+    result = run(world)
+
+    assert proposals(world.gh) == []
+    assert result["groups"][0]["status"] == insights_proposal.STATUS_GIVEN_UP
+    assert result["groups"][0]["reason"] == "check_not_passed"
+
+
 def test_a_question_and_a_two_issue_draft_file_nothing(world):
     world.grouping["groups"] = [
         counted_group("alpha", "101:111", "201:211"),
@@ -539,6 +560,46 @@ def test_a_second_run_attaches_to_the_same_report_and_reopens_it(world):
     body = world.gh.issues[report["number"]]["body"]
     assert f"#{filed[0]['number']}" in body and f"#{filed[1]['number']}" in body
     assert len(issues_with(world.gh, "insights-report-")) == 1
+
+
+def test_a_second_run_does_not_file_the_same_cause_twice(world):
+    world.grouping["groups"] = [
+        counted_group("alpha", "101:111", "201:211"),
+    ]
+    world.sessions.queue_draft({"title": "First", "body": "first body"})
+    first = run(world)
+    filed = proposals(world.gh)
+    assert len(filed) == 1
+    assert first["proposals"][0]["issue"] == filed[0]["number"]
+    drafted = len(world.sessions.calls)
+
+    # The same cause, regrouped from the same (cached) verdicts: its marker
+    # key already names the proposal of this week. A draft is queued to
+    # prove no drafting round is started at all.
+    world.sessions.queue_draft({"title": "Second", "body": "second body"})
+    second = run(world)
+
+    assert len(proposals(world.gh)) == 1
+    assert len(world.sessions.calls) == drafted
+    assert second["proposals"] == []
+    assert second["groups"][0]["status"] == insights_proposal.STATUS_COVERED
+    assert second["groups"][0]["covered_by"] == filed[0]["number"]
+    assert f"#{filed[0]['number']}" in world.gh.issues[
+        first["report"]]["body"]
+
+
+def test_the_hand_over_line_names_the_repositorys_dispatch_label(world):
+    """A repository that renames its queue label hands over with THAT one."""
+    world.gh.set_repo_config('dispatch_label = "merge-me"\n')
+    world.grouping["groups"] = [
+        counted_group("alpha", "101:111", "201:211"),
+    ]
+    world.sessions.queue_draft({"title": "T", "body": "B"})
+
+    run(world)
+
+    first_line = proposals(world.gh)[0]["body"].splitlines()[0]
+    assert "`merge-me`" in first_line
 
 
 def test_a_dry_run_records_no_github_write(world):

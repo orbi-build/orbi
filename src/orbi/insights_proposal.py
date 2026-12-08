@@ -24,8 +24,8 @@ from pathlib import Path
 
 from orbi import (
     acceptance_section, clarify, delivery_labels, draft, draft_marker,
-    github, issue_material, language, split_apply, split_command,
-    ticket_command,
+    effective_config, github, issue_material, language, split_apply,
+    split_command, ticket_command,
 )
 from orbi.insights_grouping import (
     PROPOSAL_CATEGORIES, GroupingSessionError, group_verdicts,
@@ -231,6 +231,21 @@ def counted(decisions: list[dict]) -> list[dict]:
     )
 
 
+def _already_filed(decision: dict, week_rows: list[dict]) -> bool:
+    """Point a cause at the proposal this week already files for it.
+
+    The marker key is the cause's identity (`proposal_key`), so a re-run
+    that regroups the same verdicts finds its own Issue instead of filing a
+    second one for one cause — the same rule `draft._existing_positions`
+    applies to its own draft key.
+    """
+    for row in week_rows:
+        if row["key"] == decision["key"]:
+            decision.update(status=STATUS_COVERED, covered_by=row["number"])
+            return True
+    return False
+
+
 def group_summaries(decisions: list[dict]) -> list[dict]:
     """The decisions as the command's output carries them."""
     return [{
@@ -316,17 +331,23 @@ def draft_proposal(config, repo: str, decision: dict, *,
         return None, "asked_a_question"
     if len(round_.issues) != 1:
         return None, f"drafted_{len(round_.issues)}_issues"
+    if round_.check != "passed":
+        # The round's own check judged this draft and it did not pass, so
+        # this is the draft `orbi draft` shows a person to submit: a
+        # proposal the engine files by itself needs a check that passed.
+        return None, REASON_CHECK_NOT_PASSED
     return round_.issues[0], None
 
 
 def check_passed(config, repo: str, drafted, *, run_id: str) -> bool:
-    """True only when the pre-work check EXPLICITLY passed the draft.
+    """True only when the pre-work judgment EXPLICITLY passed the draft.
 
     `draft.check_draft` fails OPEN: an unavailable judgment (`None`) counts
     as passed, which is right for a draft a person then submits and wrong
-    for a proposal the engine files by itself. This is the strict reading
-    of the same judgment the check runs (`clarify.judge_issue_body`), never
-    a second check.
+    for a proposal the engine files by itself (Issue #2608). So the round's
+    own result is not enough, and the judgment is read strictly through the
+    ONE function the check calls (`clarify.judge_issue_body`): only a
+    verdict that passed counts.
     """
     verdict = clarify.judge_issue_body(
         {"number": issue_material.NOT_CREATED, "title": drafted.title,
@@ -363,8 +384,23 @@ def ensure_report(repo: str, week: str, *, row: dict | None,
     )
 
 
+def _hand_over_label(config, repo: str) -> str:
+    """The repository's effective dispatch label a proposal names.
+
+    A repository's `.github/orbi.toml` renames the queue label
+    (`dispatch_label`), and the claim reads THAT name: the hand-over line
+    names the label that actually queues the proposal. The one resolver
+    (`effective_config.resolve_repo_context`, Issue #2396) answers it, so a
+    broken repository policy falls back to the `queue` role and journals
+    the reason instead of costing the run.
+    """
+    return effective_config.resolve_repo_context(
+        config, repo, config.active_milestone,
+    )[1]
+
+
 def file_proposal(decision: dict, drafted, *, report: int, repo: str,
-                  language_code: str) -> int:
+                  language_code: str, label: str) -> int:
     """Create one proposal Issue and attach it to the week's report.
 
     No label and no Milestone: an unhandled proposal is not queued, not
@@ -373,7 +409,7 @@ def file_proposal(decision: dict, drafted, *, report: int, repo: str,
     """
     header = language.text(
         language_code, "insights.proposal_handover",
-        report=report, label=delivery_labels.READY_LABEL,
+        report=report, label=label,
     )
     number = split_command.create_ticket(
         repo, title=drafted.title,
@@ -522,6 +558,7 @@ def run_proposals(config, repo: str, *, now: datetime, verdicts: list[dict],
         row for row in tracked
         if row["kind"] == "proposal" and row["week"] in weeks
     ]
+    sessions.append(str(Path(session_root) / "grouping"))
     try:
         groups = group_verdicts(
             grouping_evidence(verdicts, known),
@@ -534,7 +571,6 @@ def run_proposals(config, repo: str, *, now: datetime, verdicts: list[dict],
         event("insights_grouping_failed", level=logging.WARNING, repo=repo,
               error=str(exc))
         return None, [], []
-    sessions.append(str(Path(session_root) / "grouping"))
     decisions = classify(groups, verdicts)
     report_row = _one_week_row(tracked, "report", week)
     report: int | None = (
@@ -542,12 +578,15 @@ def run_proposals(config, repo: str, *, now: datetime, verdicts: list[dict],
     )
     week_rows = _week_rows(tracked, "proposal", week)
     budget = MAX_PROPOSALS_PER_WEEK - len(week_rows)
+    label = _hand_over_label(config, repo)
     proposals: list[dict] = []
     report_ready = False
     for decision in counted(decisions):
         decision["key"] = proposal_key(
             week, [verdict["id"] for verdict in decision["verdicts"]],
         )
+        if _already_filed(decision, week_rows):
+            continue
         if len(proposals) >= budget:
             decision.update(status=STATUS_GIVEN_UP,
                             reason=REASON_WEEKLY_LIMIT)
@@ -569,7 +608,7 @@ def run_proposals(config, repo: str, *, now: datetime, verdicts: list[dict],
             report_ready = True
         number = file_proposal(
             decision, drafted, report=report, repo=repo,
-            language_code=language_code,
+            language_code=language_code, label=label,
         )
         proposals.append({
             "issue": number, "title": drafted.title, "why": decision["why"],
