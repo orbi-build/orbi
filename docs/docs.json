@@ -36,11 +36,11 @@
   "redirects": [
     {
       "source": "/optional-kv-cache",
-      "destination": "/release-v0.7.81"
+      "destination": "/providers#local-providers"
     },
     {
       "source": "/zh/optional-kv-cache",
-      "destination": "/zh/release-v0.7.81"
+      "destination": "/zh/providers"
     },
     {
       "source": "/release-v0.1.1",

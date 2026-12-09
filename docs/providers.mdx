@@ -293,6 +293,8 @@ Workers AI is hosted: Cloudflare provides inference and the account's Neurons al
 
 A local OpenAI-compatible server still needs a non-empty `apiKey` field to satisfy the provider shape; the local template uses the non-secret dummy value `local`. Its model id must match the server's advertised id (for llama.cpp, set it with `--alias`).
 
+Older versions of these docs recommended a separate `local-llm-kv-cache` proxy in front of llama.cpp. It was removed in v0.7.81 and is no longer needed: `llama-server` keeps its own prompt cache in host memory (`--cache-ram`) and can save a slot's cache to disk (`--slot-save-path`). Point Orbi straight at the `llama-server` endpoint.
+
 ### GitHub Models: historical free-prototyping snapshot
 
 This section records the GitHub Models prototype configuration as it was documented on 2026-09-04. GitHub's official endpoint currently returns a retirement response (`410`); GitHub Models is not available for live requests. The template remains for historical/reference purposes and must not be presented as a working provider. The former free allowance was a GitHub Models service limit, not an Orbi or Copilot entitlement.
