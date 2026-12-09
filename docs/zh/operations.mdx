@@ -1,5 +1,6 @@
 ---
 title: "运维：运行并恢复无人值守的 AI 运行器"
+sidebarTitle: "运维"
 description: "如何运维和恢复无人值守的 AI Runner?"
 ---
 
@@ -22,8 +23,8 @@ N 个独立的 Runner 实例。实例不会同时触发：模板设置了
 `RandomizedDelaySec=240` 与 `FixedRandomDelay=true`，systemd 按
 machine id、用户和 timer 名称推导出各自的延迟（`systemd.timer(5)`），
 在该 timer 的多次触发和 manager 重启之间保持稳定。启动前的 drift
-自愈会修复已安装的 unit，但绝不改变 timer 的 enable 状态——operator
-禁用的 timer 保持禁用。
+自愈会修复已安装的 unit，但绝不改变 Runner timer 的 enable
+状态——operator 禁用的 timer 保持禁用。
 
 除这些 tick 外，部署还会安装**一个**每周洞察 unit：
 `systemd/orbi-insights@.timer`（设置 `unit_name` 时为
@@ -771,6 +772,18 @@ journalctl --user -u orbi@1.service -u orbi@2.service | grep e07383c2
 idle 告警和模型请求挂死 kill 是日志/健康阈值——它们不是每 5 分钟
 调度，也不是业务任务 timeout。
 
+## Runner 自检与健康告警
+
+每个 tick 开始时 Runner 都会检查自己的健康状况。这项检查是旁路：它内部出错绝不会让交付失败。出现退化的 tick 会写一行 `health_degraded` 日志，三种模式里有两种还会写到 GitHub：
+
+| 模式 | 触发条件 | Orbi 做什么 |
+|---|---|---|
+| 崩溃循环 | 最近 60 分钟内 unit 崩溃 3 次或以上（从 systemd journal 统计） | 在 `health_alert_repo` 开一张去重的 bug Issue；被判为 bug 的崩溃循环还会带上 `ai-ready` |
+| 重复失败 | 同一张 Issue 连续 3 次运行以相同的失败指纹失败（异常类加首行） | 在那张 Issue 上评论。正常的评审、修复轮次不会命中 |
+| 领取停滞 | 队列标签下还有开着的 Issue，但上一次成功领取已超过 24 小时 | 在 `health_alert_repo` 开一张去重的 bug Issue。队列为空属于空闲，不告警 |
+
+`health_alert_repo` 的说明在[配置](/zh/configuration)页：未设置时取部署 home 的 `origin`；设成 `""` 关闭开票，检测和日志行保留。状态存在一个 JSON 文件里：`<repo_dir>/.orbi/health.json`。
+
 ## CLI（`orbi`）
 
 正式入口是安装后的 `orbi` console script，以 **editable**
@@ -845,6 +858,32 @@ orbi milestone set v0.6.0 --config orbi.toml
 orbi session --config orbi.toml
 orbi session --follow --config orbi.toml   # tail -f
 orbi session --pretty --config orbi.toml   # 一行摘要
+
+# 把一句需求写成可交付的 Issue：先提问、展示草稿，你确认后才创建 Issue。
+# --attach PATH 附上图片、HTML 或文本文件（可重复）。--session-dir 和
+# --create 两种模式是给程序用的契约，见公开契约页
+orbi draft --repo OWNER/REPO "任务列表支持按日期排序" --config orbi.toml
+
+# 每周交付复盘：找出合并后又被后续改动返工的 Orbi 交付，并判断原因。
+# --dry-run 只读只判（不写 GitHub）；不带它时，反复出现的原因会变成
+# 挂在当周报告 Issue 下的提案 Issue。见交付复盘页
+orbi insights --dry-run --config orbi.toml
+orbi insights --repo OWNER/REPO --json --config orbi.toml
+
+# 向配置的会话发一条 Telegram 测试消息（见通知页）
+orbi notify test --config orbi.toml
+
+# 在终端执行已注册的票内命令：与评论 `/orbi split`、`/orbi amend`、
+# `/orbi fix-base` 同一套规则，在 Issue 上留同样的一条回执
+orbi split --repo OWNER/REPO --issue 42 --config orbi.toml
+orbi amend --repo OWNER/REPO --issue 42 --config orbi.toml
+orbi fix-base --repo OWNER/REPO --issue 42 --config orbi.toml
+
+# 已安装的 unit 平时会替你执行的维护入口：install-units 幂等地重新复制
+# 调度 unit（绝不重启运行中的 Runner）；sync-engine-source 把部署 home 的
+# checkout 同步到配置的 engine_source_track
+orbi install-units --config orbi.toml
+orbi sync-engine-source --config orbi.toml
 ```
 
 ### 建议语言与仓库摘要
@@ -905,8 +944,7 @@ orbi milestone set v0.6.0 --config orbi.toml
 分支做 contents PUT）或 `host config /path/to/orbi.toml`。Milestone
 列表读取不再是唯一的网络调用：命令还会读取仓库策略，且当策略
 声明了该键时提交重写后的 blob，绝不触碰主机配置。不再写入或宣告
-任何 Actions variable（Issue #2123）：CI 失败 triage 直接从
-`.github/orbi.toml` 读取 `active_milestone`。所有失败都以非零退出，在 stderr
+任何 Actions variable（Issue #2123）。所有失败都以非零退出，在 stderr
 输出一行结构化 `milestone_set_failed reason=... fix=...`，目标保持
 原样——目标不存在、exact title 重名、GitHub API 或权限失败、两个
 来源都没有 `active_milestone` 行（该字段从不被隐式创建）、策略 PUT
@@ -1117,9 +1155,12 @@ release notes 中声明，以便下游自动化有计划地迁移：
   #1576）；`orbi setup` 的提议只在终端上运行，否则只打印一行提示。
 - **配置：**[配置参考](/zh/configuration)中的每个 key 都是公开表面，
   另加由 systemd `EnvironmentFile` 加载的 gitignored `.orbi/env` 文件。
-- **部署：**`systemd/orbi@.service` 和 `systemd/orbi@.timer` 模板，及其
-  `orbi@1..N` 实例（N = `max_concurrency`，上限为
-  `MAX_RUNNER_INSTANCES = 5`）。
+- **部署：**Linux 上是 `systemd/orbi@.service` 和 `systemd/orbi@.timer`
+  模板及其 `orbi@1..N` 实例（N = `max_concurrency`，上限为
+  `MAX_RUNNER_INSTANCES = 5`），加上每周运行的
+  `systemd/orbi-insights@.service` 与 `.timer`；macOS 上是
+  `launchd/org.orbi.runner.plist` 与 `launchd/org.orbi.insights.plist`
+  模板。
 - **票内命令：**milestone 确认 Issue 上的 `/orbi milestone <标题>` 评论
   （Issue #1290；`/milestone <标题>` 仍作为声明过的旧别名有效，Issue
   #1922）、`/orbi fix-base`（Issue #1825）、`/orbi split`（Issue #1927）

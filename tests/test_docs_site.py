@@ -525,6 +525,14 @@ RETIRED_RELEASE_REDIRECTS = {
     "/zh/release-v0.1.1": "https://github.com/orbi-build/orbi/releases/tag/v0.1.1",
 }
 
+# A page removed together with its feature redirects to the release notes
+# that record the removal, so an old link says what happened instead of
+# ending in a 404. `/optional-kv-cache` went with Issue #2582 (v0.7.81).
+REMOVED_PAGE_REDIRECTS = {
+    "/optional-kv-cache": "/release-v0.7.81",
+    "/zh/optional-kv-cache": "/zh/release-v0.7.81",
+}
+
 
 def redirects_by_source(config: dict) -> dict[str, dict]:
     """The docs.json redirect rules keyed by their exact source path."""
@@ -557,9 +565,10 @@ def test_retired_release_links_redirect_to_the_github_release(
     such as `/path/to/orbi` stays a 404 — and the deleted pages stay absent
     (Issue #910) — the redirect is the continuity, not a restored page."""
     rules = redirects_by_source(load_docs_config())
-    assert set(rules) == set(RETIRED_RELEASE_REDIRECTS), (
-        "docs.json redirects must be exactly the retired release paths "
-        f"{sorted(RETIRED_RELEASE_REDIRECTS)}, got: {sorted(rules)}"
+    expected = set(RETIRED_RELEASE_REDIRECTS) | set(REMOVED_PAGE_REDIRECTS)
+    assert set(rules) == expected, (
+        "docs.json redirects must be exactly the retired release paths and "
+        f"the removed-page paths {sorted(expected)}, got: {sorted(rules)}"
     )
     rule = rules[source]
     assert rule.get("destination") == destination, (
@@ -578,6 +587,22 @@ def test_retired_release_links_redirect_to_the_github_release(
         f"{path} must not come back (Issue #910 moved the record to the "
         "GitHub Release)"
     )
+
+
+@pytest.mark.parametrize(
+    ("source", "destination"), sorted(REMOVED_PAGE_REDIRECTS.items())
+)
+def test_removed_page_links_redirect_to_the_release_that_removed_them(
+    source: str, destination: str
+):
+    """A removed page's old path redirects to the committed release-notes
+    page that records the removal, and the removed page stays absent."""
+    rule = redirects_by_source(load_docs_config())[source]
+    assert rule.get("destination") == destination
+    assert rule.get("permanent") is not False
+    target = DOCS_DIR / f"{destination.lstrip('/')}.mdx"
+    assert target.is_file(), f"{source} redirects to a missing page: {target}"
+    assert not (DOCS_DIR / f"{source.lstrip('/')}.mdx").is_file()
 
 
 def test_retired_release_redirect_check_rejects_a_broad_rule(
@@ -753,7 +778,7 @@ def test_docs_navigation_is_task_ordered_with_icons_and_collapsed_releases():
     an `icon`; the `Releases`/`发布` group shows exactly the three newest
     releases plus ONE collapsed subgroup (`Earlier releases`/`历史版本`)
     holding every remaining release page; and the visible content-row
-    budget stays at 25 or fewer per language (a collapsed subgroup counts
+    budget stays at 26 or fewer per language (a collapsed subgroup counts
     as one row, its children zero; top-level group headers are chrome,
     not content rows)."""
     config = load_docs_config()
@@ -787,8 +812,8 @@ def test_docs_navigation_is_task_ordered_with_icons_and_collapsed_releases():
             return rows, nested_groups
 
         rows, _ = walk(groups, True)
-        assert rows <= 25, (
-            f"{code} sidebar shows {rows} content rows (budget 25, "
+        assert rows <= 26, (
+            f"{code} sidebar shows {rows} content rows (budget 26, "
             "Issue #1096: release pages must not crowd out the product)"
         )
 

@@ -1,5 +1,6 @@
 ---
 title: "Orbi 工作流：Issue 的交付与发布"
+sidebarTitle: "工作流"
 description: "Issue 如何经过领取、开 PR、独立审查、合并和发布?"
 ---
 
@@ -383,6 +384,20 @@ head 的采纳——同一 worktree 的接续都能恢复这份历史；全新�
 ## 在 fork 中交付上游 PR
 
 当任务仓库是 GitHub fork 时，Orbi 仍在 fork 中交付并打开自己的 PR；上游 PR 由人发起，与维护者的沟通也由人负责。在交接推送之前，Runner 从 GitHub 读取仓库的 `parent`，把交付分支更新到父仓库**当前**的默认分支（普通合并，绝不 force push）。随后它在更新后的 head 上重新读取交付本来就会等待的 GitHub 检查，Issue 的进度评论会写明父仓库提交和测试结果。与父仓库冲突、检查失败或检查迟迟没有结论时，交付会以一个结构化问题停下，绝不会把已经无法用于上游的分支报告为就绪。非 fork 仓库，或父仓库不可读时，保持原来的收尾流程不变。Orbi 永不向父仓库推送、评论或打开 PR。
+
+## 遵守目标仓库的贡献规则
+
+从 v0.7.79 起（Issue #2537），交付会在自己的 base 提交上读取目标仓库写成文字的贡献规则并照做。仓库里没有这些文件时，交付方式和以前完全一样。
+
+| 读取的文件 | Orbi 在哪里找 | 交付怎么用它 |
+|---|---|---|
+| `CONTRIBUTING` | 根目录、`.github/` 或 `docs/` 下的 `CONTRIBUTING.md` 或 `.rst`，或根目录下不带扩展名的 `CONTRIBUTING` | 按其中写明的 Conventional Commits 格式和「单个 commit」规则提交。要求 Developer Certificate of Origin 签名时，Orbi 不添加 `Signed-off-by`；PR 正文会写明需要一个人自己补签（`git commit -s --amend`） |
+| AI 政策 | 根目录、`.github/` 或 `docs/` 下的 `AI_POLICY.md`，或 `CONTRIBUTING` 里讲 AI 的那一节 | 加上政策要求的 AI 披露 trailer 或 AI 使用披露；政策禁止 `Co-authored-by` 时不写它 |
+| PR 模板 | `.github/pull_request_template.md`、`.github/PULL_REQUEST_TEMPLATE.md`、`PULL_REQUEST_TEMPLATE.md` 或 `docs/pull_request_template.md` | 在 PR 正文里按模板的小节填写，去掉占位注释和空的检查清单 |
+
+AI 政策禁止 AI 生成的贡献时，交付在任何 Pi 会话启动之前就停下：Issue 进入 `ai-blocked`，阻塞评论引用政策原句，请一个人来决定。
+
+识别范围是有意收窄的。只有文件按约定的写法写明了规则才会应用；换了说法的仓库保持默认行为，Orbi 不去猜规则。只禁止贡献以外的事（比如 AI 写的评论或讨论）不会被当成禁止贡献。
 
 ## 交付标签
 

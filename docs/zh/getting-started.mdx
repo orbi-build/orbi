@@ -1,5 +1,6 @@
 ---
-title: "快速开始：自托管 Orbi"
+title: "完整指南：自托管 Orbi"
+sidebarTitle: "完整自托管指南"
 description: "自托管一个会合并和发布的 AI coding agent 需要什么?"
 ---
 
@@ -97,7 +98,7 @@ provider——失败即快速退出，并给出原因、修复动作和官方文
 | [Pi](https://github.com/earendil-works/pi) CLI，需 Node ≥ 22.19.0 | 开发 agent；每个任务一个完整 session——由一键安装器安装（经 npm）：系统 npm 全局前缀不可写时装进 `~/.npm-global`，且绝不使用 `sudo`；手动安装命令：`npm install -g --ignore-scripts @earendil-works/pi-coding-agent` | `pi --version` |
 | Git | worktree、分支、base 新鲜度 | `git --version` |
 | [GitHub CLI（`gh`）≥ 2.99](https://github.com/cli/cli/blob/trunk/docs/install_linux.md) | Issue、标签、PR、merge，`orbi draft` 附带的图片 | `gh --version`，再 `gh auth status` |
-| systemd user session（Linux） | 每 5 分钟触发一个 tick 的用户级 timer。没给你的用户开 linger 时，退出登录 timer 就会停：执行一次 `loginctl enable-linger "$USER"`（#322） | `systemctl --user status`；`loginctl show-user "$USER" -p Linger` 显示 `Linger=yes` |
+| systemd user session（Linux） | 每 5 分钟触发一个 tick 的用户级 timer。没给你的用户开 linger 时，退出登录 timer 就会停。`orbi setup` 会替你开启 linger（#2496）；它的 `linger=` 行报告 `off` 时，执行它打印的那条 `sudo loginctl enable-linger` 命令（#322） | `systemctl --user status`；`loginctl show-user "$USER" -p Linger` 显示 `Linger=yes` |
 | launchd（macOS） | 每 5 分钟触发一个 tick 的用户级 agent——尚未在真机验证，欢迎回报 | `launchctl print gui/$(id -u)` |
 | 可用的模型 provider | Pi 能真正使用的模型——Pi 自身配置的 provider，或指向 OpenAI-compatible endpoint（本地 `llama.cpp` server 或任意兼容 API）的 `pi_providers` 文件 | 一次真实 `pi --print` 调用（见下）；第 4 步给出两条路径 |
 
@@ -523,8 +524,8 @@ chmod 600 .orbi/env
 ## 5. 运行一次性 setup
 
 setup 入口用一条命令完成全部初始化：校验你安装好的前提（git、gh、
-python3、uv、systemd user session——缺失会 fail fast 并给出可执行的
-安装指引）、校验或重装 editable CLI 安装（Issue #152——运行中的 CLI
+uv、`orbi` CLI 和调度器的用户会话，Linux 上是 systemd、macOS 上是
+launchd——缺失会 fail fast 并给出可执行的安装指引）、校验或重装 editable CLI 安装（Issue #152——运行中的 CLI
 必须从部署 checkout 导入）、验证 `gh auth status` 和仓库权限、从仓库
 自带的 `labels.toml`（标签名/颜色/描述的唯一事实源——commit 从不创建
 标签，缺标签会让扫描静默漏掉对应状态）声明式对齐平台标签、安装

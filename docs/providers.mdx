@@ -1,6 +1,7 @@
 ---
-title: "Pi provider templates"
-description: "Which model providers can Orbi run on?"
+title: "Model providers for Orbi"
+sidebarTitle: "Model providers"
+description: "Which model providers can Orbi run on, such as DeepSeek, Gemini, OpenRouter, a ChatGPT subscription or a local model?"
 ---
 
 Orbi can run with the model providers represented by its Pi `models.json`-shaped templates and an OpenAI-compatible endpoint.
@@ -114,7 +115,7 @@ On **2026-09-08**, two real requests using the original template and Pi 0.85.1 p
 
 ## Add a new provider
 
-1. Copy the closest template and give it one provider id. Keep `baseUrl`, `api`, `apiKey`, and a non-empty `models` list together. The selected `pi_model` **must exactly match** one `models[].id`.
+1. Copy the closest template and give it one provider id. Keep `baseUrl`, `api`, `apiKey`, and a non-empty `models` list together. The selected `pi_model` **must exactly match** one `models[].id`. If the model reads images, declare it on that model entry with `"input": ["text", "image"]`; Pi's default is text only, and without the declaration Orbi lists an attached image as not viewable instead of sending it to the model (Issue #2364). The `deepseek.json` template carries this declaration.
 2. Use `openai-completions` for OpenAI-compatible endpoints. Google Gemini uses `google-generative-ai`; keep its `baseUrl` at `https://generativelanguage.googleapis.com/v1beta`.
 3. Put the real key in `.orbi/env` (gitignored, mode `600`) and use only `$VAR` or `${VAR}` in the committed JSON:
 

@@ -1,17 +1,20 @@
 ---
 title: "Orbi docs: self-hosted software dark factory"
+sidebarTitle: "Overview"
 description: "How do I install self-hosted Orbi and deliver GitHub Issues through testing, independent PR review, merge, and release?"
 ---
 
-Use the [installation](/installation) and [quickstart](/quickstart) guides to self-host Orbi, deliver `ai-ready` GitHub Issues through tests, independent PR review and merge, then publish a tagged release with a release task.
+Orbi is an open-source, self-hosted AI coding agent: follow the [installation](/installation) and [quickstart](/quickstart) guides and it takes `ai-ready` GitHub Issues through implementation, tests, independent PR review and merge without supervision, then publishes a tagged release when you start a release task.
 
-Orbi is an open-source **software dark factory**: a software delivery system you can run on your own machine. You define the goal and acceptance criteria in a GitHub Issue. Orbi claims it when you add `ai-ready`, implements it in an isolated worktree, runs the real test suite, opens a PR, and completes independent review, fixes, and merge. You initiate a release with a release task; Orbi runs its gates and publishes the tag and release notes. The whole delivery is recorded in GitHub Issues, comments and the PR itself.
+New here? The [quickstart](/quickstart) is the shortest path to a first pull request, and [Ways to install and run Orbi](/installation) helps you choose between self-hosting and [Orbi Cloud](https://cloud-docs.orbi.build), the hosted version.
+
+Orbi calls this a **software dark factory**: a software delivery system you can run on your own machine. You define the goal and acceptance criteria in a GitHub Issue. Orbi claims it when you add `ai-ready`, implements it in an isolated worktree, runs the real test suite, opens a PR, and completes independent review, fixes, and merge. You initiate a release with a release task; Orbi runs its gates and publishes the tag and release notes. The whole delivery is recorded in GitHub Issues, comments and the PR itself.
 
 The reviewing session can run on a **different model** than the implementing session ([learn how](/workflow#reviewing-with-a-different-model)).
 
 This MVP uses GitHub as the delivery record, with no database, queue or persistent daemon. Local configuration and run artifacts stay on the Runner machine. Each Runner invocation handles at most one Issue or opened PR, and `max_concurrency` controls parallel deliveries. Configure the repositories explicitly. See [Security](/security) for the execution and credential boundaries.
 
-<Note>These docs follow Core’s `main` branch. The default installer follows the latest official release. Check `orbi --version` and the [published releases](https://github.com/orbi-build/orbi/releases) before using a new option; the release that introduced a feature is noted where it matters.</Note>
+<Note>These docs follow Core’s `main` branch. A default installation tracks the latest official release (`engine_source_track = "release"` in the starter config). Check `orbi --version` and the [published releases](https://github.com/orbi-build/orbi/releases) before using a new option; the release that introduced a feature is noted where it matters.</Note>
 
 ## What makes it different
 
