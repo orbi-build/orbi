@@ -1,5 +1,6 @@
 ---
 title: "Self-hosted Orbi quickstart: get your first PR"
+sidebarTitle: "Quickstart"
 description: "How do I install self-hosted Orbi on Linux or macOS and get a pull request from my first GitHub Issue?"
 ---
 
@@ -109,11 +110,13 @@ again.
 
 ## 5. See the pull request
 
-After the run log reports `result=pr_opened`, run this command from the same
-checkout:
+After the run log reports `result=pr_opened`, list the open pull requests in
+the repository you entered in step 1. Replace `OWNER/REPO` with that
+repository; `~/.orbi/src` is Orbi's own checkout, so a plain `gh pr list`
+there would search Orbi's repository instead of yours:
 
 ```bash
-cd ~/.orbi/src && gh pr list --state open --search '"Add a hello-world README line"' --limit 10 --json number,title,url
+gh pr list --repo OWNER/REPO --state open --search '"Add a hello-world README line"' --limit 10 --json number,title,url
 ```
 
 **Success:** the output contains your Issue's title and a PR URL. That is the

@@ -1,0 +1,64 @@
+---
+title: "每周交付复盘：orbi insights"
+sidebarTitle: "交付复盘"
+description: "Orbi 怎么找出合并后又被改动的交付、判断原因，并把反复出现的原因变成提案 Issue?"
+---
+
+`orbi insights` 回看一个仓库里已合并的 Orbi 交付，找出后来又被改动返工的那些，让评审模型（评审会话用的那个模型）判断原因，再为每个反复出现的原因开一张提案 Issue，也就是一张建议怎么改的 GitHub Issue。自托管部署每周自动跑一次。给提案加上开工标签（默认是 `ai-ready`）就算接受，Orbi 会像交付其他 Issue 一样交付它。
+
+这个功能从 v0.7.83 起可用。每周定时器和 `insights_timer` 配置键的说明在[运维](/zh/operations)和[配置](/zh/configuration)页。
+
+## 一次运行做什么
+
+1. **选交付。** 最近 4 周内合并、且合并已满 14 天的 Orbi 交付。刚合并不久的交付还没来得及被返工。
+2. **找返工。** 只用 git：在 base 分支的 first-parent 历史上，找后来改写了这次交付所写代码行的变更。
+3. **判原因。** 评审模型把每个被返工的交付读一遍，归到一个原因类别。结论缓存在 `<deploy_home>/.orbi/insights/`，以后的运行不会重复判同一个交付。
+4. **归组并提案。** 一个归组会话把原因相同的结论收在一起。一个原因返工了至少 2 个不同交付时，起草一张提案 Issue。每周最多提 3 张。
+5. **出报告。** 提案挂在当周的报告 Issue 下，标题是 `Orbi 交付复盘：<周一> 至 <周日>`。
+
+`--dry-run` 做完第 3 步就停：只读只判，不向 GitHub 写任何东西。
+
+## 原因类别
+
+| 报告里的类别 | 含义 | 会不会变成提案 |
+|---|---|---|
+| 需求没写清 | Issue 漏了后来那次改动不得不补的内容 | 会 |
+| Orbi 没做对 | Issue 写清了，交付还是没做到 | 会 |
+| 正常调整（需求变了或顺手重构） | 这次返工不说明有过失 | 不会 |
+| 看不出原因 | 证据不足以下结论 | 不会 |
+
+提案要求补一条能覆盖这个反复原因的规则，写进仓库的 `AGENTS.md`：需求没写清的写在「写需求」一节，交付过失的写在「交付规则」一节。
+
+## 读报告、处理提案
+
+报告 Issue 开头写看了多少个交付、其中多少个之后又被改动，接着是原因类别和次数的表。「反复出现的原因」逐条列出原因、背后的交付和返工变更，并链到它的提案。统计到但没提出提案的原因会写明为什么：本周提案数已达上限、拟好的提案未通过检查，或起草会话没有产出可用的提案。「只出现一次的」默认折叠，「上周的提案」写上一批提案后来怎样了。
+
+提案创建时不带开工标签，也不挂 Milestone，所以它不会自己开工，也不会拖住发版。它的第一行告诉你怎么处理：
+
+- **交给 Orbi：** 加上这个仓库的开工标签（默认 `ai-ready`，`.github/orbi.toml` 设了 `dispatch_label` 时用那个）。仓库按 Milestone 领取时，这一行还会写明要设成哪个 Milestone。
+- **不需要：** 关掉这张 Issue。
+
+报告下的提案都完成或关闭后，报告会自行关闭。
+
+## 手动运行
+
+```bash
+# 只读只判，不向 GitHub 写任何东西
+orbi insights --dry-run --config orbi.toml
+
+# 对一个仓库完整运行，结果以 JSON 输出
+orbi insights --repo OWNER/REPO --json --config orbi.toml
+```
+
+| 选项 | 含义 |
+|---|---|
+| `--dry-run` | 只读只判：不写 GitHub、不跑归组会话、不提提案 |
+| `--json` | 以 JSON 输出结果。在判断结果上加 `week`、`report`、`proposals`、`session_dirs`、`groups` 和 `counts`，所以一次什么都没提的运行也会说明原因 |
+| `--repo OWNER/REPO` | source 仓库（默认：配置的第一个 source） |
+| `--config PATH` | 使用的 `orbi.toml`，与其他命令相同 |
+
+## 每周自动运行
+
+`orbi setup` 在 Runner 自己的定时器旁边为每个部署装一个每周定时器，本地时间周一 04:00 运行 `orbi insights`；在 Linux 上，机器关机错过的那次会在下次开机后补跑。在 `orbi.toml` 里设 `insights_timer = false` 再跑一次 `orbi setup` 就会移除它。v0.7.83 之前就存在的部署，升级后第一次运行 `orbi setup` 或 `orbi install-units` 时才会装上这个定时器。
+
+Orbi Cloud 对托管项目做同样的复盘，结果显示在项目页上，见 Orbi Cloud 文档的[状态页](https://cloud-docs.orbi.build/zh/status-page)里「交付复盘」一节。

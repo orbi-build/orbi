@@ -1,17 +1,20 @@
 ---
 title: "Orbi 文档：自托管软件暗工厂"
+sidebarTitle: "概览"
 description: "如何安装自托管 Orbi，让 GitHub Issue 经过测试、独立 PR 评审、合并与发版?"
 ---
 
-按[安装指南](/zh/installation)和[快速开始](/zh/quickstart)自托管 Orbi，将标记 `ai-ready` 的 GitHub Issue 交付为经过测试、独立评审并合并的 PR，再用发版任务发布带 tag 的版本。
+Orbi 是一个开源、可自托管的 AI 编码代理：按[安装指南](/zh/installation)和[快速开始](/zh/quickstart)装好后，它把标记 `ai-ready` 的 GitHub Issue 无人值守地做完实现、测试、独立 PR 评审和合并，并在你发起发版任务时发布带 tag 的版本。
 
-Orbi 是一个开源的**软件暗工厂（software dark factory）**：可以在自己机器上运行的软件自动交付系统。你在 GitHub Issue 里定义目标和验收标准；Orbi 领取标记 `ai-ready` 的 Issue，在隔离 worktree 中实现、运行真实测试套件、创建 PR，完成独立审查、修复和合并。你用发版任务发起发布，Orbi 执行门禁、打 tag 并发布 release notes。整个交付过程记录在 GitHub Issue、评论和 PR 本身中。
+第一次来？[快速开始](/zh/quickstart)是拿到第一个 PR 的最短路径；[安装与运行 Orbi 的方式](/zh/installation)帮你在自托管和托管版 [Orbi Cloud](https://cloud-docs.orbi.build/zh) 之间做选择。
+
+Orbi 把这种方式叫做**软件暗工厂（software dark factory）**：可以在自己机器上运行的软件自动交付系统。你在 GitHub Issue 里定义目标和验收标准；Orbi 领取标记 `ai-ready` 的 Issue，在隔离 worktree 中实现、运行真实测试套件、创建 PR，完成独立审查、修复和合并。你用发版任务发起发布，Orbi 执行门禁、打 tag 并发布 release notes。整个交付过程记录在 GitHub Issue、评论和 PR 本身中。
 
 审查会话可以使用与实现会话**不同的模型**（different model）（见[工作流](/zh/workflow)）。
 
 这个 MVP 用 GitHub 保存交付记录，不使用数据库、队列或常驻 daemon。本地配置和运行产物留在 Runner 机器上。每次 Runner 调用最多处理一个 Issue 或已打开的 PR，`max_concurrency` 控制并行交付数。需要显式配置接入的仓库。执行与凭据边界见[安全](/zh/security)。
 
-<Note>这套文档跟随 Core 的 `main` 分支；默认安装器跟随最新正式版本。使用新选项前，先用 `orbi --version` 对照[已发布版本](https://github.com/orbi-build/orbi/releases)。文档会在相应位置标注引入该能力的版本。</Note>
+<Note>这套文档跟随 Core 的 `main` 分支；默认安装跟随最新正式版本（起步配置里的 `engine_source_track = "release"`）。使用新选项前，先用 `orbi --version` 对照[已发布版本](https://github.com/orbi-build/orbi/releases)。文档会在相应位置标注引入该能力的版本。</Note>
 
 ## 它有什么不同
 

@@ -1,5 +1,6 @@
 ---
-title: "Setup: one-time changes on your machine"
+title: "orbi setup: one-time changes on your machine"
+sidebarTitle: "orbi setup"
 description: "What does one-time Orbi setup change on my machine?"
 ---
 
@@ -119,7 +120,13 @@ non-zero exit code.
    `launchd/org.orbi.insights.plist`) is installed with them, enabled and
    left to its weekly calendar — unless `insights_timer = false` in
    orbi.toml, which installs none and disables plus removes a previously
-   installed one (Issue #2609).
+   installed one (Issue #2609). On Linux, setup then turns on lingering
+   for your user (`loginctl enable-linger <user>`, Issue #2496), because
+   a user timer stops at logout without it. An account that is already
+   lingering is left alone. If `loginctl` refuses, setup still succeeds
+   and the `linger=` output line carries the reason and the command to
+   run as an administrator. macOS has no linger switch, so launchd
+   prints no such line.
 6. **Checkout + git transport** — check of the configured delivery
    checkout `repo_dir` (the orbi checkout in bootstrap mode, the user
    repo X in the external single-repo mode): the `origin` remote's
@@ -195,6 +202,7 @@ repo=orbi-build/orbi permission=ADMIN default_branch=main labels=14/14
 service=installed path=~/.config/systemd/user/orbi@.service sha256=9f2c...
 timer=orbi@1.timer enabled active=true next="Fri 2026-09-18 16:45:00 UTC"
 insights=orbi-insights@1.timer enabled active=true next="Mon 2026-09-21 04:00:00 UTC"
+linger=enabled user=you
 checkout=remote=origin branch=main clean=true base_fresh=true remote_url=https://github.com/orbi-build/orbi.git protocol=https migrated=false ssh_reachable=- transport_reachable=true
 model_provider=NOT CONFIGURED — edit orbi.toml (pi_providers/pi_provider/pi_model), fill /path/to/checkout/.orbi/pi-providers.json and put the key in /path/to/checkout/.orbi/env (PROVIDER_API_KEY)
 model_provider_guide=See https://docs.orbi.build/getting-started#4-configure-the-model-provider
@@ -207,7 +215,11 @@ means all fourteen platform labels match `labels.toml`. There is one
 `timer=` line per timer instance and its `next` is that instance's next
 trigger time (`-` when it has none). One `insights=` line reports the
 weekly insights timer the same way (`insights=none (insights_timer =
-false)` when the config switched it off). `model_provider=NOT CONFIGURED`
+false)` when the config switched it off). On Linux one `linger=` line
+follows: `linger=enabled user=<user>` when lingering is on, with
+`action=enable-linger` when this run turned it on; `linger=off ...
+reason="..." fix="sudo loginctl enable-linger <user>"` when `loginctl`
+refused, which is a warning and never changes the exit code. `model_provider=NOT CONFIGURED`
 is a warning: it never changes the setup exit code; the following
 `model_provider_guide` line tells you where to configure it.
 `migrated=true` means setup rewrote an `origin` on the opposite transport
@@ -234,6 +246,7 @@ repo=orbi-build/orbi permission=ADMIN default_branch=main labels=14/14
 service=installed path=~/.config/systemd/user/orbi@.service sha256=9f2c...
 timer=orbi@1.timer enabled active=true next="Fri 2026-09-18 16:45:00 UTC"
 insights=orbi-insights@1.timer enabled active=true next="Mon 2026-09-21 04:00:00 UTC"
+linger=enabled user=you
 checkout=remote=origin branch=main clean=true base_fresh=true remote_url=https://github.com/orbi-build/orbi.git protocol=https migrated=false ssh_reachable=- transport_reachable=true
 model_provider=NOT CONFIGURED — edit orbi.toml (pi_providers/pi_provider/pi_model), fill /path/to/checkout/.orbi/pi-providers.json and put the key in /path/to/checkout/.orbi/env (PROVIDER_API_KEY)
 model_provider_guide=See https://docs.orbi.build/getting-started#4-configure-the-model-provider

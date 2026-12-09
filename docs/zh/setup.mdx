@@ -1,5 +1,6 @@
 ---
-title: "一次性 setup：它改动了什么"
+title: "orbi setup：一次性初始化改动了什么"
+sidebarTitle: "orbi setup"
 description: "一次性 Orbi setup 会在我的机器上修改什么?"
 ---
 
@@ -92,7 +93,12 @@ setup 是 **fail-fast**：核心前提失败会在任何后续变更之前停下
    （`<deploy_home>/systemd/orbi-insights@{.service,.timer}`；macOS 上为
    `launchd/org.orbi.insights.plist`）与它们一起安装、启用，并交给它
    自己的每周日历——除非 orbi.toml 里 `insights_timer = false`：那样
-   什么都不装，并停用且移除先前安装的那个（Issue #2609）。
+   什么都不装，并停用且移除先前安装的那个（Issue #2609）。在 Linux 上，
+   setup 随后给你的用户开启 linger（`loginctl enable-linger <user>`，
+   Issue #2496），因为没开 linger 时用户级 timer 在退出登录后就停。
+   已经开着的账号不会再动。`loginctl` 拒绝时 setup 仍然成功，
+   `linger=` 输出行会带上原因和需要管理员执行的命令。macOS 没有 linger
+   开关，所以 launchd 下不打印这一行。
 6. **Checkout + git transport** — 检查配置的交付 checkout `repo_dir`
    （自举模式下是 orbi checkout，外部单仓库模式下是用户仓库 X）：
    `origin` remote 的**传输方式**（Issue #114、#580），由 orbi.toml 的
@@ -159,6 +165,7 @@ repo=orbi-build/orbi permission=ADMIN default_branch=main labels=14/14
 service=installed path=~/.config/systemd/user/orbi@.service sha256=9f2c...
 timer=orbi@1.timer enabled active=true next="Fri 2026-09-18 16:45:00 UTC"
 insights=orbi-insights@1.timer enabled active=true next="Mon 2026-09-21 04:00:00 UTC"
+linger=enabled user=you
 checkout=remote=origin branch=main clean=true base_fresh=true remote_url=https://github.com/orbi-build/orbi.git protocol=https migrated=false ssh_reachable=- transport_reachable=true
 model_provider=NOT CONFIGURED — edit orbi.toml (pi_providers/pi_provider/pi_model), fill /path/to/checkout/.orbi/pi-providers.json and put the key in /path/to/checkout/.orbi/env (PROVIDER_API_KEY)
 model_provider_guide=See https://docs.orbi.build/getting-started#4-configure-the-model-provider
@@ -169,7 +176,11 @@ model_provider_guide=See https://docs.orbi.build/getting-started#4-configure-the
 `labels=14/14` 表示十四个平台标签都与 `labels.toml` 一致；`next` 是
 timer 的下次触发时间（没有时为 `-`）。一行 `insights=` 以同样方式报告
 每周洞察定时器（配置关掉它时为 `insights=none (insights_timer =
-false)`）。`model_provider=NOT CONFIGURED`
+false)`）。Linux 上随后有一行 `linger=`：linger 已开时是
+`linger=enabled user=<user>`，本次运行刚开启的还带
+`action=enable-linger`；`loginctl` 拒绝时是 `linger=off ...
+reason="..." fix="sudo loginctl enable-linger <user>"`，这是 warning，
+不改变退出码。`model_provider=NOT CONFIGURED`
 是 warning，从不改变 setup 退出码；下一行的 `model_provider_guide` 会
 告诉你在哪里配置。`migrated=true` 表示 setup 把处于相反
 传输的 `origin` 改写成了配置传输的 URL（重跑后报告 `migrated=false`）；
@@ -195,6 +206,7 @@ repo=orbi-build/orbi permission=ADMIN default_branch=main labels=14/14
 service=installed path=~/.config/systemd/user/orbi@.service sha256=9f2c...
 timer=orbi@1.timer enabled active=true next="Fri 2026-09-18 16:45:00 UTC"
 insights=orbi-insights@1.timer enabled active=true next="Mon 2026-09-21 04:00:00 UTC"
+linger=enabled user=you
 checkout=remote=origin branch=main clean=true base_fresh=true remote_url=https://github.com/orbi-build/orbi.git protocol=https migrated=false ssh_reachable=- transport_reachable=true
 model_provider=NOT CONFIGURED — edit orbi.toml (pi_providers/pi_provider/pi_model), fill /path/to/checkout/.orbi/pi-providers.json and put the key in /path/to/checkout/.orbi/env (PROVIDER_API_KEY)
 model_provider_guide=See https://docs.orbi.build/getting-started#4-configure-the-model-provider

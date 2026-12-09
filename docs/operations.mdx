@@ -1,5 +1,6 @@
 ---
 title: "Operations: run and recover an unattended AI runner"
+sidebarTitle: "Operations"
 description: "How do I operate and recover an unattended AI runner?"
 ---
 
@@ -873,6 +874,24 @@ the wrapper's own deadline, capped at `PI_IDLE_WAIT_MAX_SECONDS`
 (default 3600 s), plus the TERM/KILL windows, when the stall
 is a bounded `timeout` tool that outlived it (Issue #1089).
 
+## Runner self-check and health alerts
+
+At the start of every tick the Runner checks its own health. The check is a
+bypass: a failure inside it never fails a delivery. A degraded tick writes a
+`health_degraded` journal line, and two of the three patterns also write to
+GitHub:
+
+| Pattern | Trigger | What Orbi does |
+|---|---|---|
+| Crash loop | The unit crashed 3 or more times in the last 60 minutes, counted from the systemd journal | Files one deduplicated bug Issue in `health_alert_repo`; a crash loop classified as a bug also gets `ai-ready` |
+| Repeated failure | The same Issue failed 3 consecutive runs with the same failure fingerprint (exception class plus first line) | Comments on that Issue. Ordinary review and fix rounds do not match |
+| Stale pickup | The last successful pickup is more than 24 hours old while the queue label still has an open Issue | Files one deduplicated bug Issue in `health_alert_repo`. An empty queue is idle and raises nothing |
+
+`health_alert_repo` is described on the [Configuration](/configuration) page:
+unset, it is derived from the deploy home's `origin`; `""` turns the Issue
+filing off and keeps the detection and the journal line. The state is one
+JSON file, `<repo_dir>/.orbi/health.json`.
+
 ## The CLI (`orbi`)
 
 The official entry is the installed `orbi` console script, as an
@@ -964,6 +983,36 @@ orbi milestone set v0.6.0 --config orbi.toml
 orbi session --config orbi.toml
 orbi session --follow --config orbi.toml   # tail -f
 orbi session --pretty --config orbi.toml   # one-line summaries
+
+# Turn one request into deliverable Issues: asks its questions, shows the
+# draft and creates the Issues only after you confirm. --attach PATH adds
+# an image, HTML or text file (repeatable). The --session-dir and --create
+# modes are the machine contract in Public contracts
+orbi draft --repo OWNER/REPO "Let users sort the task list by date" --config orbi.toml
+
+# Weekly delivery review: find merged Orbi deliveries that later changes
+# reworked and judge why. --dry-run only reads and judges (no GitHub
+# write); without it, recurring causes become proposal Issues under the
+# week's report Issue. See Delivery review
+orbi insights --dry-run --config orbi.toml
+orbi insights --repo OWNER/REPO --json --config orbi.toml
+
+# Send one Telegram test message to the configured chat (see Notifications)
+orbi notify test --config orbi.toml
+
+# Run a registered in-ticket command from the terminal: the same rules and
+# one receipt on the Issue as the `/orbi split`, `/orbi amend` or
+# `/orbi fix-base` comment
+orbi split --repo OWNER/REPO --issue 42 --config orbi.toml
+orbi amend --repo OWNER/REPO --issue 42 --config orbi.toml
+orbi fix-base --repo OWNER/REPO --issue 42 --config orbi.toml
+
+# Maintenance entries the installed units already run for you:
+# install-units re-copies the scheduler units idempotently (never restarts
+# a running Runner); sync-engine-source brings the deploy home checkout to
+# the configured engine_source_track
+orbi install-units --config orbi.toml
+orbi sync-engine-source --config orbi.toml
 ```
 
 ### Suggestion language and repository summary
@@ -1036,8 +1085,7 @@ contents PUT on the repository's default branch) or `host config
 call: the command also reads the repository policy, and when the policy
 declares the key it commits the rewritten blob and never touches the
 host config. No Actions variable is written or advertised (Issue
-#2123): the CI-failure triage reads `active_milestone` from
-`.github/orbi.toml` itself. Every failure exits non-zero with one
+#2123). Every failure exits non-zero with one
 structured `milestone_set_failed reason=... fix=...` line on stderr and
 leaves the target untouched — a missing or duplicated title, a GitHub
 API or permission failure, neither source declaring the
@@ -1294,9 +1342,12 @@ downstream automation can migrate deliberately:
 - **Configuration:** every key in the [Configuration
   reference](/configuration) is public surface, plus the gitignored
   `.orbi/env` file loaded by the systemd `EnvironmentFile`.
-- **Deployment:** the `systemd/orbi@.service` and `systemd/orbi@.timer`
-  templates and their `orbi@1..N` instances (N = `max_concurrency`,
-  at most `MAX_RUNNER_INSTANCES = 5`).
+- **Deployment:** on Linux the `systemd/orbi@.service` and
+  `systemd/orbi@.timer` templates and their `orbi@1..N` instances
+  (N = `max_concurrency`, at most `MAX_RUNNER_INSTANCES = 5`), plus the
+  weekly `systemd/orbi-insights@.service` and `.timer`; on macOS the
+  `launchd/org.orbi.runner.plist` and `launchd/org.orbi.insights.plist`
+  templates.
 - **In-ticket commands:** the `/orbi milestone <title>` comment on a
   milestone confirmation Issue (Issue #1290; `/milestone <title>` remains a
   declared legacy alias, Issue #1922), `/orbi fix-base` (Issue #1825),
