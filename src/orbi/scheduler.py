@@ -428,6 +428,9 @@ def check_unit_drift(repo_dir: Path,
     structured ``unit_drift`` line per drifted unit and raises
     ``UnitDriftError`` — the caller fails fast and claims no Issue
     until the units are synced with the idempotent install command.
+    A caller that passes ``run_command`` is the tick start: on the clean
+    branch it then enables a never-enabled weekly insights schedule once
+    (Issue #2642, :func:`orbi.insights_timer.ensure_insights_timer`).
     """
     sched = sched or detect()
     if installed_dir is None:
@@ -565,7 +568,9 @@ def sync_drifted_units(repo_dir: Path,
     drifted after the sync: logs the structured ``unit_drift`` lines
     and raises ``UnitDriftError`` (fail fast — the caller claims no
     Issue). A failing install step propagates unchanged. No drift:
-    returns ``[]`` without touching anything.
+    returns ``[]`` without touching anything. A clean re-verify ends the
+    tick start's insights step like ``check_unit_drift`` does: a
+    never-enabled weekly insights schedule is enabled once (Issue #2642).
     """
     sched = sched or detect()
     repo_dir = Path(repo_dir)
