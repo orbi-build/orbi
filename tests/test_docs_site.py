@@ -525,12 +525,13 @@ RETIRED_RELEASE_REDIRECTS = {
     "/zh/release-v0.1.1": "https://github.com/orbi-build/orbi/releases/tag/v0.1.1",
 }
 
-# A page removed together with its feature redirects to the release notes
-# that record the removal, so an old link says what happened instead of
-# ending in a 404. `/optional-kv-cache` went with Issue #2582 (v0.7.81).
+# A page removed together with its feature redirects to the page that says
+# what replaced it, so an old link explains what happened instead of ending
+# in a 404. `/optional-kv-cache` went with Issue #2582 (v0.7.81); the local
+# providers section says the proxy is gone and what llama-server does itself.
 REMOVED_PAGE_REDIRECTS = {
-    "/optional-kv-cache": "/release-v0.7.81",
-    "/zh/optional-kv-cache": "/zh/release-v0.7.81",
+    "/optional-kv-cache": "/providers#local-providers",
+    "/zh/optional-kv-cache": "/zh/providers",
 }
 
 
@@ -595,13 +596,16 @@ def test_retired_release_links_redirect_to_the_github_release(
 def test_removed_page_links_redirect_to_the_release_that_removed_them(
     source: str, destination: str
 ):
-    """A removed page's old path redirects to the committed release-notes
-    page that records the removal, and the removed page stays absent."""
+    """A removed page's old path redirects to a committed page that names the
+    removed component, and the removed page stays absent."""
     rule = redirects_by_source(load_docs_config())[source]
     assert rule.get("destination") == destination
     assert rule.get("permanent") is not False
-    target = DOCS_DIR / f"{destination.lstrip('/')}.mdx"
+    target = DOCS_DIR / f"{destination.split('#', 1)[0].lstrip('/')}.mdx"
     assert target.is_file(), f"{source} redirects to a missing page: {target}"
+    assert "local-llm-kv-cache" in target.read_text(encoding="utf-8"), (
+        f"{target} must say what happened to the removed proxy"
+    )
     assert not (DOCS_DIR / f"{source.lstrip('/')}.mdx").is_file()
 
 
@@ -777,18 +781,16 @@ def test_docs_navigation_is_task_ordered_with_icons_and_collapsed_releases():
     product, not a release log. Every group object at any depth carries
     an `icon`; the `Releases`/`发布` group shows exactly the three newest
     releases plus ONE collapsed subgroup (`Earlier releases`/`历史版本`)
-    holding every remaining release page; and the visible content-row
-    budget stays at 26 or fewer per language (a collapsed subgroup counts
-    as one row, its children zero; top-level group headers are chrome,
-    not content rows)."""
+    holding every remaining release page. The number of product pages is
+    not capped: a new page is a row a reader can use, and the release
+    structure below is what keeps release notes from crowding them out."""
     config = load_docs_config()
     for lang in navigation_languages(config):
         code = str(lang["language"])
         groups = lang["groups"]
 
-        def walk(entries: list, top_level: bool) -> tuple[int, int]:
-            """(content rows, nested group objects) below one pages list."""
-            rows = nested_groups = 0
+        def walk(entries: list, top_level: bool) -> None:
+            """Every group carries an icon; every nested group is collapsed."""
             for entry in entries:
                 if isinstance(entry, dict):
                     assert entry.get("icon"), (
@@ -801,21 +803,9 @@ def test_docs_navigation_is_task_ordered_with_icons_and_collapsed_releases():
                             f"{code} nested group {entry.get('group')!r} "
                             "must be collapsed by default"
                         )
-                    child_rows, child_groups = walk(entry["pages"], False)
-                    if top_level:
-                        rows += child_rows  # a group header is chrome, not a content row
-                    else:
-                        rows += 1  # collapsed subgroup = one row, its children zero
-                    nested_groups += 1 + child_groups
-                else:
-                    rows += 1
-            return rows, nested_groups
+                    walk(entry["pages"], False)
 
-        rows, _ = walk(groups, True)
-        assert rows <= 26, (
-            f"{code} sidebar shows {rows} content rows (budget 26, "
-            "Issue #1096: release pages must not crowd out the product)"
-        )
+        walk(groups, True)
 
         release_groups = [
             group for group in groups

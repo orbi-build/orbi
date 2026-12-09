@@ -290,6 +290,8 @@ Workers AI 是托管服务：Cloudflare 提供推理服务和账号 Neurons 额�
 
 本地 OpenAI-compatible server 仍需要非空的 `apiKey` 字段才能通过 provider 形状校验；本地模板使用无秘密的 dummy 值 `local`。模型 id 必须与 server 宣告的 id 一致（llama.cpp 可用 `--alias` 设置）。
 
+旧版文档曾建议在 llama.cpp 前面再架一个 `local-llm-kv-cache` 代理。它已在 v0.7.81 移除，现在也不需要了：`llama-server` 自己会在主机内存里保留提示词缓存（`--cache-ram`），也能把槽位的缓存存到磁盘（`--slot-save-path`）。让 Orbi 直接连 `llama-server` 的端点即可。
+
 ### GitHub Models：免费原型额度历史快照
 
 本节记录 2026-09-04 时的 GitHub Models 原型配置。GitHub 官方 endpoint 当前返回退役响应（`410`）；GitHub Models 无法用于实时请求。模板仅保留作历史/参考用途，不应被当作可用 provider。此前的免费额度属于 GitHub Models 服务限制，不是 Orbi 或 Copilot 的额度。
