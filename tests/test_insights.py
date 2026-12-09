@@ -7,6 +7,7 @@ two recorded real answers (2026-12-06) as tool-call fixtures.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 from datetime import timedelta
 
@@ -407,6 +408,162 @@ def test_small_evidence_carries_the_full_diffs():
     )
     assert "FULL-DELIVERY-DIFF" in evidence
     assert "FULL-CHANGE-DIFF" in evidence
+
+
+def _oversized_delivery_repo(tmp_path):
+    """One delivery with 25 later changes, each carrying a long PR body.
+
+    The full evidence is several times `MAX_EVIDENCE_CHARS`, so the
+    delivery only fits a judgment split across sessions (Issue #2645).
+    """
+    count = 25
+    repo = init_repo(tmp_path / "oversized")
+    commit_file(repo, "big.txt", "base\n", "base", BASE_TIME)
+    delivery = commit_file(
+        repo, "big.txt",
+        "".join(f"delivery-{index:02d}\n" for index in range(count)),
+        "delivery", BASE_TIME + timedelta(days=1),
+    )
+    lines = [f"delivery-{index:02d}" for index in range(count)]
+    commit_prs = {}
+    change_ids = []
+    for index in range(count):
+        lines[index] = f"changed-{index:02d}"
+        later = commit_file(
+            repo, "big.txt", "".join(f"{line}\n" for line in lines),
+            f"later {index}",
+            BASE_TIME + timedelta(days=1, minutes=30 * (index + 1)),
+        )
+        number = 200 + index
+        commit_prs[later] = [{
+            "number": number, "title": f"Later change {index}",
+            "body": f"long-body-{index:02d} " + ("L" * 8000),
+        }]
+        change_ids.append(str(number))
+    pr = delivery_pr(100, 100, delivery, BASE_TIME + timedelta(days=1))
+    return repo, pr, commit_prs, change_ids
+
+
+def _answer_every_change_shown(issue, context):
+    """A judge stub that answers exactly the changes in one session."""
+    return {"verdicts": [{
+        "change": change_id, "category": "evolution",
+        "reason": "An ordinary improvement.",
+    } for change_id in re.findall(
+        r"^# Later change (\S+)$", context, re.MULTILINE,
+    )]}
+
+
+def _install_oversized(monkeypatch, tmp_path):
+    repo, pr, commit_prs, change_ids = _oversized_delivery_repo(tmp_path)
+    install_gh(
+        monkeypatch, pull_requests=[pr],
+        issues={100: {
+            "number": 100, "title": "Ticket", "body": "Do the thing.",
+            "url": f"https://github.com/{REPO}/issues/100",
+        }},
+        commit_prs=commit_prs,
+    )
+    calls = []
+    install_judgment(
+        monkeypatch, {}, calls=calls, verdicts_for=_answer_every_change_shown,
+    )
+    return config_for(repo, tmp_path), calls, change_ids
+
+
+def test_every_later_change_reaches_a_session_within_the_budget(
+        monkeypatch, tmp_path):
+    """Acceptance of Issue #2645: split, never drop a change."""
+    config, calls, change_ids = _install_oversized(monkeypatch, tmp_path)
+
+    insights.run_insights(config, repo=REPO, now=NOW, dry_run=True)
+
+    contexts = [call[3]["context"] for call in calls]
+    assert len(contexts) > 1
+    assert all(
+        len(context) <= insights.MAX_EVIDENCE_CHARS for context in contexts
+    )
+    evidence = "\n\n".join(contexts)
+    for index, change_id in enumerate(change_ids):
+        assert f"# Later change {change_id}" in evidence
+        # The touched hunk: the delivery line this change rewrote.
+        assert f"-delivery-{index:02d}" in evidence
+    # Each change is answered by the session that saw it, so no change id
+    # is shown twice across sessions.
+    shown = re.findall(r"^# Later change (\S+)$", evidence, re.MULTILINE)
+    assert shown == change_ids
+
+
+def test_an_oversized_delivery_is_judged_with_one_verdict_per_change(
+        monkeypatch, tmp_path):
+    """Acceptance of Issue #2645: several sessions, one ordered judgment."""
+    config, calls, change_ids = _install_oversized(monkeypatch, tmp_path)
+
+    result = insights.run_insights(config, repo=REPO, now=NOW, dry_run=True)
+
+    report = result["deliveries"][0]
+    assert report["judgment"] == "judged"
+    assert [change["change"] for change in report["changes"]] == change_ids
+    assert all(
+        change["category"] == "evolution" for change in report["changes"]
+    )
+    assert len(calls) > 1
+
+
+def _one_huge_hunk_repo(tmp_path):
+    """One later change whose touched hunk alone exceeds a small budget."""
+    repo = init_repo(tmp_path / "hunk")
+    commit_file(repo, "big.txt", "base\n", "base", BASE_TIME)
+    delivery = commit_file(
+        repo, "big.txt",
+        "".join(f"delivery-{index:03d}\n" for index in range(200)),
+        "delivery", BASE_TIME + timedelta(days=1),
+    )
+    later = commit_file(
+        repo, "big.txt",
+        "".join(f"changed-{index:03d}\n" for index in range(200)),
+        "rewrite every line", BASE_TIME + timedelta(days=2),
+    )
+    pr = delivery_pr(100, 100, delivery, BASE_TIME + timedelta(days=1))
+    commit_prs = {later: [{
+        "number": 200, "title": "Rewrite every line",
+        "body": "long-body-marker " + ("L" * 5000),
+    }]}
+    return repo, pr, commit_prs
+
+
+def test_a_change_larger_than_the_budget_keeps_its_id_and_hunk(
+        monkeypatch, tmp_path):
+    """Its PR text is cut before its hunk; its id is never dropped."""
+    repo, pr, commit_prs = _one_huge_hunk_repo(tmp_path)
+    install_gh(
+        monkeypatch, pull_requests=[pr],
+        issues={100: {
+            "number": 100, "title": "Ticket", "body": "Do the thing.",
+            "url": f"https://github.com/{REPO}/issues/100",
+        }},
+        commit_prs=commit_prs,
+    )
+    calls = []
+    install_judgment(
+        monkeypatch, {}, calls=calls, verdicts_for=_answer_every_change_shown,
+    )
+
+    result = insights.run_insights(
+        config_for(repo, tmp_path), repo=REPO, now=NOW,
+        max_evidence_chars=1000, dry_run=True,
+    )
+
+    assert result["deliveries"][0]["judgment"] == "judged"
+    context = calls[0][3]["context"]
+    assert "# Later change 200" in context
+    assert "-delivery-000" in context
+    assert "long-body-marker" not in context
+    assert len(context) <= 1000
+
+
+def test_evidence_batches_without_changes_start_no_session():
+    assert insights.evidence_batches("issue", "D", []) == []
 
 
 def test_dry_run_records_no_github_write_command(monkeypatch, tmp_path):
