@@ -23,8 +23,8 @@ from fakes.draft import (
 )
 from fakes.github import FakeGh
 from fakes.insights import (
-    BASE_TIME, REPO, commit_file, freeze_clock, init_repo, install_github,
-    install_judgment,
+    BASE_TIME, REPO, commit_file, freeze_clock, git, init_repo,
+    install_github, install_judgment, stamp,
 )
 from orbi import config as config_domain
 from orbi import delivery_labels, draft_marker, insights, insights_proposal
@@ -93,6 +93,73 @@ def build_repository(tmp_path, deliveries=4):
     return repo, gh, verdicts
 
 
+# The one later change that reworks every delivery of the fixture below.
+SHARED_CHANGE = 611
+
+
+def build_shared_change_repository(tmp_path, deliveries=3):
+    """Deliveries reworked by the SAME later change (one PR, one event).
+
+    Delivery `i` is PR `i01` closing Issue `i00`, and ONE later change
+    (PR 611) reworks every delivery's file. The judge answers each delivery
+    once for that change, so the grouping session sees one verdict per
+    delivery and all of them name change 611 (Issue #2646).
+    """
+    repo = init_repo(tmp_path / "repo")
+    commit_file(repo, "readme.txt", "base\n", "base", BASE_TIME)
+    gh = FakeGh(REPO)
+    verdicts: dict[int, dict] = {}
+    for index in range(1, deliveries + 1):
+        name = f"file{index}.txt"
+        commit_file(repo, name, "v1\n", f"base {index}", BASE_TIME)
+        merged_at = BASE_TIME + timedelta(days=index)
+        delivery = commit_file(
+            repo, name, f"d{index}-one\nd{index}-two\n",
+            f"delivery {index}", merged_at,
+        )
+        issue = index * 100
+        gh.add_pr(
+            index * 100 + 1,
+            head=f"orbi/{REPO.replace('/', '-')}-issue-{issue}",
+            state="MERGED",
+            url=f"https://github.com/{REPO}/pull/{index * 100 + 1}",
+            merged_at=merged_at.isoformat(), merge_commit=delivery,
+            closing_issues=(issue,), commits=(delivery,),
+            title=f"Delivery {index}", body=f"Delivery body {index}",
+        )
+        gh.add_issue(
+            issue, title=f"Ticket {index}", body=f"Ticket body {index}",
+        )
+        verdicts[issue] = {"verdicts": [{
+            "change": str(SHARED_CHANGE), "category": "spec_gap",
+            "reason": f"Delivery {index} was reworked by change 611.",
+            "root_cause": "edge_case",
+            "ticket_quote": f"Ticket body {index}",
+            "rule_suggestion": "State the rule of the class.",
+        }]}
+    # ONE commit touching every delivery's file, closed by ONE PR.
+    for index in range(1, deliveries + 1):
+        (repo / f"file{index}.txt").write_text(
+            f"fixed-{index}\nd{index}-two\n", encoding="utf-8",
+        )
+    git(repo, "add", ".")
+    git(repo, "commit", "-m", "shared fix",
+        env=stamp(BASE_TIME + timedelta(days=6)))
+    git(repo, "push", "--quiet", "origin", "main")
+    gh.add_commit_pull_request(
+        git(repo, "rev-parse", "HEAD"), SHARED_CHANGE,
+        title="Cross-cutting fix", body="One fix for every delivery.",
+    )
+    # The change's own PR is not a delivery: its branch is no delivery
+    # branch, so only the later-change reads see it.
+    gh.add_pr(
+        SHARED_CHANGE, head="labels/fix", state="MERGED",
+        merged_at=(BASE_TIME + timedelta(days=6)).isoformat(),
+        title="Cross-cutting fix", body="One fix for every delivery.",
+    )
+    return repo, gh, verdicts
+
+
 def marked_issue(gh, number, key, *, state="open",
                  title="Earlier proposal", body="Earlier text"):
     """One Issue THIS runner created, recognised by its marker."""
@@ -130,6 +197,23 @@ WRITE_VERBS = frozenset({"create", "edit", "reopen", "close", "comment"})
 def record_writes(gh):
     """The gh argv that change GitHub state, in call order."""
     return [c for c in gh.commands if c[:2] == ["gh", "issue"] and c[2] in WRITE_VERBS]
+
+
+@pytest.fixture
+def one_change_world(monkeypatch, tmp_path):
+    """The fixture where ONE later change reworked three deliveries."""
+    repo, gh, verdicts = build_shared_change_repository(tmp_path)
+    install_github(monkeypatch, gh)
+    stop_repo_view(monkeypatch)
+    sessions = install_sessions(monkeypatch)
+    judge_passing(monkeypatch)
+    grouping: dict = {"groups": []}
+    install_judgment(monkeypatch, verdicts, grouping=grouping)
+    return SimpleNamespace(
+        repo=repo, gh=gh, verdicts=verdicts, sessions=sessions,
+        grouping=grouping, config=config_for(repo, tmp_path),
+        tmp_path=tmp_path,
+    )
 
 
 @pytest.fixture
@@ -216,11 +300,11 @@ def test_only_the_two_proposal_categories_become_grouping_input():
 
 def test_a_group_counts_only_across_two_different_deliveries():
     verdicts = [
-        {"id": "1:1", "pr": 1, "category": "spec_gap"},
-        {"id": "1:2", "pr": 1, "category": "spec_gap"},
-        {"id": "2:3", "pr": 2, "category": "delivery_defect"},
-        {"id": "3:4", "pr": 3, "category": "spec_gap"},
-        {"id": "4:5", "pr": 4, "category": "spec_gap"},
+        {"id": "1:1", "pr": 1, "change": "1", "category": "spec_gap"},
+        {"id": "1:2", "pr": 1, "change": "2", "category": "spec_gap"},
+        {"id": "2:3", "pr": 2, "change": "3", "category": "delivery_defect"},
+        {"id": "3:4", "pr": 3, "change": "4", "category": "spec_gap"},
+        {"id": "4:5", "pr": 4, "change": "5", "category": "spec_gap"},
     ]
     groups = [
         {"cause": "a", "category": "spec_gap", "why": "w",
@@ -243,6 +327,78 @@ def test_a_group_counts_only_across_two_different_deliveries():
     # A covered cause never becomes a proposal, whatever it spans.
     covered = insights_proposal.classify([groups[2] | {"verdicts": ["2:3", "3:4"]}], verdicts)
     assert covered[0]["status"] == insights_proposal.STATUS_COVERED
+
+
+def _change_verdict(pr, change):
+    """One proposal verdict of delivery `pr` reworked by later change `change`."""
+    return {"id": f"{pr}:{change}", "pr": pr, "change": str(change),
+            "category": "spec_gap"}
+
+
+def _one_group(cause, *verdict_ids, covered_by=None):
+    return {"cause": cause, "category": "spec_gap", "why": "w",
+            "verdicts": list(verdict_ids), "covered_by": covered_by}
+
+
+def test_a_group_of_one_change_across_deliveries_stays_a_single_occurrence():
+    """Issue #2646 acceptance 1: one later change is ONE event.
+
+    PR #2428 (#2608's dry run) was judged once per delivery it touched, so
+    three verdicts of that ONE change looked like three deliveries and
+    became a proposal. The engine counts the changes from the evidence
+    too: one change is one occurrence, however many deliveries it spans.
+    """
+    verdicts = [
+        _change_verdict(2202, 2428),
+        _change_verdict(2292, 2428),
+        _change_verdict(2390, 2428),
+    ]
+    decisions = insights_proposal.classify(
+        [_one_group("labels", "2202:2428", "2292:2428", "2390:2428")],
+        verdicts,
+    )
+    decision, = decisions
+    assert decision["deliveries"] == [2202, 2292, 2390]
+    assert decision["status"] == insights_proposal.STATUS_SINGLE
+    assert insights_proposal.counted(decisions) == []
+
+
+def test_a_group_counts_across_two_different_changes_of_two_deliveries():
+    """Issue #2646 acceptance 2: two changes across two deliveries count."""
+    verdicts = [
+        _change_verdict(1, 9),
+        _change_verdict(2, 8),
+        _change_verdict(3, 9),
+    ]
+    decisions = insights_proposal.classify(
+        [_one_group("c", "1:9", "2:8", "3:9")], verdicts,
+    )
+    decision, = decisions
+    assert decision["status"] == insights_proposal.STATUS_COUNTED
+    assert insights_proposal.counted(decisions) == [decision]
+
+
+def test_two_changes_of_one_delivery_stay_a_single_occurrence():
+    """Issue #2646 acceptance 3: two changes of ONE delivery is one event."""
+    verdicts = [_change_verdict(1, 8), _change_verdict(1, 9)]
+    decision, = insights_proposal.classify(
+        [_one_group("c", "1:8", "1:9")], verdicts,
+    )
+    assert decision["deliveries"] == [1]
+    assert decision["status"] == insights_proposal.STATUS_SINGLE
+
+
+def test_a_covered_group_stays_covered_whatever_its_changes():
+    """Issue #2646 acceptance 4: covered wins over the counting rule."""
+    verdicts = [
+        _change_verdict(1, 9), _change_verdict(2, 9), _change_verdict(3, 9),
+    ]
+    decision, = insights_proposal.classify(
+        [_one_group("c", "1:9", "2:9", "3:9", covered_by=900)], verdicts,
+    )
+    assert decision["status"] == insights_proposal.STATUS_COVERED
+    assert decision["covered_by"] == 900
+    assert insights_proposal.counted([decision]) == []
 
 
 def test_counted_sorts_the_most_deliveries_first():
@@ -735,6 +891,45 @@ def test_a_shared_cause_files_one_proposal_under_the_week_report(world):
     assert statuses["alpha"] == insights_proposal.STATUS_FILED
     assert statuses["single"] == insights_proposal.STATUS_SINGLE
     assert statuses["covered"] == insights_proposal.STATUS_COVERED
+
+
+def test_one_change_across_three_deliveries_is_a_single_occurrence(
+    one_change_world,
+):
+    """Issue #2646 acceptance 1, end to end: no proposal for one event.
+
+    PR 611 is ONE cross-cutting change; the judge answered each of the
+    three deliveries it touched, so the grouping session receives three
+    verdicts that all name change 611. Counting deliveries alone files a
+    proposal here. The report a maintainer opens lists the group as a
+    single occurrence instead, with its three delivery -> change lines.
+    """
+    world = one_change_world
+    marked_issue(world.gh, 900, insights_proposal.report_key(WEEK),
+                 title="Orbi insights report for the week")
+    world.grouping["groups"] = [
+        counted_group("labels", "101:611", "201:611", "301:611"),
+    ]
+
+    result = insights.run_insights(world.config, repo=REPO, now=NOW)
+
+    assert proposals(world.gh) == []
+    assert result["proposals"] == []
+    # No drafting round was started for the single occurrence.
+    assert world.sessions.calls == []
+    decision, = result["groups"]
+    assert decision["deliveries"] == [101, 201, 301]
+    assert decision["status"] == insights_proposal.STATUS_SINGLE
+    body = world.gh.issues[900]["body"]
+    recurring, singles = body.split("## Single occurrences")
+    # The recurring section states, in the existing words, that there is
+    # none -- the report wording for a single occurrence is unchanged.
+    assert "- none" in recurring
+    assert "→ #" not in recurring
+    for delivery in (101, 201, 301):
+        assert f"https://github.com/{REPO}/pull/{delivery}" in singles
+    assert f"https://github.com/{REPO}/pull/{SHARED_CHANGE}" in singles
+    assert result["counts"]["spec_gap"] == 3
 
 
 def test_the_filed_report_issue_reads_like_the_design(world):

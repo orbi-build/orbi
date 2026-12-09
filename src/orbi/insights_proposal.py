@@ -1,12 +1,15 @@
 """The insights proposals and the week's report Epic (Issue #2608).
 
 `orbi insights` turns a cause the verdicts share across at least 2
-different deliveries into ONE proposal Issue under the week's report
-Epic, so a maintainer accepts the improvement by adding the dispatch
-label. This module owns the deterministic half: the ISO week key, the
-markers that make a re-run find its own report and proposals, the reading
-of a model group back into its deliveries, the drafting request handed to
-`orbi draft` (`draft.run_round`), the filing and the report body.
+different deliveries AND at least 2 different later changes into ONE
+proposal Issue under the week's report Epic, so a maintainer accepts the
+improvement by adding the dispatch label. One later change is judged once
+per delivery whose lines it touched, so a single cross-cutting change is
+ONE occurrence, never a recurrence (Issue #2646). This module owns the
+deterministic half: the ISO week key, the markers that make a re-run find
+its own report and proposals, the reading of a model group back into its
+deliveries, the drafting request handed to `orbi draft`
+(`draft.run_round`), the filing and the report body.
 
 Filing deliberately does NOT ride `orbi draft`'s creation path
 (`draft._queue_positions` -> `split_apply.process_child`): that path adds
@@ -234,10 +237,13 @@ def proposal_verdicts(reports: list[dict]) -> list[dict]:
 def classify(groups: list[dict], verdicts: list[dict]) -> list[dict]:
     """One decision per group, plus one per verdict no group named.
 
-    A group counts only when it spans 2 or more DIFFERENT deliveries: the
-    engine counts them from the evidence, never from the model's answer. A
-    covered cause and a single occurrence are decided here too, so the
-    report states every verdict's outcome.
+    A group counts only when it spans 2 or more DIFFERENT deliveries AND 2
+    or more DIFFERENT later changes: the engine counts both from the
+    evidence, never from the model's answer. One later change is judged
+    once per delivery whose lines it touched, so a single cross-cutting
+    change is ONE occurrence however many deliveries it spans (Issue
+    #2646). A covered cause and a single occurrence are decided here too,
+    so the report states every verdict's outcome.
     """
     by_id = {verdict["id"]: verdict for verdict in verdicts}
     named: set[str] = set()
@@ -246,9 +252,10 @@ def classify(groups: list[dict], verdicts: list[dict]) -> list[dict]:
         items = [by_id[verdict_id] for verdict_id in group["verdicts"]]
         named.update(group["verdicts"])
         deliveries = sorted({item["pr"] for item in items})
+        changes = {item["change"] for item in items}
         if group["covered_by"] is not None:
             status = STATUS_COVERED
-        elif len(deliveries) < 2:
+        elif len(deliveries) < 2 or len(changes) < 2:
             status = STATUS_SINGLE
         else:
             status = STATUS_COUNTED

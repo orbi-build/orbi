@@ -13,7 +13,7 @@ It has been available since v0.7.83. The weekly timer and the `insights_timer` k
 1. **Pick the deliveries.** Orbi deliveries merged in the last 4 weeks that are at least 14 days old. Younger deliveries have not had time to be reworked.
 2. **Find rework.** With git only, Orbi looks for later first-parent changes on the base branch that rewrite the lines a delivery wrote.
 3. **Judge why.** The review model reads each reworked delivery once and files it under one cause category. The verdict is cached in `<deploy_home>/.orbi/insights/`, so a later run does not judge the same delivery again.
-4. **Group and propose.** One grouping session collects the verdicts that share a cause. A cause that reworked at least 2 different deliveries becomes one drafted proposal Issue. At most 3 proposals are filed per week.
+4. **Group and propose.** One grouping session collects the verdicts that share a cause. A cause that reworked at least 2 different deliveries in at least 2 different later changes becomes one drafted proposal Issue; one later change that was judged once per delivery it touched is still one occurrence. At most 3 proposals are filed per week.
 5. **Report.** The proposals hang under the week's report Issue, titled `Orbi delivery review: <Monday> – <Sunday>`.
 
 `--dry-run` stops after step 3. It reads and judges, and writes nothing to GitHub.
