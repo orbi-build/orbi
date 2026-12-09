@@ -42,6 +42,10 @@ from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 from orbi import installed_units
+from orbi.insights_timer import (
+    disabled_insights_entries, ensure_insights_timer,
+    insights_enabled_marker, mark_insights_enabled, remove_insights_units,
+)
 from orbi.journal import event, quote_value
 from orbi.scheduler_units import (
     MAX_RUNNER_INSTANCES,
@@ -136,6 +140,17 @@ class Scheduler(Protocol):
     def insights_status(self, run_command,
                         unit_name: str | None = None) -> dict:
         """The weekly insights timer's state: unit, enabled, active, next."""
+
+    def enable_insights_timer(self, run_command, installed_dir: Path,
+                              unit_name: str | None = None) -> bool:
+        """Enable the installed weekly insights schedule once.
+
+        Tick-start upgrade path (Issue #2642): the config asks for the
+        weekly run and Orbi has not enabled it on this deployment yet.
+        Returns True when it issued the enable, False when there is no
+        installed schedule to enable or the platform holds an explicit
+        operator disable. Never starts, stops or restarts a Runner.
+        """
 
     def service_instances(self, unit_name: str | None,
                           count: int) -> tuple[str, ...]:
@@ -355,26 +370,10 @@ def unit_status(repo_dir: Path, installed_dir: Path,
                 repo_sha, installed_sha, installed_path),
         })
     if not insights:
-        # The config turns the weekly insights run off: a unit a previous
-        # config installed is drift (repo_sha None — this deployment
-        # manages no template for it), so the pre-start self-heal and
-        # ``orbi install-units`` remove it instead of leaving a weekly run
-        # nobody asked for.
-        for template_name, name in sched.insights_pairs(unit_name):
-            installed_path = installed_dir / name
-            if not installed_path.is_file():
-                continue
-            entries.append({
-                "unit": name,
-                "repo_path": (
-                    repo_template_dir(repo_dir, sched) / template_name
-                ),
-                "installed_path": installed_path,
-                "repo_sha256": None,
-                "installed_sha256": sched.installed_sha(installed_path),
-                "missing": False,
-                "drifted": True,
-            })
+        # A switched-off config treats a previously installed insights unit
+        # as drift, so the self-heal and ``orbi install-units`` remove it.
+        entries.extend(disabled_insights_entries(
+            sched, repo_dir, installed_dir, unit_name))
     return entries
 
 
@@ -420,7 +419,8 @@ def check_unit_drift(repo_dir: Path,
                      unit_name: str | None = None, *,
                      max_concurrency: int = 1,
                      insights: bool = True,
-                     sched: Scheduler | None = None) -> None:
+                     sched: Scheduler | None = None,
+                     run_command=None) -> None:
     """Pre-start deployment check.
 
     Compares the managed installed units against the repo templates.
@@ -428,6 +428,9 @@ def check_unit_drift(repo_dir: Path,
     structured ``unit_drift`` line per drifted unit and raises
     ``UnitDriftError`` — the caller fails fast and claims no Issue
     until the units are synced with the idempotent install command.
+    A caller that passes ``run_command`` is the tick start: on the clean
+    branch it then enables a never-enabled weekly insights schedule once
+    (Issue #2642, :func:`orbi.insights_timer.ensure_insights_timer`).
     """
     sched = sched or detect()
     if installed_dir is None:
@@ -438,31 +441,17 @@ def check_unit_drift(repo_dir: Path,
     lines = drift_lines(status)
     if not lines:
         event("unit_drift", result="clean", installed_dir=installed_dir)
+        if run_command is not None:
+            ensure_insights_timer(
+                installed_dir, unit_name, run_command=run_command,
+                insights=insights, sched=sched,
+            )
         return
     _log_drifted_units(status)
     raise UnitDriftError(
         f"installed {sched.display} units have drifted from the repo "
         f"templates; sync with: {FIX_COMMAND}\n" + "\n".join(lines)
     )
-
-
-def remove_insights_units(sched: Scheduler, installed_dir: Path,
-                          unit_name: str | None) -> list[str]:
-    """Remove the managed insights units the config switched off.
-
-    Only the managed insights files are touched (a user's own unit is not
-    Orbi's state, Issue #2067), and only after ``activate_instances``
-    disabled the timer — a removed unit file leaves no weekly run behind.
-    Idempotent: a deployment without those files removes nothing.
-    """
-    installed_dir = Path(installed_dir)
-    removed: list[str] = []
-    for _, name in sched.insights_pairs(unit_name):
-        path = installed_dir / name
-        if path.is_file():
-            path.unlink()
-            removed.append(name)
-    return removed
 
 
 def install_units(repo_dir: Path, installed_dir: Path | None = None,
@@ -532,6 +521,8 @@ def install_units(repo_dir: Path, installed_dir: Path | None = None,
     removed = remove_insights_units(sched, installed_dir, unit_name) if (
         not insights
     ) else []
+    if enable and insights:
+        mark_insights_enabled(installed_dir, unit_name)
     commit = run_command(["git", "rev-parse", "HEAD"], cwd=repo_dir)
     units = {
         name: {
@@ -577,7 +568,9 @@ def sync_drifted_units(repo_dir: Path,
     drifted after the sync: logs the structured ``unit_drift`` lines
     and raises ``UnitDriftError`` (fail fast — the caller claims no
     Issue). A failing install step propagates unchanged. No drift:
-    returns ``[]`` without touching anything.
+    returns ``[]`` without touching anything. A clean re-verify ends the
+    tick start's insights step like ``check_unit_drift`` does: a
+    never-enabled weekly insights schedule is enabled once (Issue #2642).
     """
     sched = sched or detect()
     repo_dir = Path(repo_dir)
@@ -605,6 +598,10 @@ def sync_drifted_units(repo_dir: Path,
             f"pre-start sync; sync with: {FIX_COMMAND}\n"
             + "\n".join(lines)
         )
+    ensure_insights_timer(
+        installed_dir, unit_name, run_command=run_command,
+        insights=insights, sched=sched,
+    )
     report: list[dict] = []
     for entry_before, entry_after in zip(before, after):
         event(

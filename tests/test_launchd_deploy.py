@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from orbi import launchd_deploy, scheduler
-from tests.fakes.launchd import FakeLaunchd
+from tests.fakes.launchd import FakeLaunchd, launchd_uid
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -747,10 +747,11 @@ def test_insights_status_reports_the_agent_of_this_deployment(monkeypatch):
 def test_self_heal_reloads_the_insights_agent_without_enabling_it(
     monkeypatch, tmp_path,
 ):
-    """The pre-start self-heal (``enable=False``) still re-reads a
+    """The pre-start self-heal hook (``enable=False``) still re-reads a
     rewritten plist (bootout + bootstrap of an IDLE job) but never runs
-    ``launchctl enable``: the config's OFF is applied, the operator's
-    disabled state is not overridden (Issue #1364)."""
+    ``launchctl enable``: the operator's disabled state is not overridden
+    (Issue #1364). The tick-start activation is the separate step that
+    enables a never-enabled agent once (Issue #2642)."""
     monkeypatch.setattr(launchd_deploy.os, "getuid", lambda: 501)
     sched = launchd_deploy.LaunchdScheduler()
     plist = tmp_path / launchd_deploy.insights_plist_name(None)
@@ -770,14 +771,22 @@ def test_self_heal_reloads_the_insights_agent_without_enabling_it(
         for command in fake.commands
     )
 
-    # Not loaded at all (the operator unloaded it): the self-heal never
-    # bootstraps it back.
+    # Not loaded, no disabled record (never enabled): the self-heal hook
+    # itself never bootstraps it back; the tick-start activation is the
+    # step that enables it once (Issue #2642).
     fake = FakeLaunchd()
     sched.activate_instances(
         fake, tmp_path, None, max_concurrency=1, enable=False,
     )
     assert not any(
         len(command) > 1 and command[1] in ("enable", "bootstrap")
+        for command in fake.commands
+    )
+    assert scheduler.ensure_insights_timer(
+        tmp_path, run_command=fake, sched=sched,
+    ) is True
+    assert any(
+        len(command) > 1 and command[1] == "bootstrap"
         for command in fake.commands
     )
 
@@ -837,3 +846,107 @@ def test_unmanaged_entries_never_list_the_managed_insights_plist(tmp_path):
         plistlib.dumps({"Label": "org.orbi.website.insights"}),
     )
     assert sched.unmanaged_entries(tmp_path) == []
+
+# --- tick-start insights activation (Issue #2642) ---------------------------
+
+
+def test_tick_start_enables_and_bootstraps_an_installed_insights_agent(
+    launchd_uid, tmp_path,
+):
+    """Acceptance 3a: a plist installed but never loaded, with no disabled
+    record, is enabled and bootstrapped by the tick start."""
+    sched = launchd_deploy.LaunchdScheduler()
+    installed = tmp_path / "LaunchAgents"
+    installed.mkdir()
+    plist = installed / launchd_deploy.insights_plist_name(None)
+    plist.write_bytes(plistlib.dumps({"Label": "org.orbi.insights"}))
+    fake = FakeLaunchd()
+
+    assert scheduler.ensure_insights_timer(
+        installed, run_command=fake, sched=sched,
+    ) is True
+    assert [
+        "launchctl", "enable", "gui/501/org.orbi.insights",
+    ] in fake.commands
+    assert [
+        "launchctl", "bootstrap", "gui/501", str(plist),
+    ] in fake.commands
+    assert fake.state["org.orbi.insights"] == "not running"
+    assert scheduler.insights_enabled_marker(installed, None).is_file()
+
+    # Orbi enabled it once; the operator then runs `launchctl disable`
+    # and later tick starts leave it alone (Issue #2642).
+    fake.disabled.add("org.orbi.insights")
+    fake.commands.clear()
+    assert scheduler.ensure_insights_timer(
+        installed, run_command=fake, sched=sched,
+    ) is False
+    assert fake.commands == []
+
+
+def test_tick_start_keeps_an_operator_disabled_insights_agent_off(
+    launchd_uid, tmp_path,
+):
+    """Acceptance 3b/4: launchd's persistent disabled record is an
+    explicit operator disable — the tick start leaves it alone."""
+    sched = launchd_deploy.LaunchdScheduler()
+    installed = tmp_path / "LaunchAgents"
+    installed.mkdir()
+    plist = installed / launchd_deploy.insights_plist_name(None)
+    plist.write_bytes(plistlib.dumps({"Label": "org.orbi.insights"}))
+    fake = FakeLaunchd()
+    fake.disabled.add("org.orbi.insights")
+
+    assert scheduler.ensure_insights_timer(
+        installed, run_command=fake, sched=sched,
+    ) is False
+    assert not any(
+        len(command) > 1 and command[1] in ("enable", "bootstrap")
+        for command in fake.commands
+    )
+    assert "org.orbi.insights" in fake.disabled
+    assert not scheduler.insights_enabled_marker(installed, None).exists()
+
+
+def test_two_deployments_in_one_launch_agents_dir_enable_their_own_agent(
+    launchd_uid, tmp_path,
+):
+    """Acceptance 5 on launchd: two `unit_name` deployments in one
+    LaunchAgents directory enable (and later keep disabled) their own
+    agent only."""
+    sched = launchd_deploy.LaunchdScheduler()
+    installed = tmp_path / "LaunchAgents"
+    installed.mkdir()
+    for unit_name in ("alpha", "beta"):
+        label = launchd_deploy.insights_label(unit_name)
+        (installed / launchd_deploy.insights_plist_name(unit_name)).write_bytes(
+            plistlib.dumps({"Label": label}),
+        )
+    fake = FakeLaunchd()
+
+    assert scheduler.ensure_insights_timer(
+        installed, unit_name="alpha", run_command=fake, sched=sched,
+    ) is True
+    assert scheduler.ensure_insights_timer(
+        installed, unit_name="beta", run_command=fake, sched=sched,
+    ) is True
+    assert [
+        "launchctl", "enable", "gui/501/org.orbi.alpha.insights",
+    ] in fake.commands
+    assert [
+        "launchctl", "enable", "gui/501/org.orbi.beta.insights",
+    ] in fake.commands
+    # The operator disabled alpha's agent: beta's own record is untouched.
+    fake.disabled.add("org.orbi.alpha.insights")
+    fake.commands.clear()
+    assert scheduler.ensure_insights_timer(
+        installed, unit_name="alpha", run_command=fake, sched=sched,
+    ) is False
+    assert scheduler.ensure_insights_timer(
+        installed, unit_name="beta", run_command=fake, sched=sched,
+    ) is False
+    assert fake.commands == []
+    assert scheduler.insights_enabled_marker(
+        installed, "alpha",
+    ).is_file()
+    assert scheduler.insights_enabled_marker(installed, "beta").is_file()

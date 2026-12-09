@@ -36,6 +36,8 @@ from tests.fakes.bootstrap_preflight import (
     _providers_config,
     _user_agent_dir,
     _user_settings,
+    stub_delivery_claim,
+    wire_real_unit_preflight,
 )
 from tests.fakes.github import install_absent_repo_policy
 from tests.test_bootstrap_runner_main import _write_prompts
@@ -1963,11 +1965,12 @@ def test_main_unit_drift_auto_syncs_and_proceeds_to_claim(
     with caplog.at_level("INFO"):
         assert runner.main(["--config", str(config)]) == 0
     # The self-heal only re-reads the rewritten units (enable=False):
-    # the read-only FragmentPath probe plus exactly one daemon-reload,
-    # no enable/disable, no service command.
+    # the read-only FragmentPath probe plus exactly one daemon-reload, and
+    # then the tick start enables the weekly insights timer ONCE
+    # (Issue #2642) — no Runner timer is enabled and no service is touched.
     assert [command[2] for command in calls
             if command[:2] == ["systemctl", "--user"]] == [
-        "show", "daemon-reload",
+        "show", "daemon-reload", "enable",
     ]
     # The repo template won: the installed unit matches it again.
     status = scheduler.unit_status(repo, installed)
@@ -2036,6 +2039,10 @@ def test_main_unit_drift_clean_proceeds_to_claim(monkeypatch, tmp_path,
     monkeypatch.setattr(
         runner, "check_unit_drift", scheduler.check_unit_drift,
     )
+    # The clean tick start now also enables the weekly insights timer
+    # (Issue #2642); record the scheduler commands so this scene never
+    # depends on the host's own systemd session.
+    _fake_preflight_run(monkeypatch, installed)
     _write_prompts(tmp_path)
     config = tmp_path / "orbi.toml"
     config.write_text(
@@ -2051,6 +2058,72 @@ def test_main_unit_drift_clean_proceeds_to_claim(monkeypatch, tmp_path,
     assert "unit_drift result=clean" in caplog.text
     # The slot was taken AFTER the preflight passed.
     assert (repo / ".orbi" / "slots" / "slot-1").exists()
+
+
+@_unit_drift_systemd
+def test_main_tick_start_installs_and_enables_a_missing_insights_timer(
+    monkeypatch, tmp_path,
+):
+    """Issue #2642 acceptance 1: an upgraded deployment whose units
+    predate the weekly timer ends the tick start with it installed and
+    enabled — no `orbi setup`."""
+    from orbi import scheduler, systemd_deploy
+
+    repo, installed = _drift_world(tmp_path, drift=False)
+    for name in systemd_deploy.INSIGHTS_UNIT_NAMES:
+        (installed / name).unlink()
+    monkeypatch.setenv("ORBI_UNIT_DIR", str(installed))
+    wire_real_unit_preflight(monkeypatch)
+    calls = _fake_preflight_run(monkeypatch, installed)
+    _write_prompts(tmp_path)
+    config = tmp_path / "orbi.toml"
+    config.write_text(
+        f'source_repos = ["owner/repo"]\nrepo_dir = "{repo}"\n',
+        encoding="utf-8",
+    )
+    stub_delivery_claim(monkeypatch)
+    assert runner.main(["--config", str(config)]) == 0
+    for name in systemd_deploy.INSIGHTS_UNIT_NAMES:
+        assert (installed / name).is_file()
+    assert [
+        "systemctl", "--user", "enable", "--now", "orbi-insights@1.timer",
+    ] in calls
+    # No Runner service was started, stopped or restarted.
+    assert not any(
+        command[0:2] == ["systemctl", "--user"]
+        and command[2] in ("start", "stop", "restart", "try-restart")
+        for command in calls
+    )
+    assert scheduler.insights_enabled_marker(installed, None).is_file()
+
+
+@_unit_drift_systemd
+def test_main_tick_start_enables_an_installed_insights_timer_without_drift(
+    monkeypatch, tmp_path, caplog,
+):
+    """Issue #2642 acceptance 2: the timer file is current but not
+    enabled (v0.7.83-v0.7.87); no unit drifted, and the tick start still
+    enables it."""
+    repo, installed = _drift_world(tmp_path, drift=False)
+    monkeypatch.setenv("ORBI_UNIT_DIR", str(installed))
+    wire_real_unit_preflight(monkeypatch)
+    calls = _fake_preflight_run(monkeypatch, installed)
+    _write_prompts(tmp_path)
+    config = tmp_path / "orbi.toml"
+    config.write_text(
+        f'source_repos = ["owner/repo"]\nrepo_dir = "{repo}"\n',
+        encoding="utf-8",
+    )
+    stub_delivery_claim(monkeypatch)
+    with caplog.at_level("INFO"):
+        assert runner.main(["--config", str(config)]) == 0
+    assert [
+        "systemctl", "--user", "enable", "--now", "orbi-insights@1.timer",
+    ] in calls
+    # No unit file drifted: the enablement is the tick start's own step,
+    # not a side effect of the drift self-heal.
+    assert "unit_drift result=clean" in caplog.text
+    assert "unit_drift result=auto_synced" not in caplog.text
 
 
 def test_main_preflight_receives_the_configured_repo_dir(

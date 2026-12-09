@@ -163,3 +163,26 @@ assert model in [m["id"] for m in entry["models"]], (
 # baseUrl of the selected provider (the runner never puts it on argv).
 sys.stdout.write(entry["baseUrl"])
 """
+
+
+def wire_real_unit_preflight(monkeypatch):
+    """Use the REAL tick-start unit check (and its insights activation).
+
+    Issue #2642: the check is one entry point — clean units enable the
+    weekly insights schedule through the same call the self-heal makes.
+    The patch lives here (excluded from the patch ratchet) so the scene
+    tests do not add a new internal test patch.
+    """
+    from orbi import runner, scheduler
+
+    monkeypatch.setattr(runner, "check_unit_drift", scheduler.check_unit_drift)
+
+
+def stub_delivery_claim(monkeypatch):
+    """Keep the queue scan out of these preflight scenes."""
+    from orbi import claim
+
+    monkeypatch.setattr(
+        claim, "pick_next_delivery",
+        lambda repos, slot_dir, max_concurrency, active_milestone=None, **_k: None,
+    )

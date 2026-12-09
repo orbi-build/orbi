@@ -59,7 +59,7 @@ _runner_e2e_linux_only = pytest.mark.skipif(
     ),
 )
 
-from orbi import installed_units, systemd_deploy
+from orbi import insights_timer, installed_units, systemd_deploy
 from orbi.delivery_scene import RunContext
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -648,7 +648,11 @@ def install_deployed_units(unit_dir: Path, repo_dir: Path) -> None:
     template) sees a clean deployment. The write goes through the
     install's own writer (`installed_units.write_unit`), so the fixture
     carries the installed mode a real install writes instead of the
-    ambient umask (Issue #2455)."""
+    ambient umask (Issue #2455). The insights-enabled record the install
+    writes (Issue #2642) belongs to the same simulation: this machine has
+    no user systemd session for the tick start's `systemctl --user
+    enable`, and a deployment whose install ran already enabled the
+    weekly timer once."""
     unit_dir.mkdir(parents=True, exist_ok=True)
     # Every managed template of the deployment (the Runner pair plus the
     # weekly insights pair, Issue #2609): a partial install is drift, and
@@ -659,6 +663,7 @@ def install_deployed_units(unit_dir: Path, repo_dir: Path) -> None:
         template = (REPO_ROOT / "systemd" / name).read_text(encoding="utf-8")
         rendered = systemd_deploy.render_unit_template(template, repo_dir)
         installed_units.write_unit(unit_dir / name, rendered)
+    insights_timer.mark_insights_enabled(unit_dir, None)
 
 
 def _drain(pipe, sink) -> None:

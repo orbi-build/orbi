@@ -59,6 +59,6 @@ orbi insights --repo OWNER/REPO --json --config orbi.toml
 
 ## The weekly run
 
-`orbi setup` installs one weekly timer per deployment next to the Runner's own timers. It runs `orbi insights` on Monday at 04:00 local time; on Linux, a run missed while the machine was off catches up at the next start. Set `insights_timer = false` in `orbi.toml` and run `orbi setup` again to remove it. A deployment that existed before v0.7.83 gets the timer the first time `orbi setup` or `orbi install-units` runs after the upgrade.
+`orbi setup` installs one weekly timer per deployment next to the Runner's own timers. It runs `orbi insights` on Monday at 04:00 local time; on Linux, a run missed while the machine was off catches up at the next start. Set `insights_timer = false` in `orbi.toml` and run `orbi setup` again to remove it. A deployment that existed before v0.7.83 gets the timer at its first tick start after the upgrade — Orbi installs it and enables it once, so no `orbi setup` or `orbi install-units` run is needed (Issue #2642).
 
 Orbi Cloud runs the same review for hosted projects and shows the result on the project page; see [Delivery review](https://cloud-docs.orbi.build/status-page#delivery-review) in the Orbi Cloud documentation.
