@@ -4,7 +4,7 @@ sidebarTitle: "Delivery review"
 description: "How does Orbi find deliveries that were changed again after merge, judge why, and turn recurring causes into proposal Issues?"
 ---
 
-`orbi insights` looks back at the Orbi deliveries merged in a repository, finds the ones that later changes reworked, has the review model judge why, and files a proposal Issue for each cause that keeps coming back. A self-hosted deployment runs it once a week. You accept a proposal by adding the dispatch label to it, and Orbi delivers it like any other Issue.
+`orbi insights` looks back at the Orbi deliveries merged in a repository, finds the ones that later changes reworked, has the review model (the model your review sessions use) judge why, and files a proposal Issue, a GitHub Issue that suggests a fix, for each cause that keeps coming back. A self-hosted deployment runs it once a week. You accept a proposal by adding the dispatch label to it, and Orbi delivers it like any other Issue.
 
 It has been available since v0.7.83. The weekly timer and the `insights_timer` key are described in [Operations](/operations) and [Configuration](/configuration).
 
@@ -31,7 +31,7 @@ A proposal asks for a rule that covers the recurring cause, written into the rep
 
 ## Read the report and act on a proposal
 
-The report Issue opens with how many deliveries were looked at and how many were changed again, then a table of cause categories and their counts. **Recurring causes** lists each cause with the deliveries and the reworking changes behind it, and links its proposal. A cause that was counted but not filed says why: the weekly limit was reached, the drafted proposal did not pass its check, or the drafting session produced nothing usable. **Single occurrences** are folded, and **Last week's proposals** shows what happened to the previous batch.
+The report Issue opens with how many deliveries were looked at and how many were changed again, then a table of cause categories and their counts. **Recurring causes** lists each cause with the deliveries and the reworking changes behind it, and links its proposal. For a cause that was counted but not filed, the report says why: the weekly limit was reached, the drafted proposal did not pass its check, or the drafting session produced nothing usable. **Single occurrences** are folded, and **Last week's proposals** shows what happened to the previous batch.
 
 A proposal is created with no dispatch label and no Milestone, so it never starts by itself and never holds a release open. Its first line tells you what to do:
 
