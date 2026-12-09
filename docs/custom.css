@@ -1,0 +1,68 @@
+/*
+ * Issue #2638 — the Configuration page's key tables must fit the content
+ * column on a desktop.
+ *
+ * Mintlify gives every table cell `min-width: 150px` (its sideways-scroll
+ * behaviour for phones). Five columns therefore need at least 750px, while the
+ * content column is 674px at 1440px, so the Meaning column is cut off and only
+ * reachable by scrolling the table sideways.
+ *
+ * On the two Configuration pages (the one place every key is described) let
+ * the cells shrink, fix the metadata columns to a readable width and give the
+ * remaining space to the prose Meaning column. Long inline-code tokens already
+ * wrap (`overflow-wrap: break-word`), so the table fits without losing any
+ * text. Every other page, and the phone layout (where tables scroll sideways
+ * by design), keeps Mintlify's default behaviour.
+ */
+@media (min-width: 1024px) {
+  :is(html[data-current-path="/configuration"], html[data-current-path="/zh/configuration"]) .mdx-content table {
+    table-layout: fixed;
+  }
+
+  :is(html[data-current-path="/configuration"], html[data-current-path="/zh/configuration"]) .mdx-content table td {
+    min-width: 0;
+  }
+
+  /* Key | Type | Default | Allowed values | Meaning */
+  :is(html[data-current-path="/configuration"], html[data-current-path="/zh/configuration"]) .mdx-content table th:nth-child(1) {
+    width: 26%;
+  }
+
+  :is(html[data-current-path="/configuration"], html[data-current-path="/zh/configuration"]) .mdx-content table th:nth-child(2) {
+    width: 9%;
+  }
+
+  :is(html[data-current-path="/configuration"], html[data-current-path="/zh/configuration"]) .mdx-content table th:nth-child(3) {
+    width: 10%;
+  }
+
+  :is(html[data-current-path="/configuration"], html[data-current-path="/zh/configuration"]) .mdx-content table th:nth-child(4) {
+    width: 14%;
+  }
+
+  :is(html[data-current-path="/configuration"], html[data-current-path="/zh/configuration"]) .mdx-content table th:nth-child(5) {
+    width: 41%;
+  }
+
+  /* The release_confirmation table starts with Where and has no Allowed
+     values column: Where | Key | Type | Default | Meaning. */
+  :is(html[data-current-path="/configuration"], html[data-current-path="/zh/configuration"]) .mdx-content > div:first-of-type table th:nth-child(1) {
+    width: 10%;
+  }
+
+  :is(html[data-current-path="/configuration"], html[data-current-path="/zh/configuration"]) .mdx-content > div:first-of-type table th:nth-child(2) {
+    width: 26%;
+  }
+
+  :is(html[data-current-path="/configuration"], html[data-current-path="/zh/configuration"]) .mdx-content > div:first-of-type table th:nth-child(3) {
+    width: 9%;
+  }
+
+  :is(html[data-current-path="/configuration"], html[data-current-path="/zh/configuration"]) .mdx-content > div:first-of-type table th:nth-child(4) {
+    width: 11%;
+  }
+
+  :is(html[data-current-path="/configuration"], html[data-current-path="/zh/configuration"]) .mdx-content > div:first-of-type table th:nth-child(5) {
+    width: 44%;
+  }
+}
