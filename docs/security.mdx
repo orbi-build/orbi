@@ -19,12 +19,17 @@ the delivery contract, local-only secrets, and no separate state service.
 
 ## The AI never merges or pushes protected branches
 
-- A **delivery session never writes GitHub**: the implementer and review
-  sessions read Issues, labels and comments and produce evidence, but a
-  write from a session — a comment, a label, a merge — is refused locally
-  before any request is made, because only the Runner records delivery
-  state (Issue #2572). Reading GitHub and pushing its own task branch
-  still work.
+- **Only the Runner records delivery state on GitHub**: the implementer
+  and review sessions read Issues, labels and comments and produce
+  evidence. When code running inside a session calls the engine's own
+  command path to write GitHub (a comment, a label, a merge), the engine
+  refuses it locally before any request is made (Issue #2572); an
+  evidence script that calls the engine's reporting code fails this way
+  instead of posting. Reading GitHub and pushing the task branch still
+  work. This is a guard on the engine's code path, not a sandbox: the
+  session process inherits the Runner's environment, GitHub credential
+  included, so a `gh` command the agent runs directly in its shell is
+  not intercepted by this guard.
 - The implementer Pi **stops at the committed delivery**: it does not
   fetch the base, does not push, and does not create the PR — the Runner
   pushes the task branch (plain push, never force) and opens one PR

@@ -1,21 +1,22 @@
 ---
 title: "插件与集成"
-description: "怎么在 Claude Code、Cursor 里装 Orbi 插件，怎么在 Paseo 里装社区插件 paseo-orbi?"
+description: "怎么在 Claude Code、Cursor、GitHub Copilot CLI 里装 Orbi 插件，怎么在 Paseo 里装社区插件 paseo-orbi?"
 ---
 
-Orbi 自己的插件能装进 Claude Code 和 Cursor，社区插件 paseo-orbi 能在 Paseo 里显示 Orbi 部署。
+Orbi 自己的插件能装进 Claude Code、Cursor 和 GitHub Copilot CLI，Claude Code 里两条命令装好。社区插件 paseo-orbi 能在 Paseo 里显示 Orbi 部署。
 
 | 插件 | 谁维护 | 做什么 |
 |---|---|---|
 | [Claude Code 里的 Orbi 插件](#claude-code) | Orbi | 写出 agent 能交付的 GitHub Issue、交给 Orbi、查看交付状态 |
 | [Cursor 里的 Orbi 插件](#cursor) | Orbi | 同一套技能，由 Cursor 加载 |
+| [GitHub Copilot CLI 里的 Orbi 插件](#github-copilot-cli) | Orbi | 同一个目录，由 Copilot CLI 安装 |
 | [paseo-orbi](#paseo-orbi) | TrebuchetDynamics（社区） | 在 [Paseo](https://github.com/getpaseo/paseo) 里显示本机的 Orbi 部署，默认只读 |
 
-下面每一步都在 2026-11-27 于 Linux 上实际跑过，版本是 Claude Code 2.1.331、Cursor CLI 2026.11.22、Paseo 0.17.5，paseo-orbi 为提交 `92cfa58`。
+下面的步骤在 2026-11-27 于 Linux 上实际跑过，版本是 Claude Code 2.1.331、Cursor CLI 2026.11.22、Paseo 0.17.5，paseo-orbi 为提交 `92cfa58`。Claude Code 的两条命令安装在 2026-12-09 用 Claude Code 2.1.331 跑过。GitHub Copilot CLI 那条命令没有为本页实际跑过。
 
 ## Orbi 插件
 
-Claude Code 和 Cursor 用的是本仓库里同一个目录 [`integrations/claude-plugin`](https://github.com/orbi-build/orbi/tree/main/integrations/claude-plugin)，里面有：
+Claude Code、Cursor 和 GitHub Copilot CLI 用的是本仓库里同一个目录 [`integrations/claude-plugin`](https://github.com/orbi-build/orbi/tree/main/integrations/claude-plugin)，里面有：
 
 | 类型 | 名字 | 需要 Orbi 吗 |
 |---|---|---|
@@ -26,31 +27,35 @@ Claude Code 和 Cursor 用的是本仓库里同一个目录 [`integrations/claud
 
 「需要 Orbi」指这个仓库由 Orbi Cloud 或自己部署的 Orbi 交付（仓库里有 `ai-ready` 标签）。两个技能在任何仓库都能用。在 Claude Code 里，插件用你已登录的 `gh` 命令行，可以先跑 `gh auth status` 确认。
 
-两个编辑器加载的是同一个目录，取一次就够：
-
-```bash
-git clone --depth 1 https://github.com/orbi-build/orbi ~/orbi-plugin-src
-```
-
-以后更新跑 `git -C ~/orbi-plugin-src pull`。
-
 ### Claude Code
 
-1. 带着这个目录启动 Claude Code。`--plugin-dir` 只对当次会话有效，所以每次都这样启动：
+1. 把 Orbi 仓库加成插件市场，再从里面安装插件。装一次，以后每个会话都在：
 
    ```bash
-   claude --plugin-dir ~/orbi-plugin-src/integrations/claude-plugin
+   claude plugin marketplace add orbi-build/orbi
+   claude plugin install orbi@orbi
    ```
 
 2. 确认装好了：问它「orbi 插件给了你哪些技能和命令？」，Claude Code 会列出 `orbi:ship`、`orbi:status`、`orbi:suggest-ai-ready-issues`、`orbi:write-ai-ready-issue` 四项。
+
+以后更新先跑 `claude plugin marketplace update orbi`，再跑 `claude plugin update orbi@orbi`，然后重启 Claude Code。
+
+只想在一次会话里试用、不安装，就克隆仓库，用 `--plugin-dir` 启动 Claude Code。Cursor 用的也是这份克隆：
+
+```bash
+git clone --depth 1 https://github.com/orbi-build/orbi ~/orbi-plugin-src
+claude --plugin-dir ~/orbi-plugin-src/integrations/claude-plugin
+```
+
+更新这份克隆跑 `git -C ~/orbi-plugin-src pull`。
 
 如果 `/orbi:ship` 说这个仓库不由 Orbi 交付，就是仓库里没有 `ai-ready` 标签。技能照样会写出 Issue 文本；想让 Orbi 交付，先[把仓库接到 Orbi](/zh/quickstart)。
 
 ### Cursor
 
-放在 `~/.cursor/plugins/local/` 下的插件，Cursor 编辑器和 Cursor CLI 都会加载（见 [Cursor 插件文档](https://cursor.com/docs/plugins)）。Orbi 插件目前还没上架 Cursor Marketplace。
+放在 `~/.cursor/plugins/local/` 下的插件，Cursor 编辑器和 Cursor CLI 都会加载（见 [Cursor 插件文档](https://cursor.com/docs/plugins)）。本页从本地副本安装；插件是否已在 Cursor Marketplace 上架，我们没有核过。
 
-1. 把插件目录复制到 Cursor 的本地插件目录：
+1. 按 [Claude Code](#claude-code) 一节克隆仓库，再把插件目录复制到 Cursor 的本地插件目录：
 
    ```bash
    mkdir -p ~/.cursor/plugins/local
@@ -67,6 +72,16 @@ git clone --depth 1 https://github.com/orbi-build/orbi ~/orbi-plugin-src
 ```bash
 cp -r ~/orbi-plugin-src/integrations/claude-plugin/. ~/.cursor/plugins/local/orbi/
 ```
+
+### GitHub Copilot CLI
+
+GitHub Copilot CLI 可以从 GitHub 仓库的子目录安装插件，写法是 `OWNER/REPO:PATH/TO/PLUGIN`（见 [GitHub 的插件参考](https://docs.github.com/en/copilot/reference/cli-plugin-reference#plugin-specification-for-install-command)）。Orbi 插件对应的命令是：
+
+```bash
+copilot plugin install orbi-build/orbi:integrations/claude-plugin
+```
+
+这条命令没有为本页实际跑过。按插件自己的 [README](https://github.com/orbi-build/orbi/tree/main/integrations/claude-plugin#install)，`write-ai-ready-issue` 技能在 Copilot 里能加载，`/orbi:` 命令只在 Claude Code 和 Cursor 里加载。
 
 ## paseo-orbi
 

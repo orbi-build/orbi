@@ -140,32 +140,37 @@ the integration duty is the system's, never the contributor's
 What happens to an external PR, in order:
 
 1. **CI** runs on every PR, exactly as on the maintainers' own branches.
-2. A red CI files one triage Issue per failed job, and that Issue
-   **always links the PR**. An external PR (any branch name outside the
-   Runner's internal `orbi/<owner>-<repo>-issue-<n>` delivery naming) is
-   additionally marked in the Issue body, so neither the Runner nor a
-   human reviewer can mistake it for an internal redo.
-3. When the delivery loop claims that triage Issue, it **reviews the
+2. The **Link pull request to Issue** workflow reads the PR
+   description. A PR whose description has no `Fixes #<issue-number>`
+   (`Closes` and `Resolves` count too) gets one comment asking for it;
+   a reference in the title or a commit message is not enough, and Orbi
+   routes a PR to automatic review only when its description links an
+   Issue. When the linked Issue is open and carries no delivery state
+   label yet, the workflow adds `ai-pr-opened` to it and records the PR
+   in the Issue body with an `<!-- orbi:external-pr:N -->` marker, so
+   neither the Runner nor a human reviewer can mistake the PR for an
+   internal redo.
+3. When the delivery loop claims that linked Issue, it **reviews the
    external PR first** — the same independent review loop the Runner
    applies to its own deliveries (review findings are fixed on your
    branch, CI green applies unchanged). The review's outcome is the
    engine's FINAL step: the conclusion (what changed, risks, test
-   coverage, CI status) is posted on the triage Issue and the Issue
+   coverage, CI status) is posted on the linked Issue and the Issue
    waits at `ai-blocked` for a maintainer. The engine NEVER merges an
    external PR and never picks its milestone — accepting the
    contribution and choosing the version is the maintainer's decision
    (Issue #842).
 4. Only an abandoned, stale or unfixable PR is superseded by an internal
    redo — and the PR thread then explains the supersession to the
-   contributor. A withdrawn or rejected external PR returns the triage
+   contributor. A withdrawn or rejected external PR returns the linked
    Issue to the ready queue automatically. When a maintainer merges the
-   external PR, the triage Issue closes as delivered.
+   external PR, the linked Issue closes as delivered.
 
 Review and merge follow the maintainers' pace; no time promises are made
 beyond this one: an external PR is never silently redone while it is
-open, and the triage trail (Issue with the PR link) is the place where
-the status is always visible. Single-repository collaboration is the
-current model — fork workflows are not part of the loop.
+open, and the linked Issue is the place where the status is always
+visible. A PR whose head branch exists only in your fork can still be
+taken over for review: the takeover fetches the pull request's own ref.
 
 ## What not to add
 

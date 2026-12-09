@@ -1,21 +1,22 @@
 ---
 title: "Plugins and integrations"
-description: "How do I install the Orbi plugin in Claude Code or Cursor, and the community paseo-orbi plugin for Paseo?"
+description: "How do I install the Orbi plugin in Claude Code, Cursor or GitHub Copilot CLI, and the community paseo-orbi plugin for Paseo?"
 ---
 
-Orbi has its own plugin for Claude Code and Cursor, and a community plugin, paseo-orbi, shows Orbi deployments inside Paseo.
+Orbi has its own plugin for Claude Code, Cursor and GitHub Copilot CLI. Claude Code installs it with two commands. A community plugin, paseo-orbi, shows Orbi deployments inside Paseo.
 
 | Plugin | Who maintains it | What it does |
 |---|---|---|
 | [Orbi plugin for Claude Code](#claude-code) | Orbi | Drafts GitHub Issues an agent can deliver, hands them to Orbi, shows delivery status |
 | [Orbi plugin for Cursor](#cursor) | Orbi | The same skills, loaded by Cursor |
+| [Orbi plugin for GitHub Copilot CLI](#github-copilot-cli) | Orbi | The same folder, installed by Copilot CLI |
 | [paseo-orbi](#paseo-orbi) | TrebuchetDynamics (community) | Shows your local Orbi deployments inside [Paseo](https://github.com/getpaseo/paseo); read-only by default |
 
-The steps below were run on Linux on 2026-11-27 with Claude Code 2.1.331, Cursor CLI 2026.11.22, Paseo 0.17.5 and paseo-orbi at commit `92cfa58`.
+The steps below were run on Linux on 2026-11-27 with Claude Code 2.1.331, Cursor CLI 2026.11.22, Paseo 0.17.5 and paseo-orbi at commit `92cfa58`. The two-command Claude Code install was run on 2026-12-09 with Claude Code 2.1.331. The GitHub Copilot CLI command has not been run for this page.
 
 ## The Orbi plugin
 
-The Claude Code and Cursor plugins are one folder in this repository, [`integrations/claude-plugin`](https://github.com/orbi-build/orbi/tree/main/integrations/claude-plugin). It contains:
+The Claude Code, Cursor and GitHub Copilot CLI plugins are one folder in this repository, [`integrations/claude-plugin`](https://github.com/orbi-build/orbi/tree/main/integrations/claude-plugin). It contains:
 
 | Component | Name | Needs Orbi? |
 |---|---|---|
@@ -26,31 +27,35 @@ The Claude Code and Cursor plugins are one folder in this repository, [`integrat
 
 "Needs Orbi" means the repository is delivered by Orbi Cloud or a self-hosted Orbi (it has the `ai-ready` label). The skills work in any repository. In Claude Code the plugin uses your authenticated `gh` CLI; check it with `gh auth status`.
 
-Both editors load the same folder. Get it once:
-
-```bash
-git clone --depth 1 https://github.com/orbi-build/orbi ~/orbi-plugin-src
-```
-
-To update later, run `git -C ~/orbi-plugin-src pull`.
-
 ### Claude Code
 
-1. Start Claude Code with the folder loaded. `--plugin-dir` loads it for that session only, so start each session this way:
+1. Add the Orbi repository as a plugin marketplace and install the plugin from it. The install stays in place for every later session:
 
    ```bash
-   claude --plugin-dir ~/orbi-plugin-src/integrations/claude-plugin
+   claude plugin marketplace add orbi-build/orbi
+   claude plugin install orbi@orbi
    ```
 
 2. Confirm it loaded: ask "which skills and commands do you have from the orbi plugin?". Claude Code lists `orbi:ship`, `orbi:status`, `orbi:suggest-ai-ready-issues` and `orbi:write-ai-ready-issue`.
+
+To update later, run `claude plugin marketplace update orbi` and then `claude plugin update orbi@orbi`, and restart Claude Code.
+
+To try the plugin for one session without installing it, clone the repository and start Claude Code with `--plugin-dir`. Cursor uses the same clone:
+
+```bash
+git clone --depth 1 https://github.com/orbi-build/orbi ~/orbi-plugin-src
+claude --plugin-dir ~/orbi-plugin-src/integrations/claude-plugin
+```
+
+To update the clone, run `git -C ~/orbi-plugin-src pull`.
 
 If `/orbi:ship` says the repository isn't delivered by Orbi, the repository has no `ai-ready` label. The skill still writes the Issue text; [connect the repository to Orbi](/quickstart) first if you want Orbi to deliver it.
 
 ### Cursor
 
-Cursor loads plugins placed in `~/.cursor/plugins/local/`, in the editor and in the Cursor CLI ([Cursor plugin docs](https://cursor.com/docs/plugins)). The Orbi plugin is not in the Cursor Marketplace yet.
+Cursor loads plugins placed in `~/.cursor/plugins/local/`, in the editor and in the Cursor CLI ([Cursor plugin docs](https://cursor.com/docs/plugins)). This page installs from a local copy; we have not checked whether the plugin is listed in the Cursor Marketplace.
 
-1. Copy the plugin folder into Cursor's local plugin directory:
+1. Clone the repository as shown under [Claude Code](#claude-code), then copy the plugin folder into Cursor's local plugin directory:
 
    ```bash
    mkdir -p ~/.cursor/plugins/local
@@ -67,6 +72,16 @@ After you pull an update, copy the folder's contents over the installed copy:
 ```bash
 cp -r ~/orbi-plugin-src/integrations/claude-plugin/. ~/.cursor/plugins/local/orbi/
 ```
+
+### GitHub Copilot CLI
+
+GitHub Copilot CLI installs a plugin from a subdirectory of a GitHub repository, written as `OWNER/REPO:PATH/TO/PLUGIN` ([GitHub's plugin reference](https://docs.github.com/en/copilot/reference/cli-plugin-reference#plugin-specification-for-install-command)). For the Orbi plugin that is:
+
+```bash
+copilot plugin install orbi-build/orbi:integrations/claude-plugin
+```
+
+We have not run this command for this page. The plugin's own [README](https://github.com/orbi-build/orbi/tree/main/integrations/claude-plugin#install) says the `write-ai-ready-issue` skill loads in Copilot and the `/orbi:` commands load in Claude Code and Cursor only.
 
 ## paseo-orbi
 

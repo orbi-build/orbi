@@ -118,7 +118,7 @@ reason, the repair action and the official docs link.
 | [Pi](https://github.com/earendil-works/pi) CLI on Node ≥ 22.19.0 | The development agent; one full session per task — installed by the one-line installer (via npm), into `~/.npm-global` when the system npm global prefix is not writable and never with `sudo`; to install it manually: `npm install -g --ignore-scripts @earendil-works/pi-coding-agent` | `pi --version` |
 | Git | Worktrees, branches, base freshness | `git --version` |
 | [GitHub CLI (`gh`) ≥ 2.99](https://github.com/cli/cli/blob/trunk/docs/install_linux.md) | Issues, labels, PRs, merge, the images `orbi draft` attaches | `gh --version`, then `gh auth status` |
-| systemd user session (Linux) | The user timer that triggers one tick every 5 minutes. It stops when you log out unless lingering is on for your user: run `loginctl enable-linger "$USER"` once (#322) | `systemctl --user status`; `loginctl show-user "$USER" -p Linger` prints `Linger=yes` |
+| systemd user session (Linux) | The user timer that triggers one tick every 5 minutes. It stops when you log out unless lingering is on for your user. `orbi setup` turns lingering on for you (#2496); if its `linger=` line reports `off`, run the `sudo loginctl enable-linger` command it prints (#322) | `systemctl --user status`; `loginctl show-user "$USER" -p Linger` prints `Linger=yes` |
 | launchd (macOS) | The user agent that triggers one tick every 5 minutes — not yet verified on real hardware, reports welcome | `launchctl print gui/$(id -u)` |
 | A working model provider | A model Pi can actually use — either a provider configured in Pi itself, or a `pi_providers` file pointing at an OpenAI-compatible endpoint (a local `llama.cpp` server or any compatible API) | one real `pi --print` call (below); step 4 shows both paths |
 
@@ -602,9 +602,9 @@ test or guarantee per-provider integrations beyond that boundary.
 ## 5. Run the one-time setup
 
 The setup entry does the whole initialization in one command: it
-verifies the prerequisites you installed (git, gh, python3, uv, the
-systemd user session — a missing one fails fast with the actionable
-install guidance), verifies or reinstalls the editable CLI install
+verifies the prerequisites you installed (git, gh, uv, the `orbi` CLI
+and the scheduler user session, systemd on Linux or launchd on macOS —
+a missing one fails fast with the actionable install guidance), verifies or reinstalls the editable CLI install
 (Issue #152 — the running CLI must import from the deployment
 checkout), verifies `gh auth status` and the repo permissions, aligns
 the platform labels from the engine's `labels.toml` (the single

@@ -1,11 +1,47 @@
 {
   "$schema": "https://mintlify.com/docs.json",
   "name": "Orbi",
+  "description": "Documentation for Orbi, the open-source, self-hosted AI coding agent that takes GitHub Issues through implementation, tests, independent review and merge, and publishes tagged releases.",
   "theme": "mint",
   "colors": {
     "primary": "#1d76db"
   },
+  "seo": {
+    "organization": {
+      "name": "Orbi",
+      "url": "https://orbi.build",
+      "sameAs": [
+        "https://github.com/orbi-build"
+      ]
+    }
+  },
+  "navbar": {
+    "links": [
+      {
+        "label": "Orbi Cloud docs",
+        "href": "https://cloud-docs.orbi.build"
+      }
+    ],
+    "primary": {
+      "type": "github",
+      "href": "https://github.com/orbi-build/orbi"
+    }
+  },
+  "footer": {
+    "socials": {
+      "github": "https://github.com/orbi-build/orbi",
+      "telegram": "https://t.me/orbi_build"
+    }
+  },
   "redirects": [
+    {
+      "source": "/optional-kv-cache",
+      "destination": "/release-v0.7.81"
+    },
+    {
+      "source": "/zh/optional-kv-cache",
+      "destination": "/zh/release-v0.7.81"
+    },
     {
       "source": "/release-v0.1.1",
       "destination": "https://github.com/orbi-build/orbi/releases/tag/v0.1.1"
@@ -72,6 +108,7 @@
               "getting-started",
               "configuration",
               "notifications",
+              "insights",
               "setup",
               "operations",
               "ecosystem"
@@ -350,6 +387,7 @@
               "zh/getting-started",
               "zh/configuration",
               "zh/notifications",
+              "zh/insights",
               "zh/setup",
               "zh/operations",
               "zh/ecosystem"
@@ -579,7 +617,19 @@
               }
             ]
           }
-        ]
+        ],
+        "navbar": {
+          "links": [
+            {
+              "label": "Orbi Cloud 文档",
+              "href": "https://cloud-docs.orbi.build/zh"
+            }
+          ],
+          "primary": {
+            "type": "github",
+            "href": "https://github.com/orbi-build/orbi"
+          }
+        }
       }
     ]
   }

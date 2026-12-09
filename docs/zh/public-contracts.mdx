@@ -20,7 +20,7 @@ description: "使用者可以依赖什么，status 与进度文档又如何报�
 |---|---|
 | CLI | `orbi`（一次 Runner tick）、`orbi add`、`orbi suggest`、`orbi draft`、`orbi status`、`orbi session`、`orbi install-units`、`orbi sync-engine-source`、`orbi doctor`、`orbi check`、`orbi insights`、`orbi setup`、`orbi fix-base`、`orbi split`、`orbi amend`（每条 arity 为 0 的已登记票内命令各一个子命令）、`orbi milestone`（`milestone set <title>`）、`orbi notify`（`notify test`） |
 | 配置 | [配置](/zh/configuration) 中记录的 `orbi.toml` 字段——包括 Telegram 通知键 [`telegram_chat_id`](/zh/configuration)；作为 systemd `EnvironmentFile` 加载的 `.orbi/env`（其中携带 `ORBI_TELEGRAM_BOT_TOKEN`）；`pi_providers` JSON 文件 |
-| 部署 | `systemd/orbi@.service` 与 `systemd/orbi@.timer` 模板；作为 run 产物与锁目录的 `.orbi/` |
+| 部署 | Linux：`systemd/orbi@.service` 与 `systemd/orbi@.timer` 模板，以及每周交付复盘用的 `systemd/orbi-insights@.service` 与 `.timer`。macOS：`launchd/org.orbi.runner.plist` 与 `launchd/org.orbi.insights.plist` 模板。`.orbi/` 是 run 产物与锁目录 |
 | Label 状态机 | `labels.toml`（角色 → 名称表、颜色、描述；见[标签定义](#标签定义)）与 `src/orbi/delivery_labels.py`（状态迁移）。dispatch 标签（`ai-ready`，或仓库的 `dispatch_label`）表示**已排队、尚未开始**：领取在同一次写入里移除它并加上 `ai-in-progress`，此后每个非终态阶段事件也会移除它；只有被放回队列的票才会重新加上它（requeue、`ai-needs-detail` 恢复、amend/draft/split 重派发、空闲时的 release 武装、因有未完成交付而等待的 release）。人工验收等待会清掉它，不加回。排队中、正在跑、被中断的交付各怎么停，见[交付流程](/zh/workflow)「停下交付」一节 |
 | Journal | run 的每一行都以 `[run_id]` 开头；事件名与 `key=value` 字段见 [Operations](/zh/operations) |
 | Session 文件 | `<worktree>/.pi-session/*.jsonl` |
@@ -576,7 +576,7 @@ Issue 已关闭或已合并，或正在等待已确认的手动动作。该 GitH
 
 ## 起草命令契约
 
-`orbi draft` 把一句请求变成可交付的 Issue，有三种模式：
+`orbi draft` 把一句请求变成可交付的 Issue。从 v0.7.82 起，起草会话遵守与交付相同的仓库指令：目标仓库的 `AGENTS.md` 和 `CLAUDE.md`，加上部署配置与仓库 `.github/orbi.toml` 里的 `context_files`，都从 `origin/<base_branch>` 读取（Issue #2595、#2599）。它有三种模式：
 
 - **交互**（默认）：`orbi draft --repo OWNER/REPO "<request>"` 先提问、展示草稿、接受
   一次手写修改，仅在确认后创建 Issue。结束后不留下任何状态。

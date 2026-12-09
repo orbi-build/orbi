@@ -102,10 +102,12 @@ Pi 已启动但还没创建 session 文件，是启动的第一个子阶段，�
 
 ## 5. 看到 pull request
 
-等运行日志报告 `result=pr_opened` 后，在同一个 checkout 运行：
+等运行日志报告 `result=pr_opened` 后，列出第 1 步填写的那个仓库里开着的
+PR。把 `OWNER/REPO` 换成那个仓库；`~/.orbi/src` 是 Orbi 自己的 checkout，
+在那里直接运行 `gh pr list` 查到的是 Orbi 仓库，不是你的仓库：
 
 ```bash
-cd ~/.orbi/src && gh pr list --state open --search '"Add a hello-world README line"' --limit 10 --json number,title,url
+gh pr list --repo OWNER/REPO --state open --search '"Add a hello-world README line"' --limit 10 --json number,title,url
 ```
 
 **成功判据：** 输出包含刚才 Issue 的标题和 PR URL。这就是可见结果：你的第一个

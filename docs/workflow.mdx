@@ -485,6 +485,29 @@ branch that no longer applies as ready. A repository that is not a fork, or
 whose parent cannot be read, keeps the normal closeout unchanged. Orbi never
 pushes to, comments in, or opens a PR on the parent repository.
 
+## Following the target repository's contribution rules
+
+Since v0.7.79 (Issue #2537) a delivery reads the contribution rules the
+target repository states in writing, at the delivery's base commit, and
+applies them. A repository with none of these files is delivered exactly as
+before.
+
+| File read | Where Orbi looks | What the delivery does with it |
+|---|---|---|
+| `CONTRIBUTING` | `CONTRIBUTING.md` or `.rst` in the root, `.github/` or `docs/`, or a bare `CONTRIBUTING` in the root | Follows a stated Conventional Commits format and a stated single-commit rule. When it requires a Developer Certificate of Origin sign-off, Orbi adds no `Signed-off-by` trailer; the PR body says a person must add their own (`git commit -s --amend`) |
+| AI policy | `AI_POLICY.md` in the root, `.github/` or `docs/`, or the AI section of `CONTRIBUTING` | Adds the AI-disclosure trailer or the AI-usage disclosure the policy asks for, and leaves out `Co-authored-by` when the policy bans it |
+| PR template | `.github/pull_request_template.md`, `.github/PULL_REQUEST_TEMPLATE.md`, `PULL_REQUEST_TEMPLATE.md` or `docs/pull_request_template.md` | Fills the template's sections in the PR body and removes its placeholder comments and empty checklist |
+
+An AI policy that forbids AI-generated contributions stops the delivery
+before any Pi session starts. The Issue goes to `ai-blocked`, and the blocked
+comment quotes the policy's own sentence and asks a person to decide.
+
+Detection is narrow on purpose. A rule is applied only when the file states
+it in the documented form; a repository that words it differently keeps the
+default behaviour instead of getting a guessed rule. A ban on something other
+than the contribution itself, such as AI-written comments or discussions, is
+not read as a ban on contributions.
+
 ## Delivery labels
 
 GitHub labels are the external state machine. They are not created by

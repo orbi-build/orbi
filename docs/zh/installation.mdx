@@ -5,6 +5,8 @@ description: "有哪些方式安装运行 Orbi、各自需要什么样的宿主�
 
 自托管 runner 是开源核心，运行在你自己的机器上、面向你自己的 GitHub 仓库。Orbi Managed Cloud 是运行在同一 GitHub 账本上的商业托管控制平面。
 
+**自托管还是 Orbi Cloud？** 不想自己维护机器就选 Orbi Cloud：用 GitHub 登录，runner 由 Orbi 替你运行（见 [Orbi Cloud 文档](https://cloud-docs.orbi.build/zh)）。runner、代码 checkout 和模型密钥必须留在自己机器上，或者想跑本地模型，就选自托管。两者用的是同一个引擎、同一套 GitHub 标签。
+
 | 方式 | 适用场景 | 操作 | 详情 |
 | --- | --- | --- | --- |
 | Managed Cloud | 不想自己维护一台 runner 机器 | 在 [orbi.build/cloud](https://orbi.build/cloud/?ref=docs-installation) 登录使用 | 与同一 GitHub 账本连接的托管控制平面；无需安装 |
