@@ -179,6 +179,121 @@ def test_change_text_reads_a_pr_without_body_and_a_direct_push(
     assert "direct push message" in change["text"]
 
 
+def test_a_later_change_reaches_the_judge_with_its_own_issue(
+        monkeypatch, tmp_path):
+    """The judge saw only one Orbi line and labelled the change a gap.
+
+    An Orbi-opened PR description is "Fixes #N ... Built by Orbi from
+    Issue #N", so the Issue the later change was made for is the only
+    place its reason is written (Issue #2649).
+    """
+    repo = init_repo(tmp_path / "repo")
+    sha = commit_file(repo, "a.txt", "a\n", "later change", BASE_TIME)
+    item = {"commit": sha, "diff": "", "touched_diff": ""}
+    install_gh(
+        monkeypatch,
+        commit_prs={sha: [{
+            "number": 2428,
+            "title": "Label repair survives a GitHub error",
+            "body": "Fixes #2426 ... Built by Orbi from Issue #2426",
+        }]},
+        pr_views={2428: {
+            "closingIssuesReferences": [{"number": 2426}],
+        }},
+        issues={2426: {
+            "number": 2426,
+            "title": "Write every delivery label once",
+            "body": "Every delivery label write goes through one patch.",
+        }},
+    )
+
+    change = insights._change_text(repo, REPO, item)
+
+    assert change["change_id"] == "2428"
+    assert "Pull request #2428: Label repair survives a GitHub error" \
+        in change["text"]
+    assert "Built by Orbi from Issue #2426" in change["text"]
+    assert "Issue #2426: Write every delivery label once" in change["text"]
+    assert "Every delivery label write goes through one patch." \
+        in change["text"]
+
+
+def test_a_later_change_that_closes_no_issue_keeps_the_pr_text(
+        monkeypatch, tmp_path):
+    repo = init_repo(tmp_path / "repo")
+    sha = commit_file(repo, "a.txt", "a\n", "later change", BASE_TIME)
+    item = {"commit": sha, "diff": "", "touched_diff": ""}
+    install_gh(
+        monkeypatch,
+        commit_prs={sha: [{
+            "number": 9, "title": "PR title", "body": "PR body",
+        }]},
+        pr_views={9: {"closingIssuesReferences": []}},
+    )
+
+    change = insights._change_text(repo, REPO, item)
+
+    assert change["text"] == "Pull request #9: PR title\n\nPR body"
+    assert "Issue #" not in change["text"]
+
+
+def test_an_unreadable_later_change_issue_keeps_the_pr_text(
+        monkeypatch, tmp_path):
+    """A failed read is no evidence, never a failed judgment."""
+    repo = init_repo(tmp_path / "repo")
+    sha = commit_file(repo, "a.txt", "a\n", "later change", BASE_TIME)
+    item = {"commit": sha, "diff": "", "touched_diff": ""}
+    install_gh(
+        monkeypatch,
+        commit_prs={sha: [{"number": 9, "title": "PR title"}]},
+        pr_views={9: {
+            "closingIssuesReferences": [{"number": 12}],
+        }},
+        # The Issue read fails: gh answers no Issue #12.
+        issues={},
+    )
+
+    change = insights._change_text(repo, REPO, item)
+
+    assert change["text"] == "Pull request #9: PR title"
+
+
+def test_a_malformed_later_change_issue_keeps_the_pr_text(
+        monkeypatch, tmp_path):
+    """An answer naming another Issue is no evidence either."""
+    repo = init_repo(tmp_path / "repo")
+    sha = commit_file(repo, "a.txt", "a\n", "later change", BASE_TIME)
+    item = {"commit": sha, "diff": "", "touched_diff": ""}
+    install_gh(
+        monkeypatch,
+        commit_prs={sha: [{"number": 9, "title": "PR title"}]},
+        pr_views={9: {"closingIssuesReferences": [{"number": 12}]}},
+        issues={12: {"number": 13, "title": "A different Issue"}},
+    )
+
+    change = insights._change_text(repo, REPO, item)
+
+    assert change["text"] == "Pull request #9: PR title"
+
+
+def test_the_later_change_issue_text_counts_toward_the_evidence_budget():
+    """The added Issue text is change text: it spends the budget."""
+    issue_text = "Issue #12: Later\n\n" + ("y" * 4000)
+    changes = [{
+        "change_id": "11", "diff": "FULL",
+        "text": f"Pull request #11: later\n\n{issue_text}",
+        "touched_diff": "TOUCHED-HUNK",
+    }]
+    evidence = insights.build_evidence(
+        "Delivery Issue", "D", changes, max_chars=600,
+    )
+    assert evidence.startswith("# Delivery Issue\n\n")
+    assert "[truncated]" in evidence
+    assert "TOUCHED-HUNK" in evidence
+    assert len(evidence) < 700
+    assert "y" * 4000 not in evidence
+
+
 def test_cut_clamps_zero_and_marks_truncation():
     assert insights._cut("abc", 0) == ""
     assert insights._cut("abc", -1) == ""

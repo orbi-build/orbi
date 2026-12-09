@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import logging
+import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -227,6 +228,40 @@ def delivery_issue(delivery: Delivery, repo: str) -> dict:
     return issue
 
 
+def _later_change_issue_text(repo: str, number: int) -> str:
+    """The Issue a later change was made for, as judge evidence (#2649).
+
+    The judge could not tell why a later change was made: an Orbi PR
+    description is one line ("Fixes #N ... Built by Orbi from Issue #N"),
+    so later changes made for a different goal were labelled ticket
+    defects and became proposal Issues. The closing reference is read with
+    the same rule a delivery uses (`_closing_issue`) and the Issue is
+    rendered by the one Issue text renderer.
+
+    A failed read is no evidence, never a failed judgment: the change
+    keeps the PR title and description it has always carried.
+    """
+    try:
+        closing = github.pr_view(
+            number, "closingIssuesReferences", repo=repo,
+        )
+        issue_number = _closing_issue({"number": number, **closing})
+        if issue_number == number:
+            return ""
+        issue = github.issue_view(
+            issue_number, "number,title,body", repo=repo,
+        )
+        if issue.get("number") != issue_number:
+            raise ValueError("later change Issue evidence is malformed")
+    except (subprocess.CalledProcessError, ValueError) as exc:
+        event(
+            "insights_change_issue_unreadable", level=logging.WARNING,
+            repo=repo, pr=number, error=str(exc),
+        )
+        return ""
+    return issue_material.text(issue)
+
+
 def _change_text(repo_dir: Path, repo: str, item: dict) -> dict:
     commit = item["commit"]
     raw = github.run_gh_read_command([
@@ -244,6 +279,12 @@ def _change_text(repo_dir: Path, repo: str, item: dict) -> dict:
         text = f"Pull request #{number}: {title}"
         if body:
             text = f"{text}\n\n{body}"
+        issue_text = _later_change_issue_text(repo, number)
+        if issue_text:
+            text = (
+                f"{text}\n\nIssue this later change was made for:\n\n"
+                f"{issue_text}"
+            )
         return {
             **item, "change_id": str(number), "text": text,
             "url": f"https://github.com/{repo}/pull/{number}",
@@ -296,9 +337,13 @@ def build_evidence(issue_text: str, delivery_patch: str, changes: list[dict],
     parts = [f"# Delivery Issue\n\n{_cut(issue_text, issue_share)}"]
     remaining = max_chars - len(parts[0])
     for change in changes:
+        # The hunk leads its block: a long later-change text (a PR body or
+        # the Issue it was made for) must never truncate the one piece
+        # that explains the judgment (#2649).
         block = (
-            f"# Later change {change['change_id']}\n\n{change['text']}\n\n"
-            f"## Diff on the delivery's files\n\n{change['touched_diff']}"
+            f"# Later change {change['change_id']}\n\n"
+            f"## Diff on the delivery's files\n\n{change['touched_diff']}\n\n"
+            f"{change['text']}"
         )
         if remaining <= 0:
             break

@@ -237,6 +237,65 @@ def test_the_evidence_carries_the_issue_and_the_rework_diff(
     assert calls[0][3]["extension"].name == "insights_verdict.ts"
 
 
+def test_the_evidence_carries_the_issue_the_later_change_was_made_for(
+        monkeypatch, tmp_path):
+    """Acceptance of Issue #2649: PR text AND the later change's Issue."""
+    repo, pr, commit_prs, config = _small_repo(tmp_path)
+    install_gh(
+        monkeypatch, pull_requests=[pr], issues={
+            10: {
+                "number": 10, "title": "Ticket", "body": "Do the thing.",
+                "url": f"https://github.com/{REPO}/issues/10",
+            },
+            12: {
+                "number": 12, "title": "Write every label once",
+                "body": "One entry point writes every delivery label.",
+            },
+        },
+        commit_prs=commit_prs,
+        pr_views={11: {"closingIssuesReferences": [{"number": 12}]}},
+    )
+    calls = []
+    install_judgment(monkeypatch, {10: {"verdicts": [{
+        "change": "11", "category": "evolution",
+        "reason": "An ordinary improvement.",
+    }]}}, calls=calls)
+
+    result = insights.run_insights(config, repo=REPO, now=NOW, dry_run=True)
+
+    assert result["deliveries"][0]["judgment"] == "judged"
+    evidence = calls[0][3]["context"]
+    assert "# Later change 11" in evidence
+    assert "Pull request #11: Later change" in evidence
+    assert "Issue #12: Write every label once" in evidence
+    assert "One entry point writes every delivery label." in evidence
+
+
+def test_an_unreadable_later_change_issue_still_judges_the_delivery(
+        monkeypatch, tmp_path):
+    repo, pr, commit_prs, config = _small_repo(tmp_path)
+    install_gh(
+        monkeypatch, pull_requests=[pr],
+        issues={10: {
+            "number": 10, "title": "Ticket", "body": "Do the thing.",
+            "url": f"https://github.com/{REPO}/issues/10",
+        }},
+        commit_prs=commit_prs,
+        # The later change PR read fails: no pr_views answer.
+    )
+    calls = []
+    install_judgment(monkeypatch, {10: {"verdicts": [{
+        "change": "11", "category": "evolution",
+        "reason": "An ordinary improvement.",
+    }]}}, calls=calls)
+
+    result = insights.run_insights(config, repo=REPO, now=NOW, dry_run=True)
+
+    assert result["deliveries"][0]["judgment"] == "judged"
+    evidence = calls[0][3]["context"]
+    assert "Pull request #11: Later change" in evidence
+
+
 def test_a_second_run_does_not_start_a_session(monkeypatch, tmp_path):
     calls = []
     repo, fake, config = install_fixture(monkeypatch, tmp_path)

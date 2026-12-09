@@ -446,9 +446,7 @@ JOURNAL_EVENTS: dict[str, str] = {
         "the active Milestone is closed with no newer open one, so the tick claims without a Milestone scope"
     ),
     "active_milestone_advance_pending": "a pending Milestone candidate is waiting",
-    "active_milestone_release_pending": (
-        "a finished Milestone still needs its release ticket confirmed"
-    ),
+    "active_milestone_release_pending": "a finished Milestone still needs its release ticket confirmed",
     "active_milestone_advance_failed": "advancing the active Milestone failed",
     # The `<name>_command_applied` / `<name>_command_failed` pair of every
     # in-ticket command is registered by `register_command`
@@ -494,6 +492,7 @@ JOURNAL_EVENTS: dict[str, str] = {
     "gh_write_retry": "a transient `gh` write failure is retried with backoff",
     "insights_judgment_failed": "one delivery-insights model session produced no usable verdict (counted and retried)",
     "insights_grouping_failed": "the delivery-insights grouping session produced no usable answer: this run files no proposal",
+    "insights_change_issue_unreadable": "the Issue a later change was made for could not be read: the judgment keeps the PR title and description",
 }
 
 
