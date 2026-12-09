@@ -71,6 +71,7 @@
             "pages": [
               "getting-started",
               "configuration",
+              "notifications",
               "setup",
               "operations",
               "ecosystem"
@@ -346,6 +347,7 @@
             "pages": [
               "zh/getting-started",
               "zh/configuration",
+              "zh/notifications",
               "zh/setup",
               "zh/operations",
               "zh/ecosystem"

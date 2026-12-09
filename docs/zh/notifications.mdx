@@ -1,0 +1,49 @@
+---
+title: Telegram 通知与 orbi notify test
+description: "Orbi 会向 Telegram 发送哪些消息，如何设置 bot 和 chat id，以及如何用 orbi notify test 检查配置?"
+---
+
+Orbi 可以把等待人的任务在 GitHub 之外告知队列负责人：它为每个需要人处理的状态发送一条 Telegram 消息，`orbi notify test` 发送一条测试消息，用来确认你配置的 bot 和 chat id 真的能把消息送达。
+
+设置了 `orbi.toml` 中的 `telegram_chat_id` 即开启通知，删除即关闭。发送是纯旁路——失败只记 `notify_failed` journal 行（见 [Operations](/zh/operations)），绝不使交付失败或改动标签。
+
+## Orbi 会发送哪些消息
+
+当它新加上 `ai-blocked`、`ai-needs-detail` 或 `ai-awaiting-merge` 时，向 Telegram（私聊或群）发送一条消息，写明状态、`owner/repo#N <title>` 和 Issue 链接。人工验收门禁（`human_review_gate`）也会发送一条消息——`等您人工验收`——每次交付仅一次：PR 打开、且清单要求人确认（栏二非空）时，与那份清单一起发送。栏二为空的交付不需要人介入，不发送；之后的 tick 也不会重复发送。人手加的标签是他自己的动作，不会发送。
+
+## 问题消息里写了什么
+
+两条**问题**消息——`ai-blocked` 和 `ai-needs-detail`——写得更细，让人只看 Telegram 就知道为什么停下、接下来做什么：状态、`owner/repo#N <title>`、Issue 链接，然后是一行的原因、下一步动作、一句“Orbi 会自行恢复还是需要显式交接”（`base_ci_red` 与缺少检查读取权限这两种会自行恢复同一份交付；其它停止需要重新打标签，例如 `ai-blocked` → `ai-fix-needed`），以及这条消息所引用的停止评论的永久链接。两者都原样引用该停止评论里的原因与动作，消息与评论因此不会各说一套；评论没有记录原因时，这一行写“原因未知”，不会空着或凭空编造。它们在该停止评论写完之后才发送，因为只有那一刻原因和永久链接才都存在。
+
+需要人处理的问题消息——`ai-blocked`、`ai-needs-detail` 以及人工验收等待——结尾只带一行社区链接 `帮助：https://t.me/+kJRTTpFGBRU0M2Y9`（英文消息为 `Help: https://t.me/+kJRTTpFGBRU0M2Y9`），任务信息在上、这一行正好一行；普通交接（`ai-awaiting-merge`、合并通知、`orbi notify test`）不带。Orbi 的 GitHub 评论用完整的一句 `需要帮助？加入 Orbi 用户群：https://t.me/+kJRTTpFGBRU0M2Y9`：澄清评论、栏二非空的人工复核清单、以及 blocked 失败诊断，结尾都带这一句——绝不出现在没有要求人介入的评论里。
+
+## 设置 bot 和 chat id
+
+配置步骤：用 BotFather 创建 bot，然后：
+
+- 把 `ORBI_TELEGRAM_BOT_TOKEN=<token>` 写入 `<deploy_home>/.orbi/env`。
+- 向 bot 发送 `/start`（私聊），或把 bot 拉进群并在群里发一条消息。
+- 打开 `https://api.telegram.org/bot<token>/getUpdates` 复制 `message.chat.id`（群 id 以 `-` 开头）。
+- 把这个值设为 `orbi.toml` 里的 `telegram_chat_id`，然后用下一节确认这一对配置。
+
+```toml
+telegram_chat_id = "-1001234567890"
+```
+
+只有 chat id 没有 token 时，每个 tick 都会报告（`notify_failed reason=not_configured`），`orbi doctor` 和 `orbi notify test` 也会报告——但绝不阻塞交付，因为 `.orbi/env` 与 `orbi.toml` 是可能互相滞后的两个文件。
+
+## 用 `orbi notify test` 检查配置
+
+`orbi notify test` 向配置的 chat 发送一条测试消息并报告结果：确认送达时输出 `ok`、退出码 0；否则输出 `notify_failed reason=<reason>`——Telegram 自己的答复会作为 `detail=` 附上，例如 token 不对时的 `detail=Unauthorized`、chat id 不对时的 `detail=chat not found`——随后是社区帮助行，退出码 1。同样的失败原因随后会出现在 journal 里（`notify_failed reason=token_invalid`、`reason=rate_limited`、`reason=network_error` 等），因此丢掉消息的那个 tick 会留下痕迹，而不是悄无声息。
+
+## 配置改动何时生效
+
+每个 tick 在启动时读取本配置，因此改动从下一个启动的 tick 起生效；已在运行的交付沿用启动时的设置。其他方式等待的票——已经带上人工专属 `ai-human-review` 标签的票、里程碑确认票——不会发送。
+
+## bot token 不是配置键
+
+bot token 是密钥，不是 `orbi.toml` 的键：它只存在于 `<deploy_home>/.orbi/env` 的 `ORBI_TELEGRAM_BOT_TOKEN=...`。[配置](/zh/configuration) 说明了这层隔离到底覆盖到哪里——它不进 journal，也不传入 Pi session 的环境变量，而 Pi 进程以 Runner 的用户身份运行。
+
+## 合并也会被通知
+
+通知开启时，每个 tick 读取仓库最近更新的已合并 PR，并为自上次检查以来合并的、由 Orbi 开出的 PR（交付分支 `orbi/<owner>-<repo>-issue-<n>`；仅有 `orbi/` 前缀、例如自建的 `orbi/manual` 不算）各发一条消息——`Orbi · 代码已合并：owner/repo#N <title>` 加 PR 链接，语言跟随主机 `message_language`。开启（或重新开启、或修复缺失 token）后的第一个 tick 不会补发此前已发生的合并：它用当前最新的合并建立水位文件 `<repo_dir>/.orbi/notify-merged-since`，之后才通知新的合并。关闭通知会删除该水位文件，因此之后重新开启不会重放这段空档；读取失败记一条 `notify_failed reason=merged_check_failed` journal 行，下一个 tick 重试。两个限制：两个 tick 之间更新超过 100 个 PR 时，某次合并可能被挤出读取页而不再被通知；单槽 Runner 忙于一次交付时，下一个 tick（以及消息）要等到该交付结束。

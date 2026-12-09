@@ -1,0 +1,49 @@
+---
+title: Telegram notifications and orbi notify test
+description: "Which messages does Orbi send to Telegram, how do you set the bot and chat id up, and how do you check the setup with orbi notify test?"
+---
+
+Orbi can reach the person who owns the queue outside GitHub: it sends one Telegram message per state that needs a human, and `orbi notify test` sends one test message so you know the bot and the chat id you configured really deliver.
+
+Notifications are ON when `telegram_chat_id` is set in `orbi.toml` and off when it is unset. Sending is a pure bypass — a failure is recorded as the `notify_failed` journal line ([Operations](/operations)) and never fails a delivery or changes a label.
+
+## Which messages Orbi sends
+
+When Orbi NEWLY adds `ai-blocked`, `ai-needs-detail` or `ai-awaiting-merge` to a task, it sends ONE Telegram message (private chat or group) naming the state, `owner/repo#N <title>` and the Issue link. The human-review gate (`human_review_gate`) also sends ONE message — `Waiting for your review` — once per delivery: when its PR opens and the checklist asks a person to confirm something (a non-empty column 2), next to that checklist. A delivery whose column 2 is empty needs no human and sends nothing, and later ticks never repeat the message. A label a person adds by hand is their own action and sends nothing.
+
+## What a problem message contains
+
+The two PROBLEM messages — `ai-blocked` and `ai-needs-detail` — say more than that, so a person can tell from Telegram what stopped and what to do: the state, `owner/repo#N <title>`, the Issue link, then the reason in one line, the next action, one sentence saying whether Orbi resumes by itself or needs an explicit handoff (`base_ci_red` and the missing check-read permission resume the same delivery by themselves; every other stop needs a relabel, e.g. `ai-blocked` → `ai-fix-needed`), and the permalink of the stop comment they were written from. Both quote the stop comment's own reason and action, so the message and that comment never disagree; a stop whose comment records no reason says `the reason is unknown` in one line instead of showing an empty one. They are sent right AFTER the stop comment lands, because that is the moment both the reason and the permalink exist.
+
+A message that is a problem the person must resolve — `ai-blocked`, `ai-needs-detail` and the human-review wait — ends with the community link as one short line, `Help: https://t.me/+kJRTTpFGBRU0M2Y9` (`帮助：https://t.me/+kJRTTpFGBRU0M2Y9` in Chinese), so the task lines stay first and the help line fits one phone line; a normal handoff (`ai-awaiting-merge`, a merged PR, `orbi notify test`) does not. Orbi's GitHub comments carry the full community sentence `Need help? Join the Orbi community: https://t.me/+kJRTTpFGBRU0M2Y9`: the clarification comment, a human-review checklist whose column 2 is non-empty, and the blocked failure diagnostic end with it — never a comment that does not ask a person to step in.
+
+## Set the bot and the chat id up
+
+Setup: create a bot with BotFather, then:
+
+- Add `ORBI_TELEGRAM_BOT_TOKEN=<token>` to `<deploy_home>/.orbi/env`.
+- Send `/start` to the bot (private chat), or add the bot to the group and post a message there.
+- Open `https://api.telegram.org/bot<token>/getUpdates` and copy `message.chat.id` (group ids start with `-`).
+- Set that value as `telegram_chat_id` in `orbi.toml`, then confirm the pair with the next section.
+
+```toml
+telegram_chat_id = "-1001234567890"
+```
+
+A chat id without a token is reported every tick (`notify_failed reason=not_configured`), by `orbi doctor` and by `orbi notify test` — but never blocks a delivery, because `.orbi/env` and `orbi.toml` are separate files that can lag each other.
+
+## Check the setup with `orbi notify test`
+
+`orbi notify test` sends one test message to the configured chat and reports the outcome: `ok` with exit code 0 when the send is confirmed, otherwise `notify_failed reason=<reason>` — with Telegram's own answer as `detail=` when it sent one, for example `detail=Unauthorized` for a wrong token or `detail=chat not found` for a wrong chat id — followed by the community help line, exit code 1. The same failure reasons then appear in the journal (`notify_failed reason=token_invalid`, `reason=rate_limited`, `reason=network_error`, ...), so the tick that drops a message leaves a trace instead of staying silent.
+
+## When a configuration change takes effect
+
+Each tick reads this config when it starts, so a change applies from the next tick that starts; a delivery already running keeps the settings it started with. Tickets waiting in other ways — one that already carries the human-only `ai-human-review` label, or a milestone confirmation ticket — send nothing.
+
+## The bot token is not a config key
+
+The bot token is a secret, not an `orbi.toml` key: it lives only in `<deploy_home>/.orbi/env` as `ORBI_TELEGRAM_BOT_TOKEN=...`. [Configuration](/configuration#notifications) states exactly how far that isolation goes — it is kept out of the journal and out of the Pi session's environment, while the Pi process runs as the Runner's user.
+
+## Merges are announced too
+
+On every tick with notifications on, Orbi reads the repository's most recently updated merged pull requests and sends ONE message per PR Orbi opened (the delivery branch `orbi/<owner>-<repo>-issue-<n>` — an `orbi/` prefix alone, such as a self-named `orbi/manual`, is not Orbi's) merged since the last check — `Orbi · Code merged: owner/repo#N <title>` plus the PR link, in the host `message_language`. The first tick after notifications are enabled (or re-enabled, or after a missing token is fixed) announces nothing for merges that already happened: it creates the watermark `<repo_dir>/.orbi/notify-merged-since` from the newest merge and only later merges are announced. Turning notifications off deletes that watermark, so a later re-enable never replays the gap; a failed read is one `notify_failed reason=merged_check_failed` journal line and the next tick retries. Two limits: more than 100 pull requests updated between two ticks can push a merge off the read page, and it is then not announced; and while a single-slot Runner is busy with a delivery, the next tick — and so the message — waits until that delivery ends.
