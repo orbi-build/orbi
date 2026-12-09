@@ -1909,7 +1909,7 @@ def _preflight(config: config_domain.RunnerConfig) -> None:
         check_unit_drift(
             config.deploy_home, unit_name=config.unit_name,
             max_concurrency=config.max_concurrency,
-            insights=config.insights_timer,
+            insights=config.insights_timer, run_command=run_command,
         )
     except UnitDriftError:
         sync_drifted_units(
