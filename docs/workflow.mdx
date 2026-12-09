@@ -1204,6 +1204,11 @@ DAG, no priority numbers, no separate queues:
      the release commit (a repository with no observed CI may
      pass with explicit no-checks evidence; once the base has CI, an empty
      check list on a newly pushed version commit waits for registration.
+     The CI judged is the repository's own workflows: a run GitHub starts
+     by itself on the commit (the Dependabot dependency-graph submission,
+     event `dynamic`) is not repository CI — the repository can neither
+     fix nor rerun it — so it never gates the release, while a red
+     repository check such as `tests` still blocks it (Issue #2636).
      A pending check is an intermediate state —
      the gate waits for the final conclusion, one `release_waiting_ci`
      journal line and one progress-comment update per poll, up to

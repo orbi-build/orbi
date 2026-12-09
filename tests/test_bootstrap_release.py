@@ -25,6 +25,7 @@ import orbi.github as github
 import orbi.journal as journal
 import orbi.milestone as milestone
 import orbi.release as release
+import orbi.release_ci as release_ci
 import orbi.release_closeout as release_closeout
 import orbi.release_declaration as release_declaration
 import orbi.release_git as release_git
@@ -43,6 +44,7 @@ from tests.fakes.github import FakeGh
 from tests.fakes.bootstrap_release import (
     _EMPTY_SCOPE_BODY,
     _NEITHER_SCOPE_BODY,
+    DEPENDABOT_GRAPH_SUITE,
     LEGACY_TEST_COMMAND_DECLARATION_BODY,
     MILESTONE_ISSUES_COMMAND,
     MILESTONE_LIST_COMMAND,
@@ -60,9 +62,16 @@ from tests.fakes.bootstrap_release import (
     make_release_process_env,
     make_release_transport,
     make_release_race_clones,
+    make_commit_ci_gh,
     make_release_range_repo,
     make_scope_gh,
+    v0786_check_run,
+    v0786_check_runs,
+    v0786_workflow_run,
+    v0786_workflow_runs,
     mock_release_range_gh,
+    workflow_runs_page,
+    V0786_RELEASE_COMMIT,
 )
 from tests.fakes.bootstrap_delivery import _git_output, make_local_remote_pair
 from tests.test_bootstrap_runner_reconcile import _sweep_github
@@ -1013,6 +1022,114 @@ def test_check_release_gates_classifies_checks_through_the_shared_checker(
     )
 
 
+def test_make_commit_ci_gh_rejects_unexpected_commands(monkeypatch):
+    """The commit-CI fake answers the gate's two reads only (Issue #2636):
+    any other command fails the test loudly instead of reaching the
+    subprocess seam."""
+    fake = make_commit_ci_gh(monkeypatch, check_runs=[], workflow_runs=[])
+    with pytest.raises(AssertionError, match="unexpected command"):
+        fake(["gh", "pr", "list"])
+
+
+def test_release_gate_ignores_githubs_own_dependency_graph_job(monkeypatch):
+    """Issue #2636 / release v0.7.86: the release gate blocked on
+    `update-pip-graph`, a job GitHub runs on its own on the release commit
+    and the repository can neither fix nor rerun. The gate judges the
+    repository's own CI: the failed GitHub-run check is not among the
+    checks it counts, and the release passes."""
+    make_commit_ci_gh(
+        monkeypatch,
+        check_runs=v0786_check_runs(),
+        workflow_runs=v0786_workflow_runs(),
+    )
+    evidence, gated = release.check_release_gates(
+        "o/r", V0786_RELEASE_COMMIT, 99,
+    )
+    # The evidence line still counts the repository's checks — the two
+    # workflows plus the third-party Mintlify check, judged exactly as
+    # before — and never GitHub's own job.
+    assert evidence == [
+        "no open Issue carries ai-in-progress / ai-pr-opened / ai-fix-needed",
+        "CI on the release commit: 3 check(s) all success/neutral/skipped",
+    ]
+    assert gated is True
+
+
+def test_release_gate_still_fails_on_a_failed_repository_check(monkeypatch):
+    """Issue #2636 acceptance 2: the same commit with a red `tests` still
+    fails the gate with the same message as today — only GitHub's own runs
+    are ignored."""
+    make_commit_ci_gh(
+        monkeypatch,
+        check_runs=v0786_check_runs(tests_conclusion="failure"),
+        workflow_runs=v0786_workflow_runs(),
+    )
+    with pytest.raises(
+        RuntimeError,
+        match=("check 'tests' is completed/failure on the release commit "
+               + V0786_RELEASE_COMMIT),
+    ):
+        release.check_release_gates("o/r", V0786_RELEASE_COMMIT, 99)
+
+
+def test_release_gate_ignores_a_commit_with_only_github_started_runs(
+        monkeypatch):
+    """Issue #2636 acceptance 3: when the only check runs on the commit are
+    GitHub's own dynamic jobs, the gate neither waits on a pending one nor
+    fails on a red one — it behaves exactly like a commit with no
+    repository checks."""
+    make_commit_ci_gh(
+        monkeypatch,
+        check_runs=[
+            v0786_check_run("update-pip-graph", "completed", "failure",
+                            DEPENDABOT_GRAPH_SUITE),
+            v0786_check_run("Graph Update: pip in /.", "in_progress", None,
+                            DEPENDABOT_GRAPH_SUITE),
+        ],
+        workflow_runs=[
+            v0786_workflow_run(DEPENDABOT_GRAPH_SUITE, "dynamic",
+                               "dynamic/dependabot/update-graph"),
+        ],
+    )
+    monkeypatch.setattr(
+        "time.sleep",
+        lambda seconds: pytest.fail(f"the gate waited {seconds}s"),
+    )
+    evidence, gated = release.check_release_gates(
+        "o/r", V0786_RELEASE_COMMIT, 99,
+    )
+    assert gated is False
+    assert evidence[-1] == (
+        f"CI on the release commit: no check runs on "
+        f"{V0786_RELEASE_COMMIT} (nothing to gate)"
+    )
+
+
+def test_release_ci_attributes_a_check_run_to_the_run_that_produced_it():
+    """Issue #2636: `check_suite.id` is the one link from a check run to
+    the workflow run that produced it. A run outside the repository's
+    workflow files is GitHub's own and its checks are dropped; a run whose
+    path cannot be read is judged exactly as before, and a check run no
+    workflow run claims (a third-party app) keeps today's verdict."""
+    check_runs = [
+        v0786_check_run("update-pip-graph", "completed", "failure", 1),
+        v0786_check_run("tests", "completed", "success", 2),
+        v0786_check_run("Mintlify Deployment", "completed", "skipped", 3),
+        {"name": "no-suite", "status": "completed", "conclusion": "success"},
+    ]
+    workflow_runs = [
+        v0786_workflow_run(1, "dynamic", "dynamic/dependabot/update-graph"),
+        v0786_workflow_run(2, "push", ".github/workflows/ci.yml"),
+        v0786_workflow_run(3, "push", ""),              # unreadable path
+        {"check_suite_id": 4, "path": None},            # unreadable path
+        {"event": "dynamic", "path": "dynamic/y"},      # no suite id
+    ]
+    kept = release_ci.repository_check_runs(check_runs, workflow_runs)
+    assert [run["name"] for run in kept] == [
+        "tests", "Mintlify Deployment", "no-suite",
+    ]
+
+
 def test_check_release_gates_waits_for_pending_ci_then_passes(
         monkeypatch, caplog):
     """Issue #268 regression (the 2026-09-04 v0.3.0 scene): the release
@@ -1027,6 +1144,10 @@ def test_check_release_gates_waits_for_pending_ci_then_passes(
 
     def fake_run_command(command, **kwargs):
         if command[:2] == ["gh", "api"]:
+            if "/actions/runs?" in command[2]:
+                # The commit's workflow runs (Issue #2636) are not part of
+                # the polled check-run sequence: answer with none.
+                return workflow_runs_page()
             page = pages.pop(0)
             if not pages:
                 pages.append(page)
@@ -1065,6 +1186,9 @@ def test_check_release_gates_waits_then_fails_on_final_ci_failure(
 
     def fake_run_command(command, **kwargs):
         if command[:2] == ["gh", "api"]:
+            if "/actions/runs?" in command[2]:
+                # The commit's workflow runs (Issue #2636): none.
+                return workflow_runs_page()
             page = pages.pop(0)
             if not pages:
                 pages.append(page)
@@ -1083,6 +1207,9 @@ def test_check_release_gates_ci_wait_times_out(monkeypatch, caplog):
     explicitly distinct from a CI failure."""
     def fake_run_command(command, **kwargs):
         if command[:2] == ["gh", "api"]:
+            if "/actions/runs?" in command[2]:
+                # The commit's workflow runs (Issue #2636): none.
+                return workflow_runs_page()
             return check_runs_page([("tests", "in_progress", None)])
         return "[]"
 
