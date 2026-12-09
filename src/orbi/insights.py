@@ -44,6 +44,7 @@ from orbi.insights_judge import (
     INSIGHTS_CATEGORIES,
     INSIGHTS_FAILURE_LIMIT,
     INSIGHTS_SESSION_ERRORS,
+    insights_session_name,
     judge_delivery,
     parse_verdicts,
 )
@@ -301,13 +302,30 @@ def _change_text(repo_dir: Path, repo: str, item: dict) -> dict:
     }
 
 
+_TRUNCATION_MARKER = "\n[truncated]\n"
+
+
 def _cut(text: str, limit: int) -> str:
     if limit <= 0:
         return ""
     if len(text) <= limit:
         return text
-    marker = "\n[truncated]\n"
-    return text[:max(0, limit - len(marker))] + marker
+    return text[:max(0, limit - len(_TRUNCATION_MARKER))] + _TRUNCATION_MARKER
+
+
+def _full_evidence(issue_text: str, delivery_patch: str,
+                   changes: list[dict]) -> str:
+    """The evidence when every piece fits one judgment session."""
+    blocks = [
+        f"# Delivery Issue\n\n{issue_text}",
+        f"# Delivery diff on the base branch\n\n{delivery_patch}",
+    ]
+    for change in changes:
+        blocks.append(
+            f"# Later change {change['change_id']}\n\n{change['text']}\n\n"
+            f"## Diff on the delivery's files\n\n{change['diff']}"
+        )
+    return "\n\n".join(blocks)
 
 
 def build_evidence(issue_text: str, delivery_patch: str, changes: list[dict],
@@ -322,18 +340,10 @@ def build_evidence(issue_text: str, delivery_patch: str, changes: list[dict],
     gets at most a third of the budget, so a very long ticket can never
     crowd the hunks out of the evidence entirely.
     """
-    blocks = [
-        f"# Delivery Issue\n\n{issue_text}",
-        f"# Delivery diff on the base branch\n\n{delivery_patch}",
-    ]
-    for change in changes:
-        blocks.append(
-            f"# Later change {change['change_id']}\n\n{change['text']}\n\n"
-            f"## Diff on the delivery's files\n\n{change['diff']}"
-        )
-    full = "\n\n".join(blocks)
+    full = _full_evidence(issue_text, delivery_patch, changes)
     if len(full) <= max_chars:
         return full
+    separator = "\n\n"
     issue_share = max(1, max_chars // 3)
     parts = [f"# Delivery Issue\n\n{_cut(issue_text, issue_share)}"]
     remaining = max_chars - len(parts[0])
@@ -346,17 +356,52 @@ def build_evidence(issue_text: str, delivery_patch: str, changes: list[dict],
             f"## Diff on the delivery's files\n\n{change['touched_diff']}\n\n"
             f"{change['text']}"
         )
-        if remaining <= 0:
+        # The separator is spent too: the joined evidence must stay
+        # within the budget, and _cut needs room for its marker.
+        if remaining <= len(separator) + len(_TRUNCATION_MARKER):
             break
-        kept = _cut(block, remaining)
+        kept = _cut(block, remaining - len(separator))
         parts.append(kept)
-        remaining -= len(kept)
+        remaining -= len(kept) + len(separator)
     if remaining > 80:
+        header = "# Delivery diff on the base branch\n\n"
         parts.append(
-            f"# Delivery diff on the base branch\n\n"
-            f"{_cut(delivery_patch, remaining - 40)}"
+            f"{header}"
+            f"{_cut(delivery_patch, remaining - len(separator) - len(header))}"
         )
-    return "\n\n".join(parts)
+    return separator.join(parts)
+
+
+def evidence_batches(issue_text: str, delivery_patch: str,
+                     changes: list[dict],
+                     max_chars: int = MAX_EVIDENCE_CHARS,
+                     ) -> list[tuple[list[dict], str]]:
+    """Split the later changes into session-sized evidence (Issue #2645).
+
+    Changes stay in order. A batch grows while its untouched evidence fits
+    the budget; the change that no longer fits starts the next batch. So
+    only a change that cannot fit a session even alone reaches
+    `build_evidence`'s truncation, which keeps its id and touched hunk
+    and cuts its text first.
+    """
+    batches: list[list[dict]] = []
+    current: list[dict] = []
+    for change in changes:
+        candidate = [*current, change]
+        if current and len(
+                _full_evidence(issue_text, delivery_patch, candidate)
+        ) > max_chars:
+            batches.append(current)
+            current = [change]
+        else:
+            current = candidate
+    if current:
+        batches.append(current)
+    return [
+        (batch, build_evidence(issue_text, delivery_patch, batch,
+                               max_chars=max_chars))
+        for batch in batches
+    ]
 
 
 def _cached_verdicts(entry: object, change_ids: list[str]) -> list[dict] | None:
@@ -399,17 +444,23 @@ def _judgment_entry(config, repo, delivery, changes, raw_patch, *,
     if verdicts is not None:
         return entry, verdicts
     issue = delivery_issue(delivery, repo)
-    sessions.append(str(Path(session_root) / f"pr-{delivery.issue_number}"))
-    evidence = build_evidence(
+    batches = evidence_batches(
         issue_material.text(issue), raw_patch, changes,
         max_chars=max_evidence_chars,
     )
     try:
-        verdicts = judge_delivery(
-            issue, change_ids, evidence,
-            language_code=language_code, config=config,
-            repo=repo, session_root=session_root,
-        )
+        verdicts: list[dict] = []
+        for part, (batch, evidence) in enumerate(batches, start=1):
+            sessions.append(str(
+                Path(session_root) / insights_session_name(
+                    delivery.issue_number, part,
+                )
+            ))
+            verdicts.extend(judge_delivery(
+                issue, [change["change_id"] for change in batch], evidence,
+                language_code=language_code, config=config,
+                repo=repo, session_root=session_root, part=part,
+            ))
         return {"status": "judged", "failures": 0, "verdicts": verdicts}, verdicts
     except INSIGHTS_SESSION_ERRORS as exc:
         failures = (
