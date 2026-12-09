@@ -857,6 +857,7 @@ registry — in both directions (a name only in code or only in docs fails
 | `gh_write_retry` | a transient `gh` write failure is retried with backoff |
 | `insights_judgment_failed` | one delivery-insights model session produced no usable verdict (counted and retried) |
 | `insights_grouping_failed` | the delivery-insights grouping session produced no usable answer: this run files no proposal |
+| `insights_change_issue_unreadable` | the Issue a later change was made for could not be read: the judgment keeps the PR title and description (Issue #2649) |
 | `suggest_started` | an `orbi suggest` run started (first line of its run) |
 | `suggest_created` | `orbi suggest` filed or labeled an Issue |
 | `suggest_failed` | an `orbi suggest` run failed (invalid result or failed `gh` call) |

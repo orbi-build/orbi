@@ -120,12 +120,16 @@ class FakeGhReads:
     """Answer the read-only gh calls insights makes."""
 
     def __init__(self, *, pull_requests=None, issues=None,
-                 commit_prs=None, pr_view_payload=None):
+                 commit_prs=None, pr_view_payload=None, pr_views=None):
         self.pull_requests = list(pull_requests or [])
         self.issues = dict(issues or {})
         self.commit_prs = dict(commit_prs or {})
         # A payload that is not a PR object, for the shape check's test.
         self.pr_view_payload = pr_view_payload
+        # A later-change PR is not a delivery, so it is not in
+        # pull_requests: pr_views answers its own gh pr view read
+        # (Issue #2649 reads the Issue a later change was made for).
+        self.pr_views = dict(pr_views or {})
         self.commands: list[list[str]] = []
 
     def __call__(self, command: list[str], **kwargs) -> str:
@@ -139,6 +143,8 @@ class FakeGhReads:
             for pr in self.pull_requests:
                 if pr.get("number") == number:
                     return json.dumps(pr)
+            if number in self.pr_views:
+                return json.dumps(self.pr_views[number])
             raise subprocess.CalledProcessError(
                 1, command, stderr=f"gh: no pull request #{number}",
             )
