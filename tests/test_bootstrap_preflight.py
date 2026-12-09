@@ -2039,6 +2039,10 @@ def test_main_unit_drift_clean_proceeds_to_claim(monkeypatch, tmp_path,
     monkeypatch.setattr(
         runner, "check_unit_drift", scheduler.check_unit_drift,
     )
+    # The clean tick start now also enables the weekly insights timer
+    # (Issue #2642); record the scheduler commands so this scene never
+    # depends on the host's own systemd session.
+    _fake_preflight_run(monkeypatch, installed)
     _write_prompts(tmp_path)
     config = tmp_path / "orbi.toml"
     config.write_text(
@@ -2095,7 +2099,7 @@ def test_main_tick_start_installs_and_enables_a_missing_insights_timer(
 
 @_unit_drift_systemd
 def test_main_tick_start_enables_an_installed_insights_timer_without_drift(
-    monkeypatch, tmp_path,
+    monkeypatch, tmp_path, caplog,
 ):
     """Issue #2642 acceptance 2: the timer file is current but not
     enabled (v0.7.83-v0.7.87); no unit drifted, and the tick start still
@@ -2111,10 +2115,15 @@ def test_main_tick_start_enables_an_installed_insights_timer_without_drift(
         encoding="utf-8",
     )
     stub_delivery_claim(monkeypatch)
-    assert runner.main(["--config", str(config)]) == 0
+    with caplog.at_level("INFO"):
+        assert runner.main(["--config", str(config)]) == 0
     assert [
         "systemctl", "--user", "enable", "--now", "orbi-insights@1.timer",
     ] in calls
+    # No unit file drifted: the enablement is the tick start's own step,
+    # not a side effect of the drift self-heal.
+    assert "unit_drift result=clean" in caplog.text
+    assert "unit_drift result=auto_synced" not in caplog.text
 
 
 def test_main_preflight_receives_the_configured_repo_dir(
