@@ -348,6 +348,44 @@ def test_commit_check_runs_returns_the_array(monkeypatch):
         github.commit_check_runs("o/r", "abc")
 
 
+def test_commit_workflow_runs_reads_every_page(monkeypatch):
+    """Issue #2636: the commit's workflow runs — the fact that separates
+    the repository's own CI from a run GitHub started by itself."""
+    captured = []
+    monkeypatch.setattr(seam, "run_command", lambda c, **k: (
+        captured.append(c),
+        json.dumps([
+            {"total_count": 2,
+             "workflow_runs": [{"path": "dynamic/dependabot/update-graph"}]},
+            {"total_count": 2,
+             "workflow_runs": [{"path": ".github/workflows/ci.yml"}]},
+        ]))[1])
+
+    runs = github.commit_workflow_runs("o/r", "abc")
+    assert [run["path"] for run in runs] == [
+        "dynamic/dependabot/update-graph", ".github/workflows/ci.yml",
+    ]
+    assert captured == [[
+        "gh", "api", "repos/o/r/actions/runs?head_sha=abc",
+        "--paginate", "--slurp", "--include",
+    ]]
+
+    monkeypatch.setattr(seam, "run_command", lambda c, **k: "{}")
+    with pytest.raises(ValueError, match="array of pages|must be pages"):
+        github.commit_workflow_runs("o/r", "abc")
+
+    monkeypatch.setattr(
+        seam, "run_command", lambda c, **k: '[{"total_count": 0}]')
+    with pytest.raises(ValueError, match="workflow_runs array"):
+        github.commit_workflow_runs("o/r", "abc")
+
+    monkeypatch.setattr(
+        seam, "run_command",
+        lambda c, **k: '[{"total_count": 1, "workflow_runs": [7]}]')
+    with pytest.raises(ValueError, match="workflow_runs array"):
+        github.commit_workflow_runs("o/r", "abc")
+
+
 def test_commit_check_runs_merges_every_page(monkeypatch):
     """Issue #1993: 31 runs over two pages, the failure on page two.
 

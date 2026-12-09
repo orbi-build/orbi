@@ -18,6 +18,7 @@ import orbi.release_run as release_run
 import orbi.runner as runner
 from orbi import gh_response
 from seam import seam
+from tests.fakes.github import command_is
 
 
 def check_runs_pages(pages) -> str:
@@ -46,6 +47,95 @@ def check_runs_page(runs) -> str:
     page object `{total_count, check_runs}` — never the bare run list.
     """
     return check_runs_pages([runs])
+
+
+def workflow_runs_page(runs=()) -> str:
+    """Answer the commit's workflow-runs read (Issue #2636).
+
+    `commit_workflow_runs` asks `gh api
+    repos/<repo>/actions/runs?head_sha=<commit> --paginate --slurp`, so a
+    one-page answer is an array holding one REST page object
+    `{total_count, workflow_runs}`. The gate attributes a check run to the
+    run that produced it through `check_suite.id` / `check_suite_id`; a
+    page with no runs attributes nothing, so every check run is judged as
+    before.
+    """
+    return json.dumps([
+        {"total_count": len(runs), "workflow_runs": list(runs)},
+    ])
+
+
+def check_runs_page_raw(runs) -> str:
+    """One check-runs answer from REST check-run objects, not tuples."""
+    return json.dumps([{"total_count": len(runs), "check_runs": list(runs)}])
+
+
+# The release commit of v0.7.86 (Issue #2636), exactly as the live API
+# reported it on 2026-12-09: GitHub's own dynamic Dependabot
+# dependency-graph job (event `dynamic`, path
+# `dynamic/dependabot/update-graph`, check `update-pip-graph`) failed on
+# GitHub's own HTTP 500 while both repository workflows passed.
+V0786_RELEASE_COMMIT = "f14be9e34013db060b50e816198af49f5fa8029b"
+# check_suite ids of that commit: the dynamic run and the two workflows.
+DEPENDABOT_GRAPH_SUITE = 130367135053
+_CI_SUITE = 130367118999
+_CI_MACOS_SUITE = 130367119287
+
+
+def v0786_check_run(name, status, conclusion, suite_id):
+    """One check run of the v0.7.86 commit, in the REST shape."""
+    return {"name": name, "status": status, "conclusion": conclusion,
+            "check_suite": {"id": suite_id}}
+
+
+def v0786_workflow_run(suite_id, event, path):
+    """One workflow run of the v0.7.86 commit, in the REST shape."""
+    return {"check_suite_id": suite_id, "event": event, "path": path}
+
+
+def v0786_check_runs(tests_conclusion="success"):
+    """The four check runs GitHub reported on f14be9e (Issue #2636)."""
+    return [
+        v0786_check_run("update-pip-graph", "completed", "failure",
+                        DEPENDABOT_GRAPH_SUITE),
+        v0786_check_run("Mintlify Deployment", "completed", "skipped",
+                        130367113891),
+        v0786_check_run("macos-compatibility", "completed", "success",
+                        _CI_MACOS_SUITE),
+        v0786_check_run("tests", "completed", tests_conclusion, _CI_SUITE),
+    ]
+
+
+def v0786_workflow_runs():
+    """The three workflow runs GitHub reported on f14be9e (Issue #2636)."""
+    return [
+        v0786_workflow_run(DEPENDABOT_GRAPH_SUITE, "dynamic",
+                           "dynamic/dependabot/update-graph"),
+        v0786_workflow_run(_CI_SUITE, "push", ".github/workflows/ci.yml"),
+        v0786_workflow_run(_CI_MACOS_SUITE, "push",
+                           ".github/workflows/ci-macos.yml"),
+    ]
+
+
+def make_commit_ci_gh(monkeypatch, *, check_runs, workflow_runs):
+    """Answer the release gate's two commit-CI reads (Issue #2636).
+
+    `check_release_gates` reads the commit's check runs and, to tell the
+    repository's own CI from GitHub's own runs on it, the commit's workflow
+    runs; both are answered from the given REST objects. Any other command
+    fails the test loudly.
+    """
+    def fake_run_command(command, **kwargs):
+        if command_is(command, "gh", "issue", "list"):
+            return json.dumps([])
+        if command_is(command, "gh", "api"):
+            if "/actions/runs?" in command[2]:
+                return workflow_runs_page(workflow_runs)
+            return check_runs_page_raw(check_runs)
+        raise AssertionError(f"unexpected command: {command}")
+
+    monkeypatch.setattr(seam, "run_command", fake_run_command)
+    return fake_run_command
 
 
 RELEASE_DECLARATION_BODY = """Ship v0.3.0 to the remote.
@@ -234,6 +324,10 @@ def make_gate_gh(monkeypatch, *, leftover_labels=None, check_runs=None,
                 ]
             return json.dumps([{"number": n} for n in numbers])
         if command[:2] == ["gh", "api"]:
+            if "/actions/runs?" in command[2]:
+                # The commit's workflow runs (Issue #2636): none, so no
+                # check run is attributed to GitHub's own runs.
+                return workflow_runs_page()
             if check_runs_failure is not None:
                 status, remaining = check_runs_failure
                 raise gh_response.GitHubRequestFailed(
@@ -273,6 +367,10 @@ def make_registration_lag_gh(monkeypatch, api_responses):
         if command[:3] == ["gh", "issue", "list"]:
             return json.dumps([])
         if command[:2] == ["gh", "api"]:
+            if "/actions/runs?" in command[2]:
+                # The commit's workflow runs (Issue #2636) are not part of
+                # the polled check-run sequence: answer with none.
+                return workflow_runs_page()
             return check_runs_page(api_responses.pop(0))
         raise AssertionError(f"unexpected command: {command}")
 
@@ -618,6 +716,10 @@ def make_release_process_env(monkeypatch, *, body=RELEASE_DECLARATION_BODY,
                 return json.dumps({"id": 4242, "body": "created"})
             return ""
         if command[:2] == ["gh", "api"]:
+            if "/actions/runs?" in command[2]:
+                # The commit's workflow runs (Issue #2636): none, so every
+                # check run is judged as before this filter.
+                return workflow_runs_page()
             if milestone_items is not None:
                 match = re.fullmatch(
                     r"repos/o/r/(issues|pulls)\?state=(\w+)&milestone=(\d+)"

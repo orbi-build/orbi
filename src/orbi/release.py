@@ -8,9 +8,10 @@ scope, and the two pre-release gates (no in-flight delivery in the
 Milestone, green CI on the release commit).
 
 Its GitHub and git data access goes through the `orbi.github` /
-`orbi.gitops` leaves and the `orbi.journal` seam. The execution
-half lives in `orbi.release_run.process_release` and the tag,
-publish, closeout and Milestone steps in `orbi.release_closeout`
+`orbi.gitops` leaves and the `orbi.journal` seam. The CI judgement of
+the release commit (gate 2) lives in `orbi.release_ci` (Issue #2636);
+the execution half lives in `orbi.release_run.process_release` and the
+tag, publish, closeout and Milestone steps in `orbi.release_closeout`
 (Issue #1859); neither of them is imported here, so this domain never
 loads the state machine around it. The Issue-body declaration syntax
 itself lives in the leaf `orbi.release_declaration` (Issue #1643).
@@ -18,19 +19,17 @@ itself lives in the leaf `orbi.release_declaration` (Issue #1643).
 from __future__ import annotations
 
 import subprocess
-import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from orbi import checks, failure, gh_response, version_string
+from orbi import failure, release_ci, version_string
 from orbi import delivery_labels
 from orbi.config import (
     RELEASE_CI_WAIT_SECONDS, RELEASE_DELIVERIES_WAIT_SECONDS,
     RELEASE_VERSION_FILE_OPTIONS,
 )
 from orbi.github import (
-    commit_check_runs,
     issue_view,
     list_issues,
     list_milestones,
@@ -67,11 +66,8 @@ ROLE_RELEASE = "release"
 # slot while other deliveries finish: the limit applies to one gate
 # attempt and the next tick retries the same ready release ticket. The
 # TOML fields `release_ci_wait_seconds` / `release_deliveries_wait_seconds`
-# override the defaults (the #228 pattern).
-# Poll cadence while waiting: one `release_waiting_ci` journal line plus
-# one progress-comment PATCH per poll — the same 30s GitHub cadence as
-# the live progress heartbeat (PI_HEARTBEAT_SECONDS).
-RELEASE_CI_POLL_INTERVAL = 30.0
+# override the defaults (the #228 pattern). The CI poll cadence lives
+# with the CI judgement in `orbi.release_ci` (Issue #2636).
 
 
 def resolve_release_declaration(
@@ -370,26 +366,17 @@ def check_release_gates(repo: str, release_commit: str,
        release's delivery and never blocks it. Without a `milestone`
        there is nothing to scope by and the pre-#671 repository-wide
        scan is unchanged.
-    2. CI on the release commit is green: every check run reported by
-       the GitHub API for the commit is `completed` with a
-       `success`/`neutral`/`skipped` conclusion (a failing, cancelled
-       or error check fails the gate; no check runs at all is recorded
-       as such, not invented — EXCEPT when the caller passes
-       ``repo_has_ci=True``, the frozen base already showed checks, so
-       this repository runs CI and an empty list on a freshly pushed
-       commit means the checks have not REGISTERED yet (GitHub creates
-       CheckRuns seconds after the push): the gate then
-       polls within the same budget until the first check appears and
-       never passes an empty list as "nothing to gate"). A PENDING
-       check (queued/in_progress —
-       the release commit is born from the last delivery merge, so its
-       CI is almost always still running) is not a
-       conclusion: the gate polls until every check completes (one
-       `release_waiting_ci` journal line per poll, the wait reflected
-       through `on_wait`), then decides on the final conclusions.
-       Waiting past `ci_wait_seconds` fails with its own timeout
-       reason, explicitly distinct from a CI failure. The rule is
-       `checks.classify_checks` (Issue #1889), shared with the merge gate.
+    2. CI on the release commit is green — judged by
+       `orbi.release_ci.check_release_commit_ci`, which holds the whole
+       rule: every check run the repository's OWN workflows produced is
+       `completed` with a `success`/`neutral`/`skipped` conclusion,
+       a pending check is waited out up to `ci_wait_seconds` (its own
+       timeout reason, never a CI failure), an empty list waits for the
+       first registration when `repo_has_ci`, and GitHub's own dynamic
+       runs on the commit (the Dependabot dependency-graph submission,
+       Issue #2636) are not repository CI and never gate the release.
+       The classifier is `checks.classify_checks` (Issue #1889), shared
+       with the merge gate.
 
     Open PRs are deliberately NOT a gate: an open PR is queue state, never a release
     premise. The release contract is the milestone's closed-Issue scope
@@ -398,17 +385,9 @@ def check_release_gates(repo: str, release_commit: str,
     about the release. A stranded PR is the delivery loop's takeover /
     reconciliation job, not the release gate's.
 
-    A real `gh` failure (auth, rate limit, API error) propagates
-    unchanged — a gate that cannot be checked is a failed gate. The one
-    exception is GitHub's HTTP 403 **with quota left** for the check-runs
-    query (read from the response status, never from the output text): it
-    is reported as a missing Checks:read credential permission so the
-    blocked release is actionable. A rate-limited 403 (no quota left) is
-    a transient GitHub failure and propagates unchanged, so it requeues
-    instead of asking for a credential repair (Issue #1768). A wait budget
-    that runs out raises `failure.ReleaseGateWaitTimeout`, which the
-    blocked comment reports as a human decision rather than a transient
-    failure (Issue #1760).
+    A real `gh` failure propagates unchanged — a gate that cannot be
+    checked is a failed gate (the 403/permission and rate-limit split and
+    the wait-timeout type live with the CI judgement, Issues #1760/#1768).
     """
     evidence: list[str] = []
     open_deliveries: set[int] = set()
@@ -454,94 +433,15 @@ def check_release_gates(repo: str, release_commit: str,
         f"no open Issue{scope} carries "
         f"{delivery_labels.IN_PROGRESS_LABEL} / {delivery_labels.PR_OPENED_LABEL} / {delivery_labels.FIX_NEEDED_LABEL}"
     )
-    def fetch_check_runs() -> list[dict]:
-        try:
-            return commit_check_runs(repo, release_commit)
-        except subprocess.CalledProcessError as error:
-            # The response status — not the output text — tells a missing
-            # Checks:read permission from every other read failure
-            # (Issue #1760). A rate-limited 403 is GitHub's own limit, not
-            # a permission: it propagates unchanged and classifies as the
-            # transient failure that requeues (Issue #1768).
-            if (gh_response.status_of(error) == 403
-                    and not gh_response.transient(error)):
-                # Its own type: the status meaning travels on the type
-                # while the reader-facing sentence names the missing
-                # scope, so classification never reads the words
-                # (Issue #1760).
-                raise failure.GitHubPermissionDenied(
-                    "CI gate could not be evaluated: the credential lacks "
-                    "Checks:read permission (GitHub returned HTTP 403 while "
-                    "listing check runs)"
-                ) from error
-            raise
-
-    check_runs = fetch_check_runs()
-    waited = 0.0
-    while True:
-        # One pending/failed/passed rule for both GitHub shapes
-        # (Issue #1889), shared with the merge gate.
-        pending, failed, _passed = checks.classify_checks(check_runs)
-        if repo_has_ci and not check_runs:
-            # An empty list on a just-pushed commit in a CI
-            # repository is "not registered yet", not "nothing to gate"
-            # — wait for the first check within the same budget; a
-            # timeout below fails with the wait-timeout reason.
-            detail = (
-                "the first check run to register on the just-pushed "
-                f"commit {release_commit} (GitHub creates CheckRuns "
-                "seconds after the push)"
-            )
-        elif pending:
-            detail = ", ".join(
-                f"check '{check['name']}' is {check['status']}/"
-                f"{check['conclusion']}" for check in pending
-            )
-        else:
-            break
-        event(
-            "release_waiting_ci", issue=release_number, commit=release_commit,
-            pending=detail, waited=f"{int(waited)}s",
-            limit=f"{int(ci_wait_seconds)}s",
-        )
-        if on_wait is not None:
-            on_wait(
-                f"{detail}; waited {int(waited)}s / "
-                f"{int(ci_wait_seconds)}s"
-            )
-        if waited >= ci_wait_seconds:
-            raise failure.ReleaseGateWaitTimeout(
-                f"release gate: waiting for CI on the release commit "
-                f"{release_commit} timed out after "
-                f"{int(ci_wait_seconds)}s (still pending: {detail}) "
-                "— wait timeout, not a CI failure"
-            )
-        step = min(RELEASE_CI_POLL_INTERVAL, ci_wait_seconds - waited)
-        time.sleep(step)
-        waited += step
-        check_runs = fetch_check_runs()
-    if failed:
-        check = failed[0]
-        raise RuntimeError(
-            f"release gate: CI check '{check['name']}' is "
-            f"{check['status']}/{check['conclusion']} "
-            f"on the release commit {release_commit}"
-        )
-    if check_runs:
-        evidence.append(
-            f"CI on the release commit: {len(check_runs)} check(s) all "
-            "success/neutral/skipped"
-            + (f" (waited {int(waited)}s for pending checks)" if waited
-               else "")
-        )
-    else:
-        evidence.append(
-            f"CI on the release commit: no check runs on "
-            f"{release_commit} (nothing to gate)"
-        )
+    ci_evidence, repo_has_ci = release_ci.check_release_commit_ci(
+        repo, release_commit, release_number,
+        repo_has_ci=repo_has_ci, ci_wait_seconds=ci_wait_seconds,
+        on_wait=on_wait,
+    )
+    evidence.extend(ci_evidence)
     # No open-PR gate — an open PR is queue state, not a
     # release premise (see the docstring for the maintainer ruling).
-    return evidence, bool(check_runs)
+    return evidence, repo_has_ci
 
 
 class ReleaseDeliveriesWaiting(RuntimeError):

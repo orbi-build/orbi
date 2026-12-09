@@ -483,6 +483,31 @@ def commit_check_runs(repo: str, commit: str) -> list:
     return checks.parse_paginated_check_runs(raw)
 
 
+def commit_workflow_runs(repo: str, commit: str) -> list:
+    """Read EVERY Actions workflow run GitHub reports for one commit.
+
+    GitHub starts runs on a commit by itself (Issue #2636), and the
+    check-run payload does not say which workflow produced a check: the
+    run's `path` is the fact that separates the repository's own CI
+    (`.github/workflows/`) from them. Paginated like the check-run read.
+    """
+    raw = run_gh_read_command([
+        "gh", "api", f"repos/{repo}/actions/runs?head_sha={commit}",
+        "--paginate", "--slurp",
+    ])
+    pages = json.loads(raw)
+    if not isinstance(pages, list):
+        raise ValueError("paginated workflow-runs response must be pages")
+    runs: list = []
+    for page in pages:
+        page_runs = page.get("workflow_runs") if isinstance(page, dict) else None
+        if not isinstance(page_runs, list) or any(
+                not isinstance(run, dict) for run in page_runs):
+            raise ValueError("a workflow-runs page must carry a workflow_runs array")
+        runs.extend(page_runs)
+    return runs
+
+
 def branch_head_sha(repo: str, branch: str) -> str:
     """The branch resource's CURRENT head SHA (the live base head).
 

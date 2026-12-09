@@ -946,6 +946,10 @@ Epic 或父 Issue 做协调，把每个阶段拆成子 Issue；每张子票各�
      delivery wait timeout，release 进入 `ai-blocked`。随后要求 release commit
      的 CI 全绿
      （从未观察到 CI 的仓库可带无检查证据通过；基础分支已有 CI 时，新版本提交的空检查列表需要等检查注册；
+     所判的 CI 就是仓库自己的 workflow：GitHub 自己在 commit 上启动的运行
+     （Dependabot dependency-graph 提交，event `dynamic`）不是仓库 CI——仓库
+     既无法修复也无法重跑——因此它绝不阻塞发布；而 `tests` 这类仓库检查变红
+     仍然照旧阻塞（Issue #2636）。
      pending check 是中间态——门禁等待最终结论，每次轮询一条
      `release_waiting_ci` journal 行和一次进度评论更新，上限
      `release_ci_wait_seconds`（默认 1800 秒）；等待超时以独立原因
