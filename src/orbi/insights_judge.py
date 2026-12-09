@@ -129,10 +129,26 @@ def parse_verdicts(payload: object,
     return [by_change[change] for change in change_ids]
 
 
+def insights_session_name(issue_number: int, part: int = 1) -> str:
+    """The session directory name of one judgment session (Issue #2645).
+
+    A delivery whose evidence does not fit one session is judged in
+    several, so each part keeps its own directory and its own answer file;
+    the first part keeps the name a single-session judgment has always
+    used.
+    """
+    if part <= 1:
+        return f"pr-{issue_number}"
+    return f"pr-{issue_number}-part-{part}"
+
+
 def judge_delivery(issue: dict, change_ids: list[str], evidence: str, *,
                    language_code: str, config, repo: str,
-                   session_root: Path) -> list[dict]:
+                   session_root: Path, part: int = 1) -> list[dict]:
     """Run one review-role session and return its verdicts.
+
+    `part` names the judgment session of an evidence split across several
+    sessions (Issue #2645); a delivery that fits one session uses part 1.
 
     The out file is removed first: a stale answer from an earlier attempt
     must never be read as this session's answer. A missing file means the
@@ -144,7 +160,7 @@ def judge_delivery(issue: dict, change_ids: list[str], evidence: str, *,
     and can be correlated with the `insights_judgment_failed` line the
     caller writes.
     """
-    session_dir = session_root / f"pr-{issue['number']}"
+    session_dir = session_root / insights_session_name(issue["number"], part)
     session_dir.mkdir(parents=True, exist_ok=True)
     out_path = session_dir / "verdict.json"
     if out_path.exists():

@@ -214,6 +214,7 @@ def install_judgment(
     monkeypatch, by_issue: dict[int, dict | None], *,
     calls: list | None = None, error: BaseException | None = None,
     raw_by_issue: dict[int, str] | None = None,
+    verdicts_for=None,
     grouping: dict | None = None,
     grouping_calls: list | None = None,
     grouping_error: BaseException | None = None,
@@ -225,7 +226,9 @@ def install_judgment(
     A session whose env names the grouping file answers with `grouping`
     (an empty group list by default), the other answers with the delivery's
     verdicts, so a test that drives only one of them never needs a second
-    patch.
+    patch. `verdicts_for` replaces the per-issue table for a delivery judgment:
+    it receives the issue and the evidence that session was shown, so a
+    test can answer exactly the changes in one batch (Issue #2645).
     """
     def agent(issue, config, source_repo, **kwargs):
         if INSIGHTS_GROUPS_ENV in kwargs["env"]:
@@ -254,7 +257,11 @@ def install_judgment(
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(raw_by_issue[issue["number"]], encoding="utf-8")
             return ""
-        payload = by_issue.get(issue["number"])
+        payload = (
+            verdicts_for(issue, kwargs["context"])
+            if verdicts_for is not None
+            else by_issue.get(issue["number"])
+        )
         if payload is not None:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(payload), encoding="utf-8")
