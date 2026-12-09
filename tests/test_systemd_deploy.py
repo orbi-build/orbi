@@ -887,12 +887,21 @@ def test_sync_drifted_units_installs_and_reverifies_clean(
         report = scheduler.sync_drifted_units(
             repo, installed, max_concurrency=2, run_command=fake_run,
         )
-    # The install ran the platform re-read only: the read-only
-    # FragmentPath probe plus daemon-reload, nothing that touches
-    # enablement (the operator's choice is preserved).
+    # The install ran the platform re-read only (the read-only
+    # FragmentPath probe plus daemon-reload); the tick start then enables
+    # the weekly insights timer once (Issue #2642). No Runner timer is
+    # re-enabled, so an operator-disabled Runner timer stays disabled.
     systemctl = [command[2] for command in calls
                  if command[:2] == ["systemctl", "--user"]]
-    assert systemctl == ["show", "daemon-reload"]
+    assert systemctl == ["show", "daemon-reload", "enable"]
+    assert [
+        "systemctl", "--user", "enable", "--now", "orbi-insights@1.timer",
+    ] in calls
+    assert not any(
+        command[0:3] == ["systemctl", "--user", "enable"]
+        and command[-1] != "orbi-insights@1.timer"
+        for command in calls
+    )
     # The repo template won: the installed unit matches it again.
     status = scheduler.unit_status(repo, installed)
     assert all(entry["drifted"] is False for entry in status)
@@ -1238,8 +1247,9 @@ def test_activate_disables_the_insights_timer_only_when_installed(tmp_path):
     ] in calls
     # The self-heal path (enable=False) never re-enables the timer: it
     # only applies the config's OFF, so an operator-disabled timer stays
-    # disabled (Issue #1364). `orbi setup` / `orbi install-units` is the
-    # step that turns the switch on.
+    # disabled (Issue #1364). `orbi setup` / `orbi install-units` and the
+    # tick-start `ensure_insights_timer` (Issue #2642) are the steps that
+    # turn the switch on.
     calls.clear()
     sched.activate_instances(
         run, installed, None, max_concurrency=1, enable=False,
@@ -1310,3 +1320,134 @@ def test_install_units_takes_the_insights_timer_back_when_off(tmp_path):
             repo, installed, insights=False,
         )
     )
+
+# --- tick-start insights activation (Issue #2642) ---------------------------
+
+
+def test_tick_start_installs_and_enables_a_missing_insights_timer(tmp_path):
+    """Acceptance 1: an upgraded deployment whose units predate the timer
+    ends one tick start with the insights timer installed and enabled."""
+    repo = make_repo(tmp_path)
+    installed = tmp_path / "install"
+    calls: list[list[str]] = []
+
+    def run(command, **kwargs):
+        calls.append(list(command))
+        return ""
+
+    with pytest.raises(scheduler.UnitDriftError, match="orbi-insights@"):
+        scheduler.check_unit_drift(repo, installed)
+    scheduler.sync_drifted_units(
+        repo, installed, max_concurrency=1, run_command=run,
+    )
+    assert scheduler.insights_enabled_marker(installed, None).is_file()
+
+    for name in systemd_deploy.INSIGHTS_UNIT_NAMES:
+        assert (installed / name).is_file()
+    assert [
+        "systemctl", "--user", "enable", "--now", "orbi-insights@1.timer",
+    ] in calls
+    # Enabling the schedule never starts, stops or restarts a Runner:
+    # only the timer instances are activated by an install.
+    assert not any(
+        command[0:2] == ["systemctl", "--user"]
+        and command[2] in ("start", "stop", "restart", "try-restart")
+        for command in calls
+    )
+
+
+def test_tick_start_enables_an_installed_but_disabled_insights_timer(
+    tmp_path,
+):
+    """Acceptance 2: the v0.7.83-v0.7.87 state — the timer file is
+    installed and current, only its enablement is missing. No unit file
+    drifts, so the drift self-heal never runs; the tick start enables it."""
+    repo = make_repo(tmp_path)
+    installed = make_installed(tmp_path, repo)
+    calls: list[list[str]] = []
+
+    def run(command, **kwargs):
+        calls.append(list(command))
+        return ""
+
+    scheduler.check_unit_drift(repo, installed)  # clean: no drift
+    assert scheduler.ensure_insights_timer(
+        installed, run_command=run, sched=systemd_deploy.SystemdScheduler(),
+    ) is True
+    assert [
+        "systemctl", "--user", "enable", "--now", "orbi-insights@1.timer",
+    ] in calls
+    assert not any(
+        command[0:2] == ["systemctl", "--user"]
+        and command[2] in ("start", "stop", "restart", "try-restart")
+        for command in calls
+    )
+
+
+def test_an_operator_disable_after_the_tick_start_enable_is_kept(tmp_path):
+    """Acceptance 4: Orbi enabled the timer once (marker written), the
+    operator then runs `systemctl --user disable`; later tick starts issue
+    no further enable (Issue #1364 stays true for the insights timer)."""
+    repo = make_repo(tmp_path)
+    installed = make_installed(tmp_path, repo)
+    calls: list[list[str]] = []
+
+    def run(command, **kwargs):
+        calls.append(list(command))
+        return ""
+
+    sched = systemd_deploy.SystemdScheduler()
+    assert scheduler.ensure_insights_timer(
+        installed, run_command=run, sched=sched,
+    ) is True
+    calls.clear()
+    assert scheduler.ensure_insights_timer(
+        installed, run_command=run, sched=sched,
+    ) is False
+    assert not any(
+        command[0:3] == ["systemctl", "--user", "enable"]
+        for command in calls
+    )
+
+
+def test_two_deployments_in_one_unit_dir_enable_their_own_insights_timer(
+    tmp_path,
+):
+    """Acceptance 5: different `unit_name` deployments in ONE unit dir:
+    enabling (or an operator disabling) one never changes the other."""
+    installed = tmp_path / "units"
+    installed.mkdir()
+    for unit_name in ("alpha", "beta"):
+        for name in systemd_deploy.insights_unit_names(unit_name):
+            (installed / name).write_text("[Unit]\n", encoding="utf-8")
+    calls: list[list[str]] = []
+
+    def run(command, **kwargs):
+        calls.append(list(command))
+        return ""
+
+    sched = systemd_deploy.SystemdScheduler()
+    assert scheduler.ensure_insights_timer(
+        installed, unit_name="alpha", run_command=run, sched=sched,
+    ) is True
+    assert scheduler.ensure_insights_timer(
+        installed, unit_name="beta", run_command=run, sched=sched,
+    ) is True
+    assert [
+        "systemctl", "--user", "enable", "--now",
+        "orbi-alpha-insights@1.timer",
+    ] in calls
+    assert [
+        "systemctl", "--user", "enable", "--now",
+        "orbi-beta-insights@1.timer",
+    ] in calls
+    # The operator disabled alpha's timer; beta keeps its own record.
+    calls.clear()
+    assert scheduler.ensure_insights_timer(
+        installed, unit_name="alpha", run_command=run, sched=sched,
+    ) is False
+    assert calls == []
+    assert scheduler.insights_enabled_marker(
+        installed, "alpha",
+    ).is_file()
+    assert scheduler.insights_enabled_marker(installed, "beta").is_file()

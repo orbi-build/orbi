@@ -347,26 +347,28 @@ class SystemdScheduler:
         return f"systemctl --user start {service_instances(unit_name, 1)[0]}"
 
     def _insights_timer(self, run_command, installed_dir: Path,
-                        unit_name: str | None, *, insights: bool) -> None:
+                        unit_name: str | None, *, insights: bool) -> bool:
         """Enable the weekly insights timer, or disable it when off.
 
-        `insights` is the config switch (insights_timer): true enables
-        the instance (the timer fires on its own weekly calendar; the
-        service is never started here), false disables it before the
-        caller removes the managed files. Only the OFF direction runs
-        on the self-heal path (callers pass `enable=False` there), so
-        the Issue #1364 rule — a self-heal never re-enables a timer —
-        still holds; turning the switch ON is `orbi setup` /
-        `orbi install-units`. It reads the installed timer file, so a
-        deployment without that unit issues no systemctl command.
+        `insights` is the config switch: true enables the instance (the
+        timer fires on its own calendar; the service never starts), false
+        disables it before the caller removes the files. The self-heal only
+        passes `enable=False` (Issue #1364); the tick start turns it on
+        once (Issue #2642), and no installed timer issues no command.
         """
         timer = insights_unit_names(unit_name)[1]
         if not (Path(installed_dir) / timer).is_file():
-            return
+            return False
         run_command([
             "systemctl", "--user", "enable" if insights else "disable",
             "--now", insights_timer_instance(unit_name),
         ])
+        return True
+
+    def enable_insights_timer(self, run_command, installed_dir: Path,
+                              unit_name: str | None = None) -> bool:
+        return self._insights_timer(
+            run_command, Path(installed_dir), unit_name, insights=True)
 
     def activate_instances(self, run_command, installed_dir: Path,
                            unit_name: str | None = None, *,
@@ -398,9 +400,7 @@ class SystemdScheduler:
                 run_command(
                     ["systemctl", "--user", "disable", "--now", instance],
                 )
-        # Issue #2609: the insights switch is the CONFIG's decision, so
-        # turning it OFF runs on the self-heal path too; turning it ON
-        # never re-enables a timer behind the operator (Issue #1364).
+        # The insights OFF is the config's decision; ON is the tick start's.
         if enable or not insights:
             self._insights_timer(
                 run_command, installed_dir, unit_name, insights=insights,

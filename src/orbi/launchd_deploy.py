@@ -2,33 +2,26 @@
 
 The macOS member of the scheduler layer (:mod:`orbi.scheduler` owns
 the interface, the platform dispatch and the platform-independent
-orchestration); every ``launchctl`` literal in ``src/orbi/`` lives
-here. One agent plist per Runner instance — the plist IS the
-``.service`` and the ``.timer`` in one (``StartInterval`` runs the same
-five-minute cadence as the systemd ``OnCalendar=*-*-* *:00/5`` tick, but
-counts from the job's load time rather than aligning to wall-clock
-boundaries). The templates
-live in ``launchd/`` beside ``systemd/``.
+orchestration); every ``launchctl`` literal in ``src/orbi/`` lives here.
+One agent plist per Runner instance is the ``.service`` and the ``.timer``
+in one (``StartInterval`` mirrors the systemd five-minute tick, counting
+from the job's load time); the templates live in ``launchd/``.
 
 Command contract (modern launchctl(1) / launchd.plist(5), the
 ``gui/<uid>`` user domain):
 
 - ``launchctl enable gui/<uid>/<label>`` then ``launchctl bootstrap
-  gui/<uid> <plist>`` — enable FIRST: a stale record in the persistent
-  disabled database makes bootstrap fail; bootstrap loads the plist
-  into the logged-in GUI domain (the ``load`` successor);
+  gui/<uid> <plist>`` — enable FIRST: a stale disabled record fails the
+  bootstrap; bootstrap loads the plist into the logged-in GUI domain;
 - ``launchctl disable gui/<uid>/<label>`` — persists across logins
-  (unlike ``bootout`` alone, which launchd undoes at the next login);
-- ``launchctl bootout gui/<uid>/<label>`` — unload. It KILLS a running
-  job, so it is only issued for idle instances: an active Runner is
-  never stopped or restarted (the systemd install contract). A loaded
-  instance whose plist was just rewritten is booted out and
-  re-bootstrapped ONLY when idle (the daemon-reload equivalent); a
-  running instance keeps the old config until it finishes;
+  (``bootout`` alone is undone at the next login);
+- ``launchctl bootout gui/<uid>/<label>`` — unload; it KILLS a running
+  job, so only idle instances are booted out, and an idle loaded instance
+  whose plist was rewritten is re-bootstrapped (the daemon-reload
+  equivalent); a running instance keeps the old config;
 - ``launchctl print gui/<uid>/<label>`` — state queries; exit 113
   ``Could not find service`` is the documented not-loaded answer;
-- ``launchctl print-disabled gui/<uid>`` — the persistent disabled
-  records (the ``is-enabled`` equivalent);
+- ``launchctl print-disabled gui/<uid>`` — the persistent disabled records;
 - there is no next-fire introspection: the reports carry ``-``,
   honestly.
 
@@ -37,12 +30,11 @@ re-serialized with sorted keys before hashing, so whitespace and key
 order in the installed XML never fabricate drift (a raw textual
 comparison would).
 
-Verified limits (no macOS runner in CI): the command sequences and
-plist shape follow the man pages and are unit-tested here; a real-Mac
-smoke run is the remaining acceptance step before relying on it.
-Crash-loop detection reads the systemd journal line shapes and is
-therefore inert on macOS — the runner output lands in
-``<deploy_home>/.orbi/<label>.log`` for human inspection instead.
+Verified limits (no macOS runner in CI): the command sequences and plist
+shape follow the man pages and are unit-tested here; a real-Mac smoke run
+is the remaining acceptance step. Crash-loop detection reads systemd
+journal shapes and is inert on macOS — output lands in
+``<deploy_home>/.orbi/<label>.log``.
 """
 from __future__ import annotations
 
@@ -316,15 +308,10 @@ class LaunchdScheduler:
                      insights: bool) -> None:
         """Converge the weekly insights agent onto the config switch.
 
-        Enabled: enable the label (FIRST — a stale disabled record fails
-        the bootstrap), bootstrap the plist when it is not loaded, and
-        re-bootstrap an IDLE loaded job whose plist was just rewritten
-        (the daemon-reload equivalent; a running insights run is never
-        killed). Disabled: bootout an idle job and disable the label so
-        no weekly run survives the switch. Only the OFF direction runs
-        on the self-heal path (`enable=False`), so the Issue #1364 rule
-        — a self-heal never re-enables a timer — still holds; turning
-        the switch ON is `orbi setup` / `orbi install-units`.
+        Enabled: enable first, bootstrap an unloaded plist, re-bootstrap an
+        idle loaded one (never a running run). Disabled: bootout an idle
+        job and disable the label. The self-heal only passes `enable=False`
+        (Issue #1364); the tick start enables it once (Issue #2642).
         """
         label = insights_label(unit_name)
         plist = Path(installed_dir) / insights_plist_name(unit_name)
@@ -349,6 +336,19 @@ class LaunchdScheduler:
         if self.unit_state(run_command, label) != "active":
             run_command(["launchctl", "bootout", self.target(label)])
             run_command(["launchctl", "bootstrap", self.domain(), str(plist)])
+
+    def enable_insights_timer(self, run_command, installed_dir: Path,
+                              unit_name: str | None = None) -> bool:
+        """Enable + bootstrap the installed insights agent once (Issue #2642);
+        a launchctl disabled record is the operator's explicit opt-out."""
+        label = insights_label(unit_name)
+        plist = Path(installed_dir) / insights_plist_name(unit_name)
+        if not plist.is_file() or not self.unit_enabled(run_command, label):
+            return False
+        self._insights_job(
+            run_command, Path(installed_dir), unit_name,
+            enable=True, insights=True)
+        return True
 
     def activate_instances(self, run_command, installed_dir: Path,
                            unit_name: str | None = None, *,

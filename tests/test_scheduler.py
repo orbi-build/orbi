@@ -59,6 +59,10 @@ class FakeScheduler:
         self.config_override: Path | None = None
         self.loaded_config: Path | None = None
         self.damage_on_activate = False
+        self.insights_enable_result = True
+
+    def installed_unit_dir(self, override=None):
+        return self.installed_root
 
     def unit_pairs(self, unit_name, count):
         return list(self.pairs)
@@ -92,6 +96,10 @@ class FakeScheduler:
         # probe, so it is not recorded in ``calls`` (which asserts the
         # mutating actions).
         return self.loaded_config
+
+    def enable_insights_timer(self, run_command, installed_dir, unit_name=None):
+        self.calls.append(("enable_insights", unit_name))
+        return self.insights_enable_result
 
     def activate_instances(self, run_command, installed_dir,
                            unit_name=None, *, max_concurrency=1,
@@ -495,3 +503,129 @@ def test_a_leftover_insights_unit_is_drift_while_the_switch_is_off(
     scheduler.check_unit_drift(
         repo, fake.installed_root, insights=False, sched=fake,
     )
+
+# --- the tick-start insights activation (Issue #2642) -----------------------
+
+
+def test_ensure_insights_timer_enables_once_and_honours_a_later_disable(
+    tmp_path,
+):
+    """The tick start enables the weekly schedule once; the marker it
+    writes is what makes a later operator disable stick (Issue #2642)."""
+    fake = FakeScheduler(tmp_path)
+    installed = fake.installed_root
+    installed.mkdir()
+    assert scheduler.ensure_insights_timer(
+        installed, run_command=recording_run_command, sched=fake,
+    ) is True
+    assert fake.calls == [("enable_insights", None)]
+    assert scheduler.insights_enabled_marker(installed, None).is_file()
+
+    # Orbi already enabled it once: a later operator disable is kept.
+    fake.calls.clear()
+    assert scheduler.ensure_insights_timer(
+        installed, run_command=recording_run_command, sched=fake,
+    ) is False
+    assert fake.calls == []
+
+
+def test_ensure_insights_timer_uses_the_deployment_unit_dir(tmp_path):
+    """A direct caller with no explicit dir uses the deployment's own
+    installed-unit directory (the same one the drift check reads)."""
+    fake = FakeScheduler(tmp_path)
+    fake.installed_root.mkdir()
+    assert scheduler.ensure_insights_timer(
+        run_command=recording_run_command, sched=fake,
+    ) is True
+    assert scheduler.insights_enabled_marker(
+        fake.installed_root, None,
+    ).is_file()
+
+
+def test_ensure_insights_timer_does_not_mark_when_nothing_is_installed(
+    tmp_path,
+):
+    """A hook that found no installed schedule reports False and writes no
+    marker, so the next tick can still enable it once it is installed."""
+    fake = FakeScheduler(tmp_path)
+    installed = fake.installed_root
+    installed.mkdir()
+    fake.insights_enable_result = False
+    assert scheduler.ensure_insights_timer(
+        installed, run_command=recording_run_command, sched=fake,
+    ) is False
+    assert not scheduler.insights_enabled_marker(installed, None).exists()
+
+
+def test_ensure_insights_timer_off_clears_the_marker(tmp_path):
+    """``insights_timer = false`` never enables and clears a stale marker,
+    so switching the key back on enables the schedule again."""
+    fake = FakeScheduler(tmp_path)
+    installed = fake.installed_root
+    installed.mkdir()
+    scheduler.ensure_insights_timer(
+        installed, run_command=recording_run_command, sched=fake,
+    )
+    fake.calls.clear()
+    assert scheduler.ensure_insights_timer(
+        installed, run_command=recording_run_command, sched=fake,
+        insights=False,
+    ) is False
+    assert fake.calls == []
+    assert not scheduler.insights_enabled_marker(installed, None).exists()
+
+
+def test_ensure_insights_timer_is_per_deployment(tmp_path):
+    """Two deployments sharing one unit directory keep separate markers:
+    enabling (or the operator disabling) one never changes the other
+    (Issue #2642)."""
+    fake = FakeScheduler(tmp_path)
+    installed = fake.installed_root
+    installed.mkdir()
+    assert scheduler.ensure_insights_timer(
+        installed, unit_name="alpha",
+        run_command=recording_run_command, sched=fake,
+    ) is True
+    assert scheduler.ensure_insights_timer(
+        installed, unit_name="beta",
+        run_command=recording_run_command, sched=fake,
+    ) is True
+    assert fake.calls == [
+        ("enable_insights", "alpha"), ("enable_insights", "beta"),
+    ]
+    alpha = scheduler.insights_enabled_marker(installed, "alpha")
+    beta = scheduler.insights_enabled_marker(installed, "beta")
+    assert alpha.is_file() and beta.is_file()
+    assert alpha != beta
+    # Alpha's operator disabled it: beta is untouched by the next tick.
+    fake.calls.clear()
+    assert scheduler.ensure_insights_timer(
+        installed, unit_name="alpha",
+        run_command=recording_run_command, sched=fake,
+    ) is False
+    assert scheduler.ensure_insights_timer(
+        installed, unit_name="beta",
+        run_command=recording_run_command, sched=fake,
+    ) is False
+    assert fake.calls == []
+
+
+def test_install_units_marks_the_insights_timer_enabled_and_clears_it_off(
+    tmp_path,
+):
+    """``orbi setup`` / ``orbi install-units`` enable the schedule with
+    the same marker, so the tick start never re-enables a timer the
+    operator disabled after setup; the OFF switch clears it again."""
+    repo = make_repo(tmp_path)
+    fake = FakeScheduler(tmp_path)
+    scheduler.install_units(
+        repo, fake.installed_root, max_concurrency=1,
+        run_command=recording_run_command, sched=fake,
+    )
+    marker = scheduler.insights_enabled_marker(fake.installed_root, None)
+    assert marker.is_file()
+    scheduler.install_units(
+        repo, fake.installed_root, max_concurrency=1,
+        run_command=recording_run_command, insights=False, sched=fake,
+    )
+    assert not marker.exists()

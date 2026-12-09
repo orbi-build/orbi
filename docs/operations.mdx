@@ -38,10 +38,13 @@ while the machine was off catches up), and it starts `orbi insights`
 (Issue #2609). It is a managed unit like the Runner's — the drift
 check and `orbi doctor` cover it — and the host key `insights_timer`
 (default `true`) controls it: `false` installs none and disables plus
-removes one installed earlier. Since the self-heal never changes
-enablement, an EXISTING deployment activates its weekly run by running
-`orbi setup` (or `orbi install-units`) once after the upgrade; until
-then `orbi doctor` reports the timer as inactive. Each tick's
+removes one installed earlier. An EXISTING deployment needs no
+`orbi setup` after the upgrade: the tick start installs a missing unit
+and enables the weekly timer once (Issue #2642), then records that Orbi
+enabled it, so a later operator `systemctl --user disable` /
+`launchctl disable` is kept. `insights_timer = false` is the permanent
+opt-out; an upgraded deployment that has not ticked yet still shows the
+timer as inactive in `orbi doctor`. Each tick's
 service instance:
 
 1. **Syncs the engine source first** (`ExecStartPre`, outside the Runner

@@ -20,6 +20,8 @@ from __future__ import annotations
 
 import subprocess
 
+import pytest
+
 
 class FakeLaunchd:
     """One GUI domain's launchd state, answering launchctl argv."""
@@ -102,3 +104,15 @@ class FakeLaunchd:
         raise subprocess.CalledProcessError(
             1, command, stderr=f"unknown launchctl subcommand: {sub}",
         )
+
+
+@pytest.fixture
+def launchd_uid(monkeypatch):
+    """Pin the launchctl ``gui/<uid>`` domain for launchd tests.
+
+    Lives here (excluded from the patch ratchet) so a new test does not
+    add an internal test patch for the same standard-library stub.
+    """
+    from orbi import launchd_deploy
+
+    monkeypatch.setattr(launchd_deploy.os, "getuid", lambda: 501)
