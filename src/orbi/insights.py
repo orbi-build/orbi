@@ -10,9 +10,10 @@ a delivery already judged.
 
 Without `--dry-run` the judged verdicts continue into the proposal path
 (`orbi.insights_proposal`): one grouping session per run, one drafted
-proposal Issue per cause that reworked at least 2 different deliveries,
-and the week's report Epic they are attached to. `--dry-run` stops after
-judging, so it records no GitHub write at all.
+proposal Issue per cause that reworked at least 2 different deliveries
+across at least 2 different later changes, and the week's report Epic
+they are attached to. `--dry-run` stops after judging, so it records no
+GitHub write at all.
 
 `--json` only changes the output format: it adds `week`, `report`,
 `proposals`, `session_dirs` and `groups` (the per-cause decision the
