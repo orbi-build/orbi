@@ -34,7 +34,7 @@ A chat id without a token is reported every tick (`notify_failed reason=not_conf
 
 ## Check the setup with `orbi notify test`
 
-`orbi notify test` sends one test message to the configured chat and reports the outcome: `ok` with exit code 0 when the send is confirmed, otherwise `notify_failed reason=<reason>` — with Telegram's own answer as `detail=` when it sent one, for example `detail=Unauthorized` for a wrong token or `detail=chat not found` for a wrong chat id — followed by the community help line, exit code 1. The same failure reasons then appear in the journal (`notify_failed reason=token_invalid`, `reason=rate_limited`, `reason=network_error`, ...), so the tick that drops a message leaves a trace instead of staying silent.
+`orbi notify test` sends one test message to the configured chat and reports the outcome: `ok` with exit code 0 when the send is confirmed, otherwise `notify_failed reason=<reason>` — with Telegram's own answer as `detail=` when it sent one, for example `detail=Unauthorized` for a wrong token or `detail=Bad Request: chat not found` for a wrong chat id — followed by the community help line, exit code 1. The same failure reasons then appear in the journal (`notify_failed reason=token_invalid`, `reason=rate_limited`, `reason=network_error`, ...), so the tick that drops a message leaves a trace instead of staying silent.
 
 ## When a configuration change takes effect
 

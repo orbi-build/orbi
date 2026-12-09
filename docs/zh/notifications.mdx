@@ -34,7 +34,7 @@ telegram_chat_id = "-1001234567890"
 
 ## 用 `orbi notify test` 检查配置
 
-`orbi notify test` 向配置的 chat 发送一条测试消息并报告结果：确认送达时输出 `ok`、退出码 0；否则输出 `notify_failed reason=<reason>`——Telegram 自己的答复会作为 `detail=` 附上，例如 token 不对时的 `detail=Unauthorized`、chat id 不对时的 `detail=chat not found`——随后是社区帮助行，退出码 1。同样的失败原因随后会出现在 journal 里（`notify_failed reason=token_invalid`、`reason=rate_limited`、`reason=network_error` 等），因此丢掉消息的那个 tick 会留下痕迹，而不是悄无声息。
+`orbi notify test` 向配置的 chat 发送一条测试消息并报告结果：确认送达时输出 `ok`、退出码 0；否则输出 `notify_failed reason=<reason>`——Telegram 自己的答复会作为 `detail=` 附上，例如 token 不对时的 `detail=Unauthorized`、chat id 不对时的 `detail=Bad Request: chat not found`——随后是社区帮助行，退出码 1。同样的失败原因随后会出现在 journal 里（`notify_failed reason=token_invalid`、`reason=rate_limited`、`reason=network_error` 等），因此丢掉消息的那个 tick 会留下痕迹，而不是悄无声息。
 
 ## 配置改动何时生效
 
