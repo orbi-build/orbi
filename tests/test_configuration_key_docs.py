@@ -19,14 +19,16 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DOCS = {"en": REPO_ROOT / "docs", "zh": REPO_ROOT / "docs" / "zh"}
 
 # The scope marker each language's key row carries. A host-only key is the
-# default, so it needs no marker; the two keys a repository file can carry get
-# one, and `release_confirmation` exists only there.
+# default and needs no marker; a key a repository file may declare gets the
+# overridable marker, and the two the host `orbi.toml` never reads get the
+# repository-only one.
 OVERRIDABLE_MARKER = {"en": "Repository-overridable", "zh": "仓库覆盖"}
 REPOSITORY_ONLY_MARKER = {"en": "Repository-only", "zh": "仅仓库"}
 
-# The keys the host `orbi.toml` never reads: `dispatch_label` is only written
-# by the repository overlay, and `release_confirmation` has no host field at
-# all (`src/orbi/config.py` RunnerConfig carries neither).
+# The keys the host `orbi.toml` never reads: `dispatch_label` is written only
+# by the repository overlay (`repo_config.resolve_policy` fills the
+# `RunnerConfig.dispatch_label` value, `load_config` never does), and
+# `release_confirmation` has no host field at all.
 REPOSITORY_ONLY_KEYS = ("dispatch_label", "release_confirmation")
 
 # The Workflow heading that owns the repository-level policy prose, and the
