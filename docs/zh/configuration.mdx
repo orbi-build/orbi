@@ -5,6 +5,20 @@ description: "每个 orbi.toml 设置的作用和默认值是什么?"
 
 已安装 unit 读取 `<deploy_home>/orbi.toml`（它设置了 `ORBI_CONFIG`）；CLI 依次读 `--config PATH`、`$ORBI_CONFIG`、当前目录下的 `./orbi.toml`。只读命令（`status`、`doctor`、`session`、`check`）既没给 `--config` 也没设 `ORBI_CONFIG`、且 `./orbi.toml` 不存在时，改为解析唯一已安装 unit 的 config。相对路径相对该文件解析。启动 tick 前运行 `orbi check` 校验配置。
 
+## 每个键可以写在哪里
+
+除行内另有说明外，每个键都是**仅主机**键：Runner 只从本 `orbi.toml` 读取它，绝不从仓库文件读取。仓库文件可以声明什么、以及声明了别的内容时对 claim 的影响，见[安全](/zh/security)的信任模型。
+
+九个键是**仓库覆盖**键，也可写在 `.github/orbi.toml` 中：`base_branch`、`active_milestone`、`auto_next_milestone`、`message_language`、`context_files`、`steering_enabled`、`steering_poll_seconds`、`steering_max_rounds` 和 `clarify_thin_tickets`。它们的行据此标注：仓库声明的值按键优先于主机值，未声明的键沿用主机值。
+
+两个键是**仅仓库**键——主机 `orbi.toml` 根本不读它们，因此只存在于仓库文件中：`dispatch_label`（见[交付行为](#交付行为)）和 `release_confirmation`：
+
+| Where | Key | Type | Default | Meaning |
+|---|---|---|---|---|
+| 仅仓库 | `release_confirmation` | 布尔值 | `false` | **仅仓库**：只写在 `.github/orbi.toml` 中（主机没有该键）。选择开启“已完成 Milestone 发布确认”（Issue #856）：当 active Milestone 已无 open Issue 且尚无 release 票时，空闲路径会发一条决策通知，携带票内 `/orbi milestone <版本>` 命令，不再静默等待。默认 `false`：不发 release 通知，发布等待保持静默。决策通知的清理不受该键约束——过期通知（`old=` 不再等于 `active_milestone`）在 OPEN 与 CLOSED 两条 Milestone 路径上都会被关闭（Issue #1475）。见[等待 Milestone 决策时的唯一回复](/zh/workflow)。 |
+
+文件如何读取与应用、按键覆盖的含义、以及在什么情况下 claim 会失败：[仓库级交付策略](/zh/workflow)。
+
 ## 仓库与路径
 
 | Key | Type | Default | Allowed values | Meaning |
@@ -13,7 +27,7 @@ description: "每个 orbi.toml 设置的作用和默认值是什么?"
 | `repo_dir` | 路径 | `.` | 任意路径 | 交付 checkout：Runner 交付 Issue 的仓库。任务 worktree 从它冻结的 `origin/<base_branch>` SHA 创建，PR 对它打开，slot 锁在 `<repo_dir>/.orbi/slots/`。自举模式下它就是 orbi checkout 自身；外部单仓库模式（Issue #330）下是外部用户仓库 X |
 | `deploy_home` | 路径 | `repo_dir` | 任意路径，必须存在 | orbi **源码** checkout（Issue #330）：editable CLI 安装来源（自更新）、`systemd/` unit 模板、prompt 默认（标签定义随引擎包发布，位于 `src/orbi/labels.toml`，Issue #2347）（`prompts/prompt.md`、`prompts/prompt_review.md` 未设置时）。缺省 = `repo_dir`（自举模式，行为不变）。`repo_dir` 是外部仓库 X 时把它设为 orbi checkout。必须是非空字符串；目录不存在会启动 fail fast |
 | `workspace_root` | 路径 | `..` | 任意路径 | 包含任务 worktree 和 agent 可修改仓库的目录 |
-| `base_branch` | 字符串 | `main` | 任意非空字符串 | 交付 base 分支；每个任务 worktree 都从冻结的 `origin/<base_branch>` SHA 创建 |
+| `base_branch` | 字符串 | `main` | 任意非空字符串 | 交付 base 分支；每个任务 worktree 都从冻结的 `origin/<base_branch>` SHA 创建。**仓库覆盖**：可写在 `.github/orbi.toml` 中，仓库声明值优先，缺席时回退到匹配的 `[[repositories]].base_branch`，否则回退本值 |
 | `git_transport` | 字符串 | `ssh` | `ssh \| https` | 交付 checkout 的传输方式（Issue #580）。`ssh`（默认）：git 数据操作走 `git@github.com:owner/repo.git`，用机器的 SSH key；setup 会把 HTTPS origin 迁移过去。`https`：origin 保持 `https://github.com/<repo>.git`，`git ls-remote`/fetch/push 的凭据走 `gh` credential helper（`gh auth login --with-token`）——无 SSH 私钥的纯 token sandbox 路线。其他值直接让配置加载失败 |
 | `engine_source_track` | 字符串 | `main` | `main`、`branch:<name>`、`release`、`tag:<name>` 或 `sha:<40-hex>` | engine source 更新通道（Issue #535，host/deploy-only——仓库的 `.github/orbi.toml` 永远不允许携带）：每次 service 启动时 deploy home checkout 跟随的源。缺省/`main`：fast-forward `origin/main`（#535 之前 dogfood 的行为）——开发主线，每次提交都变。`branch:<name>`：fast-forward `origin/<name>`。`release`（别名 `stable`）：最新正式 semver tag（排除 pre-release），detached——跟随最新已发布版本，只在发版时变化。`tag:<name>`/`sha:<40-hex>`：精确锁定，detached——不改值就永不移动，版本变更永远是一次有意操作（要求可复现的部署用它锁定）；回滚就是把值改回去。checkout 脏、tag/SHA 缺失或任何不可验证状态都会以结构化行让启动失败（见[运维](/zh/operations)） |
 | `allow_stale_runner` | 布尔值 | `false` | `true \| false` | Runner 执行代码新鲜度门禁的离线逃生口（Issue #525）：领取任何 Issue 之前，Runner 必须证明自己执行的代码与配置的 engine source 通道一致——即 `engine_source_track`（Issue #535），缺省 `origin/main`，绝不是交付 `base_branch`（editable 安装看 import 所在 checkout 的 `HEAD`；非 editable 看安装版本与最新 release tag——全部是本地 git 读操作）。落后或无法证明时输出结构化 `runner_source_stale` 行（事实 + 修复命令）并 fail fast。`true` 把同一行降级为告警放行，供离线/受限网络机器继续运行——绝不跳过检查。非法值立即失败 |
@@ -25,8 +39,8 @@ description: "每个 orbi.toml 设置的作用和默认值是什么?"
 | `max_concurrency` | 整数 | `1` | `1`–`5` | 本机并发 Orbi 任务数和启用的 Runner timer 数（`1`..`5`，即 `MAX_RUNNER_INSTANCES` 声明上限——Issue #827；实际能稳定跑几条取决于 CPU/内存峰值，调高前先实测） |
 | `unit_name` | 字符串或空 | 未设置 | 字母、数字、`-`、`_` | 可选的部署专用 systemd unit 前缀。 |
 | `insights_timer` | 布尔 | `true` | `true \| false` | 每周交付洞察定时器（Issue #2609，仅主机/部署配置）。`true`（默认）：`orbi setup` 会按同一部署前缀和 `@` 模板形式额外安装每周洞察定时器——`orbi-insights@1.timer`（设置 `unit_name` 时为 `orbi-<unit_name>-insights@1.timer`），macOS 上为 launchd agent `org.orbi.insights`（`org.orbi.<unit_name>.insights`）——每周运行一次 `orbi insights`（本地时间周一 04:00），把提案 Issue 挂到当周报告 Epic 下；`orbi doctor` 会把它作为受管 unit 报告，启动前的漂移自愈会重新复制漂移的副本，但 enable 状态只由 `orbi setup` / `orbi install-units` 改变（已存在的部署在升级后运行其中一次即可启用）。`false`：`orbi setup` 不再安装，并停用且移除先前安装的定时器，因此自行调度运行的部署（Orbi Cloud 把它配置为 `false`）不会跑两次。必须是布尔值，否则启动即失败 |
-| `active_milestone` | 字符串或空 | 未设置 | 任意非空字符串 | 新领取扫描的领取范围（Issue #139）：当前活跃的 GitHub Milestone 标题（如 `v0.2.0`）。领取前 Runner 会按 exact title 在源仓库解析：标题不存在时结构化失败并停止；标题已关闭时只记录 INFO（含该 Milestone 下的 `ai-ready` 数量），不替维护者判断版本是否正确。设置后 p0/bug/普通三个 ready 扫描只领取该 Milestone 的 Issue（`milestone:"<title>"` 限定词直接进 gh 搜索查询——该 Milestone 生效期间，其他 Milestone 或无 Milestone 的 Issue 进不了队列）；`ai-ready` 仍是执行开关，领取顺序（p0 → bug → 普通）不变，P0 不跨 Milestone，恢复态（已开 PR、在途重启）不受 Milestone 限制。一个例外是外部接管扫描（Issue #842 决策 D1）：第五条、排最后的 ready 扫描不带 Milestone 限定，带正文标记 `<!-- orbi:external-pr:N -->` 的外部 triage 票始终可被认领——外部贡献不属于任何版本的范围，绝不能阻塞发版门禁。活跃 Milestone 已关闭且没有更新的开放 Milestone 时（Issue #1391），该 tick 的领取扫描不带 Milestone 限定（`active_milestone_closed_unscoped`），其他 `ai-ready` Issue 会被领取；配置值保持不变，出现更新的开放 Milestone 后照常推进。未设置 = 所有 `ai-ready` Issue 都可领取（#139 之前的行为）。用 `orbi milestone set <title>` 推进（见[运维](/zh/operations)；下一 tick 从新 Milestone 领取，CI 失败 triage 直接读取 `.github/orbi.toml` 中的该键） |
-| `auto_next_milestone` | 布尔值 | `true` | `true \| false` | 当前 Milestone 关闭且队列为空时是否自动推进。`false` 保持 `active_milestone` 不变，记录待确认告警并创建一个不带 `ai-ready` 或 `p0`、不会被领取的确认 Issue（票内自带 `/orbi milestone <版本>` 命令，见 Issue #1290；#1922 之前的 `/milestone <版本>` 写法仍作为声明过的别名有效，Issue #1922）；人工推进后旧通知会自动关闭。**可写入仓库的 `.github/orbi.toml`**（Issue #1342）：仓库声明的值胜过本键，省略时回退到宿主值，因此托管租户也能阻止引擎改写 `active_milestone`。非法值立即失败 |
+| `active_milestone` | 字符串或空 | 未设置 | 任意非空字符串 | 新领取扫描的领取范围（Issue #139）：当前活跃的 GitHub Milestone 标题（如 `v0.2.0`）。领取前 Runner 会按 exact title 在源仓库解析：标题不存在时结构化失败并停止；标题已关闭时只记录 INFO（含该 Milestone 下的 `ai-ready` 数量），不替维护者判断版本是否正确。设置后 p0/bug/普通三个 ready 扫描只领取该 Milestone 的 Issue（`milestone:"<title>"` 限定词直接进 gh 搜索查询——该 Milestone 生效期间，其他 Milestone 或无 Milestone 的 Issue 进不了队列）；`ai-ready` 仍是执行开关，领取顺序（p0 → bug → 普通）不变，P0 不跨 Milestone，恢复态（已开 PR、在途重启）不受 Milestone 限制。一个例外是外部接管扫描（Issue #842 决策 D1）：第五条、排最后的 ready 扫描不带 Milestone 限定，带正文标记 `<!-- orbi:external-pr:N -->` 的外部 triage 票始终可被认领——外部贡献不属于任何版本的范围，绝不能阻塞发版门禁。活跃 Milestone 已关闭且没有更新的开放 Milestone 时（Issue #1391），该 tick 的领取扫描不带 Milestone 限定（`active_milestone_closed_unscoped`），其他 `ai-ready` Issue 会被领取；配置值保持不变，出现更新的开放 Milestone 后照常推进。未设置 = 所有 `ai-ready` Issue 都可领取（#139 之前的行为）。用 `orbi milestone set <title>` 推进（见[运维](/zh/operations)；下一 tick 从新 Milestone 领取，CI 失败 triage 直接读取 `.github/orbi.toml` 中的该键）。**仓库覆盖**：可写在 `.github/orbi.toml` 中，仓库声明值优先于本值，未声明则沿用本值 |
+| `auto_next_milestone` | 布尔值 | `true` | `true \| false` | 当前 Milestone 关闭且队列为空时是否自动推进。`false` 保持 `active_milestone` 不变，记录待确认告警并创建一个不带 `ai-ready` 或 `p0`、不会被领取的确认 Issue（票内自带 `/orbi milestone <版本>` 命令，见 Issue #1290；#1922 之前的 `/milestone <版本>` 写法仍作为声明过的别名有效，Issue #1922）；人工推进后旧通知会自动关闭。**仓库覆盖**（Issue #1342）：可写在 `.github/orbi.toml` 中；仓库声明的值胜过本键，省略时回退到宿主值，因此托管租户也能阻止引擎改写 `active_milestone`。非法值立即失败 |
 | `version_file` | 字符串或空 | 未设置 | `pyproject.toml`、`package.json`、`pom.xml`、`build.gradle`、`build.gradle.kts`、`gradle.properties`、`Cargo.toml`、`composer.json`、`pubspec.yaml` 或 `none` | 票内 `/orbi milestone <版本>` 命令（Issue #1290，仅宿主/部署侧——仓库的 `.github/orbi.toml` 不可携带）开的 release 票里写死的版本文件。未设置 = Runner 从 base 分支的文件树探测；探测找不到受支持文件时 `/orbi milestone` 的 release 票步骤直接失败并在票上留一条指出修复方式的回执，不再猜测 `pyproject.toml`（Issue #1307）；取值不在列表内立即失败 |
 | `worktree_retain_hours` | 数字 | `168` | 有限正数 | tick 开头任务 worktree 回收的保留窗口（Issue #760、#2447，仅宿主/部署侧——仓库的 `.github/orbi.toml` 不可携带）：已关闭超过该小时数的任务 worktree 会被自动移除，已关闭 Issue 上残留的标签不再参与判断（OPEN 的票和有活跃 run 的现场绝不触碰）；默认 7 天。机制与 `worktree_reclaimed` journal 行：[运维](/zh/operations)。必须是有限正数小时，否则启动 fail fast |
 | `keep_failed_worktrees` | 布尔值 | `true` | `true \| false` | 终态失败保留（Issue #2175，仅宿主/部署侧——仓库的 `.github/orbi.toml` 不可携带）：`true` 时交付以 `ai-blocked` 结束后**不删除**其 worktree——分支、未提交的候选改动、Pi 会话与 run 产物都留在磁盘上，并记录 `worktree_retained`；现场停在 detached HEAD 上，因此稳定的交付分支可供重试使用，最终由 tick 开头的回收在 Issue 已关闭且超过 `worktree_retain_hours` 后移除。停在 `ai-blocked` 且一直未关闭的 Issue 的现场永远不会被自动回收。`false` 即 #2175 之前的行为（移除 worktree）；磁盘紧张的宿主显式关掉。必须是布尔值，否则启动 fail fast |
@@ -57,7 +71,7 @@ description: "每个 orbi.toml 设置的作用和默认值是什么?"
 | `prompt` | 路径 | `prompts/prompt.md` | 任意路径 | 实现者 prompt 模板（`{{SOURCE_REPO}}` 等占位符由 Runner 渲染） |
 | `prompt_review` | 路径 | `prompts/prompt_review.md` | 任意路径 | PR 后独立审查 session 的 review prompt 模板 |
 | `skills` | 路径列表 | `[]` | 绝对、`~` 或相对配置文件路径 | 可选 Pi skill 路径（绝对、`~`，或相对配置文件） |
-| `context_files` | 路径列表 | `[]` | 路径 | 可选 Markdown 上下文文件，以路径形式注入 prompt |
+| `context_files` | 路径列表 | `[]` | 路径 | 可选 Markdown 上下文文件，以路径形式注入 prompt。**仓库覆盖**：可写在 `.github/orbi.toml` 中，其中的条目是仓库内相对路径，注入前校验存在性与大小上限 |
 | `attribution_footer` | 布尔值 | `true` | `true \| false` | 在 Orbi 创建的 PR 正文和 Release notes 末尾追加一行回链；设为 `false` 可关闭，必须是布尔值 |
 | `attribution_link` | 字符串 | `https://github.com/orbi-build/orbi` | 任意 URL | 回链唯一携带的链接。默认指向 Orbi 的 GitHub 仓库；自托管部署可改为其他地址；必须是字符串 |
 
@@ -65,12 +79,12 @@ description: "每个 orbi.toml 设置的作用和默认值是什么?"
 
 | Key | Type | Default | Allowed values | Meaning |
 |---|---|---|---|---|
-| `dispatch_label` | 字符串或空 | 未设置 → `labels.toml` 里的 `queue` 角色 | 任意非空字符串，且不能是交付生命周期、类型、优先级或控制标签 | 只在仓库的 `.github/orbi.toml` 里设置；宿主 `orbi.toml` 不读这个键，写在那里会被忽略。仓库策略使用的队列标签——领取时会**移除**它（Issue #2309）；见[仓库配置](/zh/workflow)。保留标签（`ai-in-progress`、`p0`、`bug`、`ai-release`、`ai-ops-only`、`ai-human-review` 等）在加载时被拒绝并点名冲突。 |
+| `dispatch_label` | 字符串或空 | 未设置 → `labels.toml` 里的 `queue` 角色 | 任意非空字符串，且不能是交付生命周期、类型、优先级或控制标签 | **仅仓库**：只在 `.github/orbi.toml` 里设置；宿主 `orbi.toml` 不读这个键，写在那里会被忽略。仓库策略使用的队列标签——领取时会**移除**它（Issue #2309）；见[仓库配置](/zh/workflow)。保留标签（`ai-in-progress`、`p0`、`bug`、`ai-release`、`ai-ops-only`、`ai-human-review` 等）在加载时被拒绝并点名冲突。 |
 | `human_review_gate` | 布尔值 | `false` | `true \| false` | 人工验收门禁（Issue #763，仅宿主/部署侧——仓库的 `.github/orbi.toml` 不可携带）：`true` 时每个交付在 PR 打开时向 Issue 发一条验收清单（栏一：本次 run 已验证的证据——PR head rollup 实际给出的检查结论、逐作业结果链接，以及只在 diff 可读时才给出的改动文件数，绝不声称测试覆盖层（Issue #2339）；栏二：按改动路径生成的机器验不了的最小集合——业务意图、UI 视觉与文案、外部环境、证据缺失）。栏二非空时评审轮次在任何 Pi session 之前短路：清除 `ai-in-progress` 与队列标签、**什么都不加**（等待中的票不在队列里，Issue #2309），opened-PR 标签保留作 resume 锚，槽位释放，此后每个 tick 结束时标签不变、不启动评审 session——等待绝不消耗评审轮次预算。人用只有人能打的 `ai-human-review` 标签确认清单，下一 tick 照常评审/合并（`--match-head-commit` 零改动）。栏二为空是目标状态：清单明写无需人工介入，交付不要求标签直接通过。默认关闭：关闭时交付/评审/merge/release 与之前逐字节一致。必须是布尔值，否则配置加载立即失败 |
 | `issue_comments_limit` | 整数 | `200` | 正整数 | 受信任评论注入上限（Issue #745，仅宿主/部署侧——仓库的 `.github/orbi.toml` 不可携带）：`{{ISSUE_COMMENTS}}` 占位符注入多少条受信任评论（作者对该仓有 write 权限——以 GitHub 报告的仓库权限为准，见 Issue #1806——或就是 runner 自己的 App：与恢复现场同一套信任判据），按时间正序、保留最新。超出上限时丢弃更早的，并在注入内容里标明省略条数——绝不静默截断。模板不含该占位符时不发起任何评论读取（#745 之前的行为）。必须是正整数，否则启动 fail fast |
 | `release_ci_wait_seconds` | 数字 | `1800` | 有限正数 | release 门禁 CI 上限（Issue #268）：release 状态机在 tick 内等待 release commit 上 pending（queued/in_progress）检查的最长时间，超时以独立原因失败——它只是 release 机的纯上限保护，绝不是交付等待机制（Issue #788 已移除交付路径的 CI 等待：pending 检查把交付顺延到下一 tick）。等待期间以 `release_waiting_ci` journal 行和进度评论更新可见；最终结论说了算。必须是有限正数，否则启动 fail fast |
 | `release_deliveries_wait_seconds` | 数字 | `1800` | 有限正数 | release 等待未完成交付的上限。 |
-| `clarify_thin_tickets` | 布尔值 | `false` | `true \| false` | 薄 ticket 闸门（Issue #1088）。可写在仓库的 `.github/orbi.toml`；仓库声明值优先，未声明的键沿用本值。`true` 时在领取开工之前用一次不加载内建工具的 Pi session 判定 ticket（正文及其附带的图片）的三项检查：可观察结果、验收条件、单一结果（该 session 只能调用随引擎发布的 `clarify_verdict` 工具返回判定）。判定不通过但只缺验收条件、且答案带有可用的 criteria 提案时，这些条件会被追加到工单，本次领取继续交付。判定不通过但附带可用的拆分建议时，闸门直接应用它（建出子票、挂好关系并排队；本票变成 `ai-epic` 且不再交付）。其余判定不通过时只发 ONE 条列出全部缺失项的评论，把 `ai-ready` 换成 `ai-needs-detail`，并中止本次尝试——不建 worktree、不建分支、不起 Pi session、不开 PR；票像 `ai-blocked` 一样等人补齐。所有错误路径（模型报错、超时、答案不可用、评论或标签写入失败）一律 fail OPEN：记 `clarify_check_skipped`，交付照常继续；自动应用失败则回退为中止，因此半拆的父票绝不会被交付。唯一的例外是闸门读不出的附带图片：票经既有的 `attachment_unavailable` 停止进入 `ai-blocked`（只有一条评论指出图片与修复方式），绝不会变成 `ai-needs-detail`。默认关闭，未启用的仓库行为不变。参见[薄 ticket 闸门](/zh/workflow#薄-ticket-闸门)。 |
+| `clarify_thin_tickets` | 布尔值 | `false` | `true \| false` | 薄 ticket 闸门（Issue #1088）。**仓库覆盖**：可写在 `.github/orbi.toml` 中；仓库声明值优先，未声明的键沿用本值。`true` 时在领取开工之前用一次不加载内建工具的 Pi session 判定 ticket（正文及其附带的图片）的三项检查：可观察结果、验收条件、单一结果（该 session 只能调用随引擎发布的 `clarify_verdict` 工具返回判定）。判定不通过但只缺验收条件、且答案带有可用的 criteria 提案时，这些条件会被追加到工单，本次领取继续交付。判定不通过但附带可用的拆分建议时，闸门直接应用它（建出子票、挂好关系并排队；本票变成 `ai-epic` 且不再交付）。其余判定不通过时只发 ONE 条列出全部缺失项的评论，把 `ai-ready` 换成 `ai-needs-detail`，并中止本次尝试——不建 worktree、不建分支、不起 Pi session、不开 PR；票像 `ai-blocked` 一样等人补齐。所有错误路径（模型报错、超时、答案不可用、评论或标签写入失败）一律 fail OPEN：记 `clarify_check_skipped`，交付照常继续；自动应用失败则回退为中止，因此半拆的父票绝不会被交付。唯一的例外是闸门读不出的附带图片：票经既有的 `attachment_unavailable` 停止进入 `ai-blocked`（只有一条评论指出图片与修复方式），绝不会变成 `ai-needs-detail`。默认关闭，未启用的仓库行为不变。参见[薄 ticket 闸门](/zh/workflow#薄-ticket-闸门)。 |
 
 ## Steering
 
@@ -80,9 +94,9 @@ Steering 让 Runner 轮询 Issue 中的受信任修正，并带着修正重启�
 
 | Key | Type | Default | Allowed values | Meaning |
 |---|---|---|---|---|
-| `steering_enabled` | 布尔值 | `true` | `true \| false` | 启用受信任的 Issue 修正轮询；同一个轮询也会终止已关闭 Issue 的会话（见[停下交付](/zh/workflow#停下交付)，Issue #2468）。参见[运行中的交付修正](/zh/workflow#运行中的交付修正)。 |
-| `steering_poll_seconds` | 数字 | `60.0` | 有限正数 | Steering 轮询间隔。可写在 `.github/orbi.toml` 中；不额外设置下限。参见[运行中的交付修正](/zh/workflow#运行中的交付修正)。 |
-| `steering_max_rounds` | 整数 | `3` | 非负整数 | 每个交付最多重启的 Steering 次数。参见[运行中的交付修正](/zh/workflow#运行中的交付修正)。 |
+| `steering_enabled` | 布尔值 | `true` | `true \| false` | 启用受信任的 Issue 修正轮询；同一个轮询也会终止已关闭 Issue 的会话（见[停下交付](/zh/workflow#停下交付)，Issue #2468）。参见[运行中的交付修正](/zh/workflow#运行中的交付修正)。**仓库覆盖**：可写在 `.github/orbi.toml` 中。 |
+| `steering_poll_seconds` | 数字 | `60.0` | 有限正数 | Steering 轮询间隔。**仓库覆盖**：可写在 `.github/orbi.toml` 中；不额外设置下限。参见[运行中的交付修正](/zh/workflow#运行中的交付修正)。 |
+| `steering_max_rounds` | 整数 | `3` | 非负整数 | 每个交付最多重启的 Steering 次数。参见[运行中的交付修正](/zh/workflow#运行中的交付修正)。**仓库覆盖**：可写在 `.github/orbi.toml` 中。 |
 
 ## Health
 
@@ -94,7 +108,7 @@ Steering 让 Runner 轮询 Issue 中的受信任修正，并带着修正重启�
 
 | Key | Type | Default | Allowed values | Meaning |
 |---|---|---|---|---|
-| `message_language` | 字符串 | `en` | `en` \| `zh` | Orbi 自己评论的语言（进度、澄清、评审发现、合并交接、失败、发布状态），以及 Orbi 在 PR 正文末尾写的署名尾注。仓库可在 `.github/orbi.toml` 中按同一个键覆盖：仓库显式值 > 此处主机值 > `en`；不支持的值会让配置加载立即失败，并报出文件、键、取值和允许值。它不会改变源码、项目文档、Issue 正文、PR 标题或 PR 正文的其他内容 |
+| `message_language` | 字符串 | `en` | `en` \| `zh` | Orbi 自己评论的语言（进度、澄清、评审发现、合并交接、失败、发布状态），以及 Orbi 在 PR 正文末尾写的署名尾注。**仓库覆盖**：可写在 `.github/orbi.toml` 中；仓库显式值 > 此处主机值 > `en`；不支持的值会让配置加载立即失败，并报出文件、键、取值和允许值。它不会改变源码、项目文档、Issue 正文、PR 标题或 PR 正文的其他内容 |
 | `installation_id` | 正整数或空 | 未设置 | 任意正整数 | **v0.7.18 起可用。** 本部署 token 所属的 GitHub App 安装 id（Issue #1918）。当该安装尚未批准 PR check 读取所需的权限时，GitHub 返回 `Resource not accessible by integration`（HTTP 403）；交付会停下，并只发一条评论：指明缺失的 `statuses: read` 权限并给出批准页面——用户账号为 `https://github.com/settings/installations/<id>`，组织为 `https://github.com/organizations/<org>/settings/installations/<id>`（账号类型取自仓库 owner）。Orbi 每个 tick 重试该读取，一旦成功就自动恢复交付。不设置时评论链接账号的安装列表，而不是猜一个 id；非整数或非正值会让启动立即失败。仅限 host：安装是部署事实，永远不是仓库策略 |
 | `status_url` | 字符串或空 | 未设置 | 不含用户信息的完整 `https://` URL | **v0.7.15 起可用。** 可选：指向运维者自己项目状态页的固定链接（Issue #1826）。Orbi 会原样发布它（包括仪表盘的仓库筛选查询参数），作为本 Runner 任务通知顶部可读摘要里明确标注的 `查看项目状态` 链接（进度、启动 Pi、开启 PR、澄清、阻塞/恢复、评审、交接、已合并和发布评论）。它只是一个目的地，不是模板：没有占位符、没有任务 ID、不加跟踪参数，Orbi 也不会访问它——页面显示的是当前视图，因此旧通知里的链接并不标识那一次历史运行。省略它是常规的仅 GitHub 情况（没有链接，也没有警告）。无效取值（非字符串、不是 `https`、含用户信息、URL 畸形或含会破坏链接的字符）会被忽略，并只产生一条指明键名与原因的警告——绝不记录原始取值——交付照常继续。与 `attribution_footer` 相互独立 |
 | `telegram_chat_id` | 字符串或空 | 未设置 | 任意非空字符串 | 接收“需要您处理”消息和“代码已合并”公告的 Telegram chat：私聊（已向 bot 发送 `/start`）或 bot 可发言的群（保留开头的 `-`）。设置即开启通知；删除即关闭。值为空会令配置加载立即失败 |
