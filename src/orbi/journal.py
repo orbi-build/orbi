@@ -446,7 +446,9 @@ JOURNAL_EVENTS: dict[str, str] = {
         "the active Milestone is closed with no newer open one, so the tick claims without a Milestone scope"
     ),
     "active_milestone_advance_pending": "a pending Milestone candidate is waiting",
-    "active_milestone_release_pending": "a finished Milestone still needs its release ticket confirmed",
+    "active_milestone_release_pending": (
+        "a finished Milestone still needs its release ticket confirmed"
+    ),
     "active_milestone_advance_failed": "advancing the active Milestone failed",
     # The `<name>_command_applied` / `<name>_command_failed` pair of every
     # in-ticket command is registered by `register_command`
