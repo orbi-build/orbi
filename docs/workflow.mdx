@@ -1437,21 +1437,9 @@ before (zero change). The location is fixed; only the file NAME may be
 overridden per source repo with the optional `[[repositories]]` entry
 field `config_path` (default `.github/orbi.toml`).
 
-Only delivery-policy keys are allowed:
-
-| Key | Type | Meaning |
-| --- | --- | --- |
-| `base_branch` | string | Delivery base branch for this repository; absent falls back to the matching `[[repositories]].base_branch`, else the host `base_branch`. |
-| `active_milestone` | string | The fresh-claim Milestone scope for this repository. Two scans carry NO Milestone qualifier. The external-takeover scan (Issue #842, decision D1): the fifth, last ready scan — an external triage ticket (body marker `<!-- orbi:external-pr:N -->`) is claimable regardless, because an external contribution belongs to no version's scope and must never block the release gate. A closed active Milestone with no newer open one (Issue #1391): that tick's claim scan runs unscoped (`active_milestone_closed_unscoped`), so a new `ai-ready` Issue is claimed right after the first release instead of waiting for a version nobody has decided yet; the configured value is left in place, and the ordinary advance moves the scope as soon as a newer open Milestone exists. |
-| `auto_next_milestone` | boolean | The idle auto-advance switch for this repository (Issue #1342): when `false`, a closed active Milestone with a pending higher one is not rewritten — the confirmation Issue carrying the in-ticket `/orbi milestone <version>` command is posted instead. Absent falls back to the host value (default `true`). |
-| `message_language` | string | `en` or `zh` for Orbi’s comments and attribution footer in this repository; an explicit value overrides the host. It does not translate user content or override the host’s Telegram language. See [Comment language](#comment-language). |
-| `context_files` | string[] | Repository-relative context files; existence and a size cap are checked before injection. |
-| `dispatch_label` | string | The claim label for this repository — the queue entry the claim REMOVES (Issue #2309). Unset, it is the `queue` role in the engine's `labels.toml` (Issue #2347); every other label role comes from that same file, so this is the ONE overridable role. A type, priority or control label (`p0`, `bug`, `ai-release`, `ai-ops-only`, `ai-human-review`, ...) is rejected with the conflict named. |
-| `steering_enabled` | boolean | Enables trusted correction polling for this repository; absent falls back to the host value. |
-| `steering_poll_seconds` | number | Poll interval for this repository; absent falls back to the host value and must be positive and finite. |
-| `steering_max_rounds` | integer | Maximum steering restarts for this repository; absent falls back to the host value. |
-| `release_confirmation` | boolean | Opt in to the finished-Milestone release confirmation (Issue #856): when the active Milestone has no open Issue left and no release ticket yet, the idle path posts ONE decision notice carrying the in-ticket `/orbi milestone <version>` command instead of waiting silently. Default `false`: no release notice is posted and the release wait stays silent. The decision-notice sweep is not gated by this key — an obsolete notice (its `old=` no longer matches `active_milestone`) is closed on the OPEN and on the CLOSED Milestone path alike (Issue #1475). See *Waiting for a Milestone decision* below. |
-| `clarify_thin_tickets` | boolean | Opt in to the thin-ticket clarification gate (Issue #1088): a fresh claim first asks one Pi session with no built-in tools — its only answer path is the shipped `clarify_verdict` tool (Issue #1955) — whether the ticket states an observable result, an acceptance condition and a single outcome. A failing verdict that carries a usable split proposal applies it (child tickets created, linked and queued; this ticket becomes `ai-epic` and is not delivered); every other failing verdict stops the attempt (ONE comment naming the missing pieces, `ai-ready` swapped for `ai-needs-detail`) before any worktree, branch, Pi session or PR exists. Default `false`; every gate error fails open. See *Thin-ticket clarification gate* above. |
+Every key a repository file may declare is described once, with its type,
+its default, its meaning and whether it is repository-overridable or
+repository-only, on [Configuration](/configuration#where-each-key-can-live).
 
 ```toml
 # .github/orbi.toml
