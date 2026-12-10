@@ -31,9 +31,12 @@ INSIGHTS_TIMEOUT_SECONDS = 600
 INSIGHTS_FAILURE_LIMIT = 3
 
 INSIGHTS_CATEGORIES = (
-    "spec_gap", "delivery_defect", "requirement_change", "evolution",
-    "unclear",
+    "spec_gap", "delivery_defect", "evolution", "unclear",
 )
+# Issue #2655 merged `requirement_change` into `evolution`: a verdict an
+# earlier version wrote into the cache keeps the old name, so reading the
+# cache accepts it as `evolution`. The judge itself never offers it.
+LEGACY_CATEGORIES = {"requirement_change": "evolution"}
 # The categories that must explain the ticket itself.
 TICKET_CATEGORIES = frozenset({"spec_gap", "delivery_defect"})
 
@@ -56,10 +59,10 @@ Categories:
   followed it. The later change repairs a defect of the ticket.
 - delivery_defect: the delivery's Issue was clear, and the delivery
   missed what it asked for.
-- requirement_change: the requirement itself changed after the delivery;
-  the later change follows a new decision, not a defect.
-- evolution: a refactor, consolidation or ordinary improvement that is
-  not repairing a ticket or delivery mistake.
+- evolution: a refactor, consolidation or ordinary improvement, or a
+  requirement that changed after the delivery. The later change follows a
+  new decision or tidies the code; it repairs no ticket or delivery
+  mistake.
 - unclear: the evidence does not support any other category.
 
 For spec_gap and delivery_defect you must also provide:
@@ -90,12 +93,15 @@ def _text(verdict: dict, key: str) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
-def parse_verdicts(payload: object,
-                   change_ids: list[str]) -> list[dict] | None:
+def parse_verdicts(payload: object, change_ids: list[str], *,
+                   cached: bool = False) -> list[dict] | None:
     """Read the tool's file into one ordered verdict per later change.
 
     `None` means the answer is unusable (one session failure), never a
     partial judgment. A model that answers `unclear` is a usable answer.
+
+    `cached` reads a verdict an earlier version wrote into the cache,
+    which may still name the category #2655 merged into `evolution`.
     """
     if not isinstance(payload, dict):
         return None
@@ -110,6 +116,8 @@ def parse_verdicts(payload: object,
         change = item.get("change")
         category = item.get("category")
         reason = _text(item, "reason")
+        if cached and isinstance(category, str):
+            category = LEGACY_CATEGORIES.get(category, category)
         if (not isinstance(change, str) or change not in wanted
                 or change in by_change
                 or category not in INSIGHTS_CATEGORIES or reason is None):

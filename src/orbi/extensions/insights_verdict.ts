@@ -27,11 +27,10 @@ export const INSIGHTS_VERDICT_ENV = "ORBI_INSIGHTS_OUT";
 /** The tool name the insights prompt tells the model to call. */
 export const INSIGHTS_TOOL_NAME = "insights_verdict";
 
-/** The five categories one later change can carry. */
+/** The four categories one later change can carry (Issue #2655). */
 export const INSIGHTS_CATEGORIES = [
 	"spec_gap",
 	"delivery_defect",
-	"requirement_change",
 	"evolution",
 	"unclear",
 ] as const;
@@ -73,7 +72,6 @@ const otherVerdict = Type.Object(
 		category: Type.Union([
 			Type.Literal(INSIGHTS_CATEGORIES[2]),
 			Type.Literal(INSIGHTS_CATEGORIES[3]),
-			Type.Literal(INSIGHTS_CATEGORIES[4]),
 		]),
 		reason: Type.String({
 			description: "One sentence explaining the category",
