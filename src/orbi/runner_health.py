@@ -12,8 +12,10 @@ at every tick start (a pure bypass — a check failure never fails a delivery):
   (exception class + first line, volatile tokens stripped; exact match, so
   ordinary multi-round review/fix cycles never match);
 - stale pickup: the last successful pickup is older than
-  STALE_PICKUP_SECONDS while the repository's queue label still has an open
-  Issue (system stuck). An empty queue is idle, not a failure — no alarm.
+  STALE_PICKUP_SECONDS while the claim scan would pick a ticket now (system
+  stuck). A queue with nothing claimable — every ticket blocked by an open
+  Issue, an Epic, or outside the active Milestone — is idle, not a failure:
+  no alarm (Issue #2663).
 
 Actions are tiered: a `health_degraded` journal line on every degraded tick,
 a comment on the affected Issue for repeated failures, and one deduplicated
@@ -34,8 +36,13 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from orbi import delivery_labels
+from orbi import claim, delivery_labels
 from orbi import language
+# The conservative failure fingerprint moved to its own leaf (Issue #2663):
+# the health check reads the claim domain now, and `orbi.failure_report`
+# needs the fingerprint without importing the health checks. Re-exported
+# here for the existing `runner_health.failure_fingerprint` callers.
+from orbi.failure_fingerprint import failure_fingerprint  # noqa: F401
 from orbi.comment_write import comment_issue
 from orbi.github import create_issue
 from orbi.health_state import (
@@ -124,25 +131,6 @@ def _line_clock_seconds(line: str) -> int | None:
         + int(m.group("s"))
     )
 
-# Volatile tokens stripped before fingerprinting: 8-40 hex runs (run ids,
-# SHAs), ISO-ish timestamps, duration shapes ("30m", "6s", "1h5m",
-# "200ms" — the format_duration output the model_wait /
-# idle-recovery failures embed; the duration drifts by one poll interval for
-# the same pit), and the address a connection was attempted to: GitHub
-# answers the same outage from a different IP between two rounds, and a host
-# from a different port (`dial tcp 140.82.121.6:443: i/o timeout` vs
-# `dial tcp 140.82.112.5:443: i/o timeout`), which is the same pit too
-# (Issue #2443). Only errors whose normalized text is IDENTICAL share a
-# fingerprint — the conservative "same pit" rule.
-VOLATILE_TOKEN_RE = re.compile(
-    r"\b[0-9a-f]{8,40}\b"
-    r"|\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}"
-    r"|\b(?:\d+(?:ms|[smh]))+(?![0-9a-z])"
-    r"|\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b"
-    r"|\[[0-9a-fA-F:]+\](?::\d+)?"
-    r"|\bport \d+\b",
-)
-
 # Fail-fast validation errors a HUMAN must fix in the config:
 # there is nothing for any agent to implement until a human edits the
 # config. These are the exact messages the Runner raises at config load
@@ -159,23 +147,6 @@ CONFIG_CAUSE_RE = re.compile(
     r"|active_milestone_missing"
     r"|ambiguous exact-title match",
 )
-
-
-def failure_fingerprint(exc: BaseException) -> str:
-    """Return the conservative failure fingerprint of one run failure.
-
-    Exception class + first non-empty line of the message, with volatile
-    tokens (hex run ids/SHAs, timestamps) replaced. Two failures share a
-    fingerprint only when their normalized text is identical.
-    """
-    detail = str(exc)
-    first_line = next(
-        (line for line in detail.splitlines() if line.strip()), "",
-    )
-    normalized = VOLATILE_TOKEN_RE.sub("<x>", first_line)
-    normalized = re.sub(r"\s+", " ", normalized).strip()
-    scene = f"{type(exc).__name__}|{normalized}"
-    return hashlib.sha256(scene.encode("utf-8")).hexdigest()[:16]
 
 
 def record_run_attempt(
@@ -499,10 +470,11 @@ def repeat_failure_comment(finding: dict, *, language_code: str) -> str:
 def queue_label(config: RunnerConfig, repo: str) -> str:
     """The repository's RESOLVED claim label — the queue entry (Issue #2309).
 
-    The stale-pickup check counts QUEUED work, so it reads the label the
-    claim scans read — through the ONE resolver (Issue #2396), never a second
-    copy of the precedence. Fail-open like the claim scans: a malformed
-    policy file falls back to the host value.
+    The stale-pickup alert is filed with the queue label the claim scans use,
+    read through the ONE resolver (Issue #2396), never a second copy of the
+    precedence. Fail-open like the claim scans: a malformed policy file falls
+    back to the host value. (The queue READ itself is the claim's own ready
+    decision, Issue #2663, which resolves the same label inside the scan.)
     """
     _milestone, dispatch_label, _policy = resolve_repo_context(
         config, repo, config.active_milestone,
@@ -631,42 +603,37 @@ def _run_health_check_locked(config: RunnerConfig, *, run_command) -> list[str]:
             # pre-ship: a retry repeats it, preserving the scene.
             state["alerted"].append(key)
             alerts.append(f"repeated_failure:{finding['repo']}#{finding['issue']}")
-        # 3. Stale pickup: system stuck vs queue idle.
+        # 3. Stale pickup: system stuck vs nothing claimable.
         if stale_pickup_finding(state):
-            ready_raw = run_command(
-                [
-                    "gh", "issue", "list",
-                    "--repo", config.source_repos[0], "--state", "open",
-                    "--label", queue_label(config, config.source_repos[0]),
-                    "--json", "number", "--limit", "1",
-                ],
+            # The queue read IS the claim's ready decision (Issue #2663): the
+            # same one function `orbi status` reads (Issue #1773), so the two
+            # readers cannot disagree about a ticket. Its own guards answer
+            # "nothing claimable" for a queue of blocked tickets, of Epics, or
+            # of Issues outside the active Milestone. The observer entry keeps
+            # the claim's `picked` line out of the journal (this check claims
+            # nothing), and a failed read fails open — the claim's own ERROR
+            # line names it — instead of alarming.
+            ready = claim.observe_ready_issue(
+                config.source_repos[0], config.active_milestone, config,
                 timeout=GH_TIMEOUT_SECONDS,
             )
-            try:
-                ready = json.loads(ready_raw) if ready_raw.strip() else []
-            except ValueError:
-                ready = []
-            if not (isinstance(ready, list) and ready):
+            since_pickup = int(time.time() - state["last_pickup_ts"])
+            if ready is None:
                 event(
                     "health_check_queue_empty",
-                    since_pickup_seconds=int(
-                        time.time() - state["last_pickup_ts"],
-                    ),
+                    since_pickup_seconds=since_pickup,
                 )
             else:
                 event(
                     "health_degraded", check="stale_pickup",
-                    ready_issues=len(ready),
-                    since_pickup_seconds=int(
-                        time.time() - state["last_pickup_ts"],
-                    ),
+                    ready_issue=ready.get("number"),
+                    since_pickup_seconds=since_pickup,
                 )
                 if alert_repo:
                     create_health_issue(
                         alert_repo, "stale_pickup",
                         (
-                            "no ticket pickup for "
-                            f"{int(time.time() - state['last_pickup_ts'])} "
+                            f"no ticket pickup for {since_pickup} "
                             "seconds while the queue is non-empty"
                         ),
                         run_command=run_command,
