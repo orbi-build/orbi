@@ -11,8 +11,11 @@ journal. These tests pin the active detection contract:
 - the service unit crashing >= 3 times in the last 60 minutes -> a structured
   `health_degraded` line and ONE deduplicated bug+ai-ready Issue (the #106
   body-marker mechanism);
-- a stale pickup (last successful claim > 24 h ago) with a NON-EMPTY ai-ready
-  queue -> an alarm; an EMPTY queue is idle, not a failure (no alarm);
+- a stale pickup (last successful claim > 24 h ago) with a CLAIMABLE ticket
+  -> an alarm; a queue with nothing claimable (every ticket blocked by an
+  open Issue, an Epic, or outside the active Milestone) is idle, not a
+  failure (no alarm) — the claim's own ready decision answers the question
+  (Issue #2663);
 - normal multi-round review/fix cycles (different fingerprints, a successful
   run breaking the streak) never produce a finding.
 """
@@ -30,7 +33,7 @@ import pytest
 from subprocess import CalledProcessError
 
 import orbi.failure_report as failure_report
-from orbi import health_state, runner
+from orbi import cli_status, health_state, runner
 import orbi.pi_session as pi_session
 from orbi import runner_health
 from seam import seam
@@ -123,8 +126,9 @@ ORBI_REPO = "orbi-build/orbi"
 
 def make_config(tmp_path: Path, *, health_alert_repo=None,
                 unit_name: str | None = None,
-                message_language: str = "en") -> dict:
-    return config_domain.RunnerConfig(repo_dir=tmp_path, source_repos=(REPO,), deploy_home=tmp_path, health_alert_repo=health_alert_repo, unit_name=unit_name, max_concurrency=2, message_language=message_language)
+                message_language: str = "en",
+                active_milestone: str | None = None) -> dict:
+    return config_domain.RunnerConfig(repo_dir=tmp_path, source_repos=(REPO,), deploy_home=tmp_path, health_alert_repo=health_alert_repo, unit_name=unit_name, max_concurrency=2, message_language=message_language, active_milestone=active_milestone)
 
 
 def origin_route(url: str = f"git@github.com:{ORBI_REPO}.git") -> dict:
@@ -892,38 +896,118 @@ def test_run_health_check_with_unit_name_watches_the_renamed_units(tmp_path):
     assert set(journal_units(fake)) == {"orbi-x@1.service", "orbi-x@2.service"}
 
 
-def test_stale_pickup_with_ready_issues_alarms(tmp_path):
+# Issue #2663: the stale-pickup check asks the CLAIM's ready decision
+# (`claim.pick_ready_issue`, the same function `orbi status` reads) whether a
+# ticket is claimable now, so the queue it judges is the claim's candidate
+# scan — one `gh issue list --search` per scan carrying the blockedBy field.
+CLAIM_SCAN_NEEDLE = "--json number,title,body,labels,blockedBy"
+
+
+def queue_issue(number: int, *, labels=("ai-ready",), blockers=(),
+                milestone: str | None = None) -> dict:
+    """One Issue payload exactly as the claim's scans read it."""
+    issue = {
+        "number": number,
+        "title": f"task {number}",
+        "labels": [{"name": name} for name in labels],
+        "blockedBy": {
+            "nodes": [{"number": blocked, "state": "OPEN"}
+                      for blocked in blockers],
+            "totalCount": len(blockers),
+        },
+    }
+    if milestone is not None:
+        issue["milestone"] = {"title": milestone}
+    return issue
+
+
+def stale_pickup_state(tmp_path: Path) -> None:
+    """The #2663 scene: the pickup clock is older than the 24 h threshold."""
     write_state(tmp_path, {"runs": [],
                            "last_pickup_ts": time.time() - 48 * 3600,
                            "alerted": []})
-    fake = FakeRunCommand({
+
+
+def stale_queue_fake(*, queue: list[dict],
+                     active_milestone: str | None = None) -> FakeRunCommand:
+    """A deployment whose ready queue is `queue`.
+
+    The claim reads that queue through the subprocess seam
+    (`seam.run_command`), not through the injected `run_command` fake, so
+    callers patch the seam with this same fake
+    (`run_checked_stale_pickup`).
+
+    With a configured Milestone the scoped searches answer like GitHub does —
+    the query's `milestone:"..."` qualifier is the scope, so an Issue of
+    another Milestone never enters their result — while the one milestone-free
+    scan (external takeover) still sees the queued ticket.
+    """
+    answers: dict = {
+        "/contents/": json.dumps({}),
+        # The pre-#2663 read ran its own queue-label query, which DID see
+        # these tickets (the false alarm of #2660). The claim's decision
+        # never asks it, so nothing here uses this route any more.
+        "--label ai-ready": json.dumps(queue),
+    }
+    if active_milestone is not None:
+        answers[f'milestone:"{active_milestone}"'] = "[]"
+    answers[CLAIM_SCAN_NEEDLE] = json.dumps(queue)
+    return FakeRunCommand({
         "journalctl --user -u orbi@1.service": "",
         "journalctl --user -u orbi@2.service": "",
         **origin_route(),
-        "--label ai-ready": json.dumps([{"number": 7}]),
+        **answers,
         'in:body "orbi-health-fingerprint=': "[]",
     })
-    alerts = runner_health.run_health_check(
-        make_config(tmp_path), run_command=fake,
-    )
+
+
+@pytest.fixture
+def patch_seam(monkeypatch):
+    """Put ONE fake behind the shared subprocess seam for a test.
+
+    The claim's reads (the ready decision, the repository policy) go through
+    `orbi.journal.run_command`, not through `run_health_check`'s injected
+    `run_command` fake, so a scenario installs the same fake on both.
+    """
+    def install(fake):
+        monkeypatch.setattr(seam, "run_command", fake)
+        return fake
+    return install
+
+
+def run_checked_stale_pickup(tmp_path, patch_seam, fake, **config_kwargs):
+    """Run the REAL check with ONE fake behind every read.
+
+    Returns the fired alerts and the config, so a test can ask `orbi status`
+    the same question about the same queue."""
+    patch_seam(fake)
+    config = make_config(tmp_path, **config_kwargs)
+    return runner_health.run_health_check(config, run_command=fake), config
+
+
+def test_stale_pickup_with_ready_issues_alarms(
+    tmp_path, patch_seam, caplog,
+):
+    stale_pickup_state(tmp_path)
+    fake = stale_queue_fake(queue=[queue_issue(7)])
+    with caplog.at_level("INFO"):
+        alerts, _config = run_checked_stale_pickup(
+            tmp_path, patch_seam, fake,
+        )
     assert alerts == ["stale_pickup"]
+    # The observer read claims nothing (the tick's own claim logs the pickup).
+    assert "picked" not in caplog.text
     creates = fake.commands("gh issue create")
     assert len(creates) == 1
     assert creates[0][creates[0].index("--repo") + 1] == ORBI_REPO
 
 
-def test_stale_pickup_with_empty_queue_is_idle_not_a_failure(tmp_path):
-    write_state(tmp_path, {"runs": [],
-                           "last_pickup_ts": time.time() - 48 * 3600,
-                           "alerted": []})
-    fake = FakeRunCommand({
-        "journalctl --user -u orbi@1.service": "",
-        "journalctl --user -u orbi@2.service": "",
-        "--label ai-ready": "[]",
-    })
-    alerts = runner_health.run_health_check(
-        make_config(tmp_path), run_command=fake,
-    )
+def test_stale_pickup_with_empty_queue_is_idle_not_a_failure(
+    tmp_path, patch_seam,
+):
+    stale_pickup_state(tmp_path)
+    fake = stale_queue_fake(queue=[])
+    alerts, _config = run_checked_stale_pickup(tmp_path, patch_seam, fake)
     assert alerts == []
     assert fake.commands("gh issue create") == []
 
@@ -1031,20 +1115,24 @@ def test_create_health_issue_bad_search_json_still_creates(tmp_path):
     assert len(fake.commands("gh issue create")) == 1
 
 
-def test_stale_pickup_bad_queue_json_is_idle_not_a_failure(tmp_path):
-    write_state(tmp_path, {"runs": [],
-                           "last_pickup_ts": time.time() - 48 * 3600,
-                           "alerted": []})
+def test_stale_pickup_bad_queue_json_is_idle_not_a_failure(
+    tmp_path, patch_seam, caplog,
+):
+    """A queue read that cannot be parsed files nothing (Issue #2663: the
+    claim fails open, journals the failed read and the next tick retries)."""
+    stale_pickup_state(tmp_path)
     fake = FakeRunCommand({
         "journalctl --user -u orbi@1.service": "",
         "journalctl --user -u orbi@2.service": "",
-        "--label ai-ready": "{bad json",
+        **origin_route(),
+        CLAIM_SCAN_NEEDLE: "{bad json",
+        'in:body "orbi-health-fingerprint=': "[]",
     })
-    alerts = runner_health.run_health_check(
-        make_config(tmp_path), run_command=fake,
-    )
+    with caplog.at_level("INFO"):
+        alerts, _config = run_checked_stale_pickup(tmp_path, patch_seam, fake)
     assert alerts == []
     assert fake.commands("gh issue create") == []
+    assert "blocked_by_check_failed" in caplog.text
 
 
 def test_health_marker_is_stable_per_check():
@@ -1268,27 +1356,21 @@ def test_empty_health_alert_repo_keeps_detection_without_filing(tmp_path, caplog
 
 
 def test_stale_pickup_empty_health_alert_repo_detects_without_filing(
-    tmp_path, caplog,
+    tmp_path, patch_seam, caplog,
 ):
     """Issue #1985: a stale pickup with `health_alert_repo = ""` is still
     detected (the ready-queue probe on the delivery repo stays) and
     journaled, but no alert-repository lookup and no alert Issue happen."""
-    write_state(tmp_path, {"runs": [],
-                           "last_pickup_ts": time.time() - 48 * 3600,
-                           "alerted": []})
-    fake = FakeRunCommand({
-        "journalctl --user -u orbi@1.service": "",
-        "journalctl --user -u orbi@2.service": "",
-        "--label ai-ready": json.dumps([{"number": 7}]),
-    })
+    stale_pickup_state(tmp_path)
+    fake = stale_queue_fake(queue=[queue_issue(7)])
     with caplog.at_level("INFO"):
-        alerts = runner_health.run_health_check(
-            make_config(tmp_path, health_alert_repo=""), run_command=fake,
+        alerts, _config = run_checked_stale_pickup(
+            tmp_path, patch_seam, fake, health_alert_repo="",
         )
     assert alerts == []
     assert "health_degraded check=stale_pickup" in caplog.text
-    # The detection probe stays: the ai-ready queue on the delivery repo.
-    assert len(fake.commands("--label ai-ready")) == 1
+    # The detection probe stays: the claim's ready scan on the delivery repo.
+    assert fake.commands(CLAIM_SCAN_NEEDLE)
     assert fake.commands("gh issue create") == []
     assert fake.commands("remote get-url origin") == []
 
@@ -1313,22 +1395,21 @@ def test_undeterminable_alert_repo_skips_the_issue(tmp_path, caplog):
     assert "health_alert_repo_undetermined" in caplog.text
 
 
-def test_stale_pickup_undeterminable_alert_repo_skips(tmp_path, caplog):
+def test_stale_pickup_undeterminable_alert_repo_skips(
+    tmp_path, patch_seam, caplog,
+):
     """Issue #345: a stale pickup with an undeterminable orbi repo is
     skipped (bypass) — never filed in the delivery repo."""
-    write_state(tmp_path, {"runs": [],
-                           "last_pickup_ts": time.time() - 48 * 3600,
-                           "alerted": []})
+    stale_pickup_state(tmp_path)
     fake = FakeRunCommand({
         "journalctl --user -u orbi@1.service": "",
         "journalctl --user -u orbi@2.service": "",
         "remote get-url origin": "",
-        "--label ai-ready": json.dumps([{"number": 7}]),
+        "/contents/": json.dumps({}),
+        CLAIM_SCAN_NEEDLE: json.dumps([queue_issue(7)]),
     })
     with caplog.at_level("INFO"):
-        alerts = runner_health.run_health_check(
-            make_config(tmp_path), run_command=fake,
-        )
+        alerts, _config = run_checked_stale_pickup(tmp_path, patch_seam, fake)
     assert alerts == []
     assert fake.commands("gh issue create") == []
     assert "health_alert_repo_undetermined check=stale_pickup" in caplog.text
@@ -1713,9 +1794,9 @@ def test_orbi_repo_from_deploy_home_passes_timeout_via_run_command(tmp_path):
         assert kwargs.get("timeout") == 30
 
 
-# Issue #2309: the stale-pickup check counts QUEUED work, so it reads the
-# repository's RESOLVED claim label — and a malformed policy file fails open
-# to the host value, exactly like the claim scans.
+# Issue #2309: the stale-pickup check judges QUEUED work through the claim's
+# ready scan, so the scan carries the repository's RESOLVED claim label — and
+# a malformed policy file fails open to the host value, exactly like the claim.
 @pytest.mark.parametrize(("policy_text", "queue_label"), [
     ('dispatch_label = "ship"\n', "ship"),
     # A rejected policy (Issue #2309: a reserved label) fails open to the
@@ -1723,14 +1804,12 @@ def test_orbi_repo_from_deploy_home_passes_timeout_via_run_command(tmp_path):
     ('dispatch_label = "p0"\n', "ai-ready"),
 ])
 def test_stale_pickup_counts_the_repositorys_resolved_queue_label(
-    tmp_path, monkeypatch, policy_text, queue_label,
+    tmp_path, patch_seam, policy_text, queue_label,
 ):
     """Issue #2309: the stale-pickup check counts QUEUED work, so it reads
     the repository's resolved claim label — a custom `dispatch_label`
     repository is judged against its own queue, never the host default."""
-    write_state(tmp_path, {"runs": [],
-                           "last_pickup_ts": time.time() - 48 * 3600,
-                           "alerted": []})
+    stale_pickup_state(tmp_path)
     fake = FakeRunCommand({
         "journalctl --user -u orbi@1.service": "",
         "journalctl --user -u orbi@2.service": "",
@@ -1739,19 +1818,151 @@ def test_stale_pickup_counts_the_repositorys_resolved_queue_label(
             "sha": "x" * 40,
             "content": base64.b64encode(policy_text.encode()).decode(),
         }),
-        f"--label {queue_label}": json.dumps([{"number": 7}]),
+        # The queued ticket carries the repository's OWN queue label.
+        CLAIM_SCAN_NEEDLE: json.dumps(
+            [queue_issue(7, labels=(queue_label,))],
+        ),
         'in:body "orbi-health-fingerprint=': "[]",
     })
-    # The policy read goes through the same subprocess seam the health
-    # check's `run_command` is (repo_config's own module import).
-    monkeypatch.setattr(seam, "run_command", fake)
-    alerts = runner_health.run_health_check(
-        make_config(tmp_path), run_command=fake,
-    )
+    alerts, _config = run_checked_stale_pickup(tmp_path, patch_seam, fake)
     assert alerts == ["stale_pickup"]
+    # Every ready scan reads the repository's own queue label.
     queue_reads = [
         call for call in fake.calls
-        if call[:3] == ["gh", "issue", "list"] and "--label" in call
+        if call[:3] == ["gh", "issue", "list"]
+        and CLAIM_SCAN_NEEDLE in " ".join(call)
     ]
-    assert len(queue_reads) == 1
-    assert queue_reads[0][queue_reads[0].index("--label") + 1] == queue_label
+    assert queue_reads
+    for call in queue_reads:
+        search = call[call.index("--search") + 1]
+        assert f"label:{queue_label}" in search, search
+
+
+# ---------------------------------------------------------------------------
+# Issue #2663: an unclaimable queue is idle, not a stale pickup
+# ---------------------------------------------------------------------------
+
+# The four queues of the ticket: the scenario, the config it runs with, the
+# ready queue, and whether the claim would pick a ticket from it.
+READY_QUEUES = [
+    ("blocked", {}, [queue_issue(7, blockers=[8])], False),
+    ("epic", {}, [queue_issue(7, labels=("ai-ready", "ai-epic"))], False),
+    ("outside_active_milestone", {"active_milestone": "v1.0"},
+     [queue_issue(9, milestone="v2.0")], False),
+    ("claimable", {}, [queue_issue(7)], True),
+]
+
+
+def test_stale_pickup_ignores_a_queue_of_blocked_tickets(
+    tmp_path, patch_seam, caplog,
+):
+    """The #2660 scene: every queued ticket waits on an open blocker (a
+    blockedBy chain whose head waits for a human merge). The Runner is
+    healthy and idle — the old label-only read alarmed the opposite."""
+    stale_pickup_state(tmp_path)
+    fake = stale_queue_fake(queue=[queue_issue(7, blockers=[8])])
+    with caplog.at_level("INFO"):
+        alerts, _config = run_checked_stale_pickup(
+            tmp_path, patch_seam, fake,
+        )
+    assert alerts == []
+    assert fake.commands("gh issue create") == []
+    assert "health_degraded" not in caplog.text
+    assert "health_check_queue_empty" in caplog.text
+    # The observer read claims nothing: no `picked` line for a ticket the
+    # tick will not claim.
+    assert "picked" not in caplog.text
+
+
+def test_stale_pickup_ignores_a_queue_holding_only_an_epic(
+    tmp_path, patch_seam, caplog,
+):
+    """An Epic is never claimed (the ai-epic label), so a queue holding only
+    one has nothing claimable: idle, no alarm."""
+    stale_pickup_state(tmp_path)
+    fake = stale_queue_fake(
+        queue=[queue_issue(7, labels=("ai-ready", "ai-epic"))],
+    )
+    with caplog.at_level("INFO"):
+        alerts, _config = run_checked_stale_pickup(
+            tmp_path, patch_seam, fake,
+        )
+    assert alerts == []
+    assert fake.commands("gh issue create") == []
+    assert "health_degraded" not in caplog.text
+    assert "picked" not in caplog.text
+
+
+def test_stale_pickup_ignores_ready_tickets_outside_the_active_milestone(
+    tmp_path, patch_seam, caplog,
+):
+    """With an `active_milestone` configured, a ready ticket of another
+    Milestone is outside the claim scope: the scans never return it, and the
+    one unscoped scan (external takeover) rejects it for the missing marker."""
+    stale_pickup_state(tmp_path)
+    fake = stale_queue_fake(
+        queue=[queue_issue(9, milestone="v2.0")],
+        active_milestone="v1.0",
+    )
+    with caplog.at_level("INFO"):
+        alerts, _config = run_checked_stale_pickup(
+            tmp_path, patch_seam, fake, active_milestone="v1.0",
+        )
+    assert alerts == []
+    assert fake.commands("gh issue create") == []
+    assert "health_degraded" not in caplog.text
+    # The ordinary scans carried the Milestone scope in the query itself.
+    assert fake.commands('milestone:"v1.0"')
+    assert "picked" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("case", "config_kwargs", "queue", "claimable"), READY_QUEUES,
+    ids=[case[0] for case in READY_QUEUES],
+)
+def test_stale_pickup_and_orbi_status_agree_on_readiness(
+    tmp_path, patch_seam, case, config_kwargs, queue, claimable,
+):
+    """Issue #2663: the health check asks the SAME ready decision `orbi
+    status` reads (#1773), so the same queue gets the same answer."""
+    stale_pickup_state(tmp_path)
+    fake = stale_queue_fake(
+        queue=queue, active_milestone=config_kwargs.get("active_milestone"),
+    )
+    alerts, config = run_checked_stale_pickup(
+        tmp_path, patch_seam, fake, **config_kwargs,
+    )
+    assert ("stale_pickup" in alerts) is claimable
+    ready = cli_status.ready_issue(REPO, config)
+    assert (ready is not None) is claimable
+
+
+def test_tick_with_a_queue_of_blocked_tickets_files_no_alert(
+    patch_seam, tmp_path, caplog,
+):
+    """The operator path (#2660): one Runner tick on a deployment whose whole
+    queue waits on an open blocker files no health alert and stays idle."""
+    import orbi.runner as runner
+
+    _write_config(tmp_path)
+    stale_pickup_state(tmp_path / "orbi")
+    fake = FakeRunCommand({
+        "journalctl --user -u orbi@1.service": "",
+        "journalctl --user -u orbi@2.service": "",
+        "/contents/": json.dumps({}),
+        # The claim's scans see the blocked ticket; every other Issue list
+        # (ticket commands, milestone checks) is idle.
+        CLAIM_SCAN_NEEDLE: json.dumps([queue_issue(7, blockers=[8])]),
+        **origin_route(),
+        # The pre-#2663 health read: its own queue-label query DID see the
+        # blocked ticket, which is what raised the false alarm.
+        "--label ai-ready": json.dumps([queue_issue(7, blockers=[8])]),
+        "gh issue list": "[]",
+    })
+    patch_seam(fake)
+    with caplog.at_level("INFO"):
+        assert runner.main(["--config", str(tmp_path / "orbi.toml")]) == 0
+    assert fake.commands("gh issue create") == []
+    assert fake.commands("--label ai-ready") == []
+    assert "health_degraded" not in caplog.text
+    assert "no_ready_issue" in caplog.text

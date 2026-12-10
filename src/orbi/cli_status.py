@@ -9,10 +9,9 @@ ready" stays the claim's decision (#1773), read under the status bound
 """
 from __future__ import annotations
 
-import logging
 from pathlib import Path
 
-from orbi import claim, journal as journal_domain, status_observe
+from orbi import claim, status_observe
 from orbi import config as config_domain
 from orbi import delivery_labels
 from orbi.pilot_slots import HELD_PID_UNKNOWN, slot_occupancy
@@ -56,19 +55,15 @@ def ready_issue(repo: str,
     a delivery state (ai-pr-opened/ai-fix-needed/ai-merged/ai-blocked) is
     never ready, and the claim's pick/skip lines stay out of the view; an
     unreadable scan fails the observation (#1668), not an empty queue.
-    The held set and the Milestone read arrive from the claim (#1782).
+    The held set and the Milestone read arrive from the claim (#1782), and
+    the observer's journal policy (no claim lines) is the claim's own
+    `observe_ready_issue`, shared with the health check (Issue #2663).
     """
-    journal = journal_domain.LOGGER
-    level = journal.level
-    journal.setLevel(max(level, logging.WARNING))
-    try:
-        return claim.pick_ready_issue(
-            repo, config.active_milestone, config,
-            timeout=status_observe.STATUS_READ_TIMEOUT_SECONDS,
-            raise_on_read_failure=True,
-        )
-    finally:
-        journal.setLevel(level)
+    return claim.observe_ready_issue(
+        repo, config.active_milestone, config,
+        timeout=status_observe.STATUS_READ_TIMEOUT_SECONDS,
+        raise_on_read_failure=True,
+    )
 
 
 def recent_result(repo: str) -> dict | None:

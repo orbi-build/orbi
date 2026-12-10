@@ -781,7 +781,7 @@ idle 告警和模型请求挂死 kill 是日志/健康阈值——它们不是�
 |---|---|---|
 | 崩溃循环 | 最近 60 分钟内 unit 崩溃 3 次或以上（从 systemd journal 统计） | 在 `health_alert_repo` 开一张去重的 bug Issue；被判为 bug 的崩溃循环还会带上 `ai-ready` |
 | 重复失败 | 同一张 Issue 连续 3 次运行以相同的失败指纹失败（异常类加首行） | 在那张 Issue 上评论。正常的评审、修复轮次不会命中 |
-| 领取停滞 | 队列标签下还有开着的 Issue，但上一次成功领取已超过 24 小时 | 在 `health_alert_repo` 开一张去重的 bug Issue。队列为空属于空闲，不告警 |
+| 领取停滞 | 上一次成功领取已超过 24 小时，而 claim 扫描此刻会领取一张票据（与 `orbi status` 读的是同一个 ready 判定） | 在 `health_alert_repo` 开一张去重的 bug Issue。没有可领取票据的队列——每张都被开着的 Issue 阻塞、是 Epic，或不在当前 Milestone 内——属于空闲，不告警 |
 
 `health_alert_repo` 的说明在[配置](/zh/configuration)页：未设置时取部署 home 的 `origin`；设成 `""` 关闭开票，检测和日志行保留。状态存在一个 JSON 文件里：`<repo_dir>/.orbi/health.json`。
 

@@ -28,7 +28,7 @@ from pathlib import Path
 
 from orbi import (
     base_ci_fix, base_ci_red, failure, failure_evidence, language,
-    provider_balance, question, requeue, runner_health, scene, user_summary,
+    provider_balance, question, requeue, scene, user_summary,
 )
 from orbi.blocked_comment import post_blocked_comment
 from orbi.comment_kind import (
@@ -51,6 +51,10 @@ from orbi.failure_evidence import (
     FAILURE_COMMENT_MAX_CHARS, SESSION_SUMMARY_LIMIT, _failure_evidence,
     _latest_session_file, _session_summary, _tail_text,
 )
+# The failure fingerprint lives in its own leaf (Issue #2663): the health
+# check reads the claim domain now, so importing `runner_health` here closed
+# an import cycle (claim -> ... -> failure_report -> runner_health -> claim).
+from orbi.failure_fingerprint import failure_fingerprint
 from orbi.comment_write import comment_issue, update_issue_comment
 from orbi.github import (
     pr_number, apply_label_patch, issue_comments,
@@ -732,7 +736,7 @@ def report_delivery_failure(
     # dead loop, not a transient error — the escalation turns it
     # `ai-blocked`, the human decision point. The history read fails
     # open: the guard must never break the failure report itself.
-    fingerprint = runner_health.failure_fingerprint(exc)
+    fingerprint = failure_fingerprint(exc)
     reported_failure: dict | None = None
     if classify and not blocked and run_id:
         try:

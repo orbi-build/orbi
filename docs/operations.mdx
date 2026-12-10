@@ -889,7 +889,7 @@ GitHub:
 |---|---|---|
 | Crash loop | The unit crashed 3 or more times in the last 60 minutes, counted from the systemd journal | Files one deduplicated bug Issue in `health_alert_repo`; a crash loop classified as a bug also gets `ai-ready` |
 | Repeated failure | The same Issue failed 3 consecutive runs with the same failure fingerprint (exception class plus first line) | Comments on that Issue. Ordinary review and fix rounds do not match |
-| Stale pickup | The last successful pickup is more than 24 hours old while the queue label still has an open Issue | Files one deduplicated bug Issue in `health_alert_repo`. An empty queue is idle and raises nothing |
+| Stale pickup | The last successful pickup is more than 24 hours old while the claim scan would pick a ticket now (the same ready decision `orbi status` reads) | Files one deduplicated bug Issue in `health_alert_repo`. A queue with nothing claimable — every ticket blocked by an open Issue, an Epic, or outside the active Milestone — is idle and raises nothing |
 
 `health_alert_repo` is described on the [Configuration](/configuration) page:
 unset, it is derived from the deploy home's `origin`; `""` turns the Issue

@@ -867,6 +867,34 @@ def _live_held_deliveries(
     )
 
 
+def observe_ready_issue(
+    repo: str, active_milestone: str | None = None,
+    config: RunnerConfig | None = None, *, timeout: int | None = None,
+    raise_on_read_failure: bool = False,
+) -> dict | None:
+    """The ready decision as an OBSERVER reads it: no claim log lines.
+
+    `pick_ready_issue` is the one decision, and the claim loop itself calls
+    it (`pick_next_delivery`), so its scan lines are the CLAIM's: the
+    `picked` line means "an Issue was claimed for this run". A reader that
+    asks the same question WITHOUT claiming — `orbi status` and the
+    stale-pickup health check — must not journal that claim, so the scan's
+    INFO lines are silenced here and only a failure (`WARNING` and above,
+    e.g. `blocked_by_check_failed`) reaches the journal (Issues #1773,
+    #2663). Both observers call THIS function, so the policy cannot drift
+    between them.
+    """
+    level = LOGGER.level
+    LOGGER.setLevel(max(level, logging.WARNING))
+    try:
+        return pick_ready_issue(
+            repo, active_milestone, config, timeout=timeout,
+            raise_on_read_failure=raise_on_read_failure,
+        )
+    finally:
+        LOGGER.setLevel(level)
+
+
 def pick_ready_issue(
     repo: str, active_milestone: str | None = None,
     config: RunnerConfig | None = None,
@@ -877,8 +905,9 @@ def pick_ready_issue(
 
     Every reader of "which Issue is ready" asks THIS function, so the
     answer cannot drift into a second query (Issue #1773): the claim
-    loop (`pick_next_delivery`) and `orbi status` (`cli.ready_issue`, with
-    its own read bound) both arrive here. It carries the claim's own
+    loop (`pick_next_delivery`) and the observers — `orbi status`
+    (`cli.ready_issue`) and the stale-pickup health check, both through
+    `observe_ready_issue` — arrive here. It carries the claim's own
     searches and delivery-state exclusions (see `ready_searches`), the
     repository policy's scan keys, the Epic/blockedBy/scene guards and
     the release + external-takeover fallbacks.

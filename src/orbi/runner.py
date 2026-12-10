@@ -1971,8 +1971,8 @@ def _preflight(config: config_domain.RunnerConfig) -> None:
     # actively looks for the incident patterns of 2026-09-04 — a service
     # crash loop (>= 3 crashes in 60 min, the #262 scene), repeated
     # same-fingerprint run failures on one Issue (>= 3, the #246 scene) and
-    # a stale pickup while the repository's queue label is non-empty. It is a pure
-    # bypass: a check failure logs `health_check_failed` and
+    # a stale pickup while the claim would pick a ticket (Issue #2663). It is
+    # a pure bypass: a check failure logs `health_check_failed` and
     # never fails the delivery, takes no slot and changes no label.
     try:
         runner_health.run_health_check(config, run_command=run_command)
