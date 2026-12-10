@@ -16,7 +16,7 @@ from fakes.insights import (
     install_gh, install_judgment, remote_path,
 )
 from orbi import config as config_domain
-from orbi import insights, insights_cache
+from orbi import insights, insights_cache, insights_proposal
 from orbi.runner import run_command
 
 NOW = BASE_TIME + timedelta(days=20)
@@ -211,8 +211,7 @@ def test_the_recorded_answers_reach_the_output_and_counts_add_up(
     assert changes["2442"]["category"] == "evolution"
     assert changes["2426"]["category"] == "evolution"
     assert result["counts"] == {
-        "spec_gap": 2, "delivery_defect": 0, "requirement_change": 0,
-        "evolution": 4, "unclear": 0,
+        "spec_gap": 2, "delivery_defect": 0, "evolution": 4, "unclear": 0,
     }
     assert sum(result["counts"].values()) == 6
     assert len(calls) == 2
@@ -359,6 +358,48 @@ def test_failures_are_retried_then_recorded_as_unclear(monkeypatch, tmp_path):
 
     insights.run_insights(config, repo=REPO, now=NOW, dry_run=True)
     assert len(calls) == 3
+
+
+def test_a_verdict_cached_before_2655_is_normal_adjustment(
+        monkeypatch, tmp_path):
+    """Issue #2655 acceptance: the old `requirement_change` still counts."""
+    repo, pr, commit_prs, config = _small_repo(tmp_path)
+    install_gh(
+        monkeypatch, pull_requests=[pr], issues={10: {
+            "number": 10, "title": "Ticket", "body": "Do the thing.",
+            "url": f"https://github.com/{REPO}/issues/10",
+        }}, commit_prs=commit_prs,
+    )
+    calls = []
+    install_judgment(monkeypatch, {}, calls=calls)
+    insights_cache.save(
+        insights_cache.cache_path(config.deploy_home, REPO),
+        {"version": 1, "deliveries": {"10": {
+            "status": "judged", "failures": 0, "verdicts": [{
+                "change": "11", "category": "requirement_change",
+                "reason": "The requirement changed after the delivery.",
+                "root_cause": None, "ticket_quote": None,
+                "rule_suggestion": None,
+            }],
+        }}},
+    )
+
+    result = insights.run_insights(config, repo=REPO, now=NOW, dry_run=True)
+
+    # The cached verdict is read, so no session starts, and it counts as
+    # the merged category the card renders as normal adjustment.
+    assert calls == []
+    assert result["counts"] == {
+        "spec_gap": 0, "delivery_defect": 0, "evolution": 1, "unclear": 0,
+    }
+    body = insights_proposal.report_body(
+        deliveries=1, reworked=1, counts=result["counts"], decisions=[],
+        last_week=[], label="ai-ready", language_code="en",
+    )
+    assert (
+        "| Normal adjustment (the requirement changed, or the code was "
+        "tidied up along the way) | 1 |"
+    ) in body
 
 
 def test_a_timed_out_session_records_one_failure(monkeypatch, tmp_path):

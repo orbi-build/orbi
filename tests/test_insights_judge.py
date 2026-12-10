@@ -42,11 +42,28 @@ def test_parse_verdicts_orders_by_the_evidence_and_fills_ticket_fields():
     ({"verdicts": [_verdict("1"), _verdict("1")]}, ["1"]),
     ({"verdicts": [_verdict("1"), _verdict("2")]}, ["1"]),
     ({"verdicts": [_verdict("1", "unknown")]}, ["1"]),
+    # Issue #2655: the category a requirement change became is `evolution`;
+    # the removed name is rejected like any other unknown category.
+    ({"verdicts": [_verdict("1", "requirement_change")]}, ["1"]),
     ({"verdicts": [{"change": "1", "category": "evolution"}]}, ["1"]),
     ({"verdicts": [_verdict("1", "spec_gap")]}, ["1"]),
 ])
 def test_parse_verdicts_rejects_unusable_answers(payload, changes):
     assert parse_verdicts(payload, changes) is None
+
+
+def test_the_prompt_offers_the_four_categories():
+    """Issue #2655: a requirement change after delivery is `evolution`."""
+    prompt = render_system_prompt("en")
+    section = prompt.split("Categories:", 1)[1].split("\n\n", 1)[0]
+    bullets = [
+        line.split(":")[0].removeprefix("- ")
+        for line in section.splitlines() if line.startswith("- ")
+    ]
+    assert bullets == ["spec_gap", "delivery_defect", "evolution", "unclear"]
+    assert "requirement_change" not in prompt
+    assert ("a requirement that changed after the delivery"
+            in " ".join(prompt.split()))
 
 
 def test_render_system_prompt_names_the_output_language():

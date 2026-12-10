@@ -408,7 +408,9 @@ def _cached_verdicts(entry: object, change_ids: list[str]) -> list[dict] | None:
     if not isinstance(entry, dict) or entry.get("status") not in (
             "judged", "unclear"):
         return None
-    return parse_verdicts({"verdicts": entry.get("verdicts")}, change_ids)
+    return parse_verdicts(
+        {"verdicts": entry.get("verdicts")}, change_ids, cached=True,
+    )
 
 
 def _unclear_verdicts(change_ids: list[str], reason: str) -> list[dict]:

@@ -602,7 +602,9 @@ def _decision(status, *, cause, verdicts, deliveries, issue=None,
 # What the report must never show: the judge's raw category keys, the
 # internal week key, the pre-#2619 vocabulary and markdown emphasis.
 RAW_KEYS = (
-    "spec_gap", "delivery_defect", "requirement_change", "evolution",
+    "spec_gap", "delivery_defect", "evolution", "| unclear |",
+    # The name #2655 merged into `evolution`; a reader never sees it.
+    "requirement_change",
     "2026w50", "派发标签", "Milestone", "**",
     # The pre-#2626 category wording, superseded by the words the Cloud
     # insights card and the weekly email use (#4225, #4229 in orbi-cloud).
@@ -617,7 +619,7 @@ def fixture_report(language_code):
     return insights_proposal.report_body(
         deliveries=12, reworked=4,
         counts={"spec_gap": 3, "delivery_defect": 0,
-                "requirement_change": 23, "evolution": 28, "unclear": 0},
+                "evolution": 51, "unclear": 0},
         decisions=[
             _decision(insights_proposal.STATUS_FILED, cause="spec_gap",
                       verdicts=[_verdict(422, 511), _verdict(448, 533)],

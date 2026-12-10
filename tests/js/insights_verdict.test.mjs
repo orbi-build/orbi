@@ -62,6 +62,14 @@ test("the schema rejects an unknown category or a missing change", () => {
     ] }),
     false,
   );
+  // Issue #2655: a requirement that changed after the delivery is
+  // `evolution`; the removed name is rejected like any unknown category.
+  assert.equal(
+    validates({ verdicts: [
+      { change: "1", category: "requirement_change", reason: "x" },
+    ] }),
+    false,
+  );
   assert.equal(
     validates({ verdicts: [{ category: "evolution", reason: "x" }] }),
     false,

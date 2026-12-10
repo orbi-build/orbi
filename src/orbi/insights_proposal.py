@@ -68,13 +68,14 @@ REASON_MESSAGES = {
     REASON_CHECK_NOT_PASSED: "insights.reason_check_not_passed",
 }
 REASON_SESSION = "insights.reason_session"
-# The judge's five category keys as the three words of the design plus its
-# own "not decided" outcome, so no raw key reaches the reader.
+# The judge's four category keys as the three words of the design plus its
+# own "not decided" outcome, so no raw key reaches the reader. A verdict
+# cached before Issue #2655 is read as `evolution`
+# (`insights_judge.LEGACY_CATEGORIES`), so it lands in this row too.
 CATEGORY_ROWS = (
     ("insights.category_spec_gap", ("spec_gap",)),
     ("insights.category_delivery_defect", ("delivery_defect",)),
-    ("insights.category_requirement_change",
-     ("requirement_change", "evolution")),
+    ("insights.category_requirement_change", ("evolution",)),
     ("insights.category_unclear", ("unclear",)),
 )
 TABLE_SEPARATOR = "| --- | --- |"
