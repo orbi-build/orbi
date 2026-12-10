@@ -38,6 +38,7 @@ from orbi.journal import (
 )
 from orbi.pi_activity import (
     SessionWatcher,
+    existing_session_files,
     format_duration,
     format_run_scene,
     refresh_session_evidence,
@@ -423,6 +424,7 @@ def stream_pi(
     log_command: list[str] | None = None,
     progress: Callable[[dict], None] | None = None,
     pi_env: dict[str, str] | None = None,
+    session_dir: Path | None = None,
 ) -> str:
     """Run Pi and stream concise live activity into the journal.
 
@@ -439,6 +441,13 @@ def stream_pi(
     the PR and commit are known. The session JSONL stays in the worktree
     as the complete local record; the full prompt and Issue body are
     never logged.
+
+    `session_dir` is the directory Pi was told to write its session
+    JSONL into (`--session-dir`); when omitted it is `<cwd>/.pi-session`.
+    The watcher follows THAT directory (Issue #2653): the insights
+    judgment/grouping sessions keep theirs under the insights cache, and
+    polling `<cwd>/.pi-session` reported every answered session as
+    `startup_failed reason=session_not_created`.
 
     Startup phases: `process_spawned` is logged right
     after the spawn (with the pid); `session_created`,
@@ -519,21 +528,12 @@ def stream_pi(
     run_id: str = ctx.run_id
     branch: str = ctx.branch
     issue_ref = issue_context(ctx.source_repo, ctx.issue)
-    session_dir = cwd / ".pi-session"
+    session_dir = cwd / ".pi-session" if session_dir is None else session_dir
     # The counter is the RUN's, not this invocation's — a
     # resumed run continues where the killed process stopped.
     attempt = _load_429_attempts(cwd, run_id)
     steering_round = 0
     while True:
-        # Session files that already exist before this Pi process starts
-        # are never followed: a
-        # resumed run — and a retried invocation —
-        # re-snapshots the baseline so the previous invocation's JSONL is
-        # never reported as this attempt's session.
-        known_files = (
-            {path for path in session_dir.glob("*.jsonl") if path.is_file()}
-            if session_dir.is_dir() else set()
-        )
         try:
             return _stream_pi_once(
                 command, cwd=cwd, timeout=timeout,
@@ -546,7 +546,6 @@ def stream_pi(
                 run_id=run_id, issue_ref=issue_ref, branch=branch,
                 role=role, safe_command=safe_command, progress=progress,
                 pi_env=pi_env, session_dir=session_dir,
-                known_files=known_files,
                 activity_clock=watch.activity_clock,
                 steering_poll_seconds=watch.steering_poll_seconds,
                 steering_check=watch.steering_check,
@@ -644,7 +643,6 @@ def _stream_pi_once(
     progress: Callable[[dict], None] | None,
     pi_env: dict[str, str] | None,
     session_dir: Path,
-    known_files: set[Path],
     activity_clock: Callable[[], float] | None,
     steering_poll_seconds: float = 60.0,
     steering_check: Callable[[], SteeringRequest | None] | None = None,
@@ -657,6 +655,7 @@ def _stream_pi_once(
     raises `ProviderRateLimitedError` so the `stream_pi` retry loop can
     back off and re-spawn; every other failure raises exactly as
     before. The full streamer contract lives on `stream_pi`."""
+    known_files = existing_session_files(session_dir)
     watcher = SessionWatcher(
         session_dir,
         now=time.time if activity_clock is None else activity_clock,

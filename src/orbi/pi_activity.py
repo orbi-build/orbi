@@ -154,6 +154,19 @@ def phase_for(name: str, arguments: dict) -> str:
     return name
 
 
+def existing_session_files(session_dir: Path) -> set[Path]:
+    """The session JSONL files already on disk before Pi starts (Issue #45).
+
+    The live watcher's baseline: a resumed run — and a retried Pi
+    invocation — must never bind to a previous attempt's session file,
+    in whatever directory Pi writes its sessions (Issue #2653).
+    """
+    return (
+        {path for path in session_dir.glob("*.jsonl") if path.is_file()}
+        if session_dir.is_dir() else set()
+    )
+
+
 class SessionWatcher:
     """Follow the newest Pi session JSONL and track the latest activity.
 

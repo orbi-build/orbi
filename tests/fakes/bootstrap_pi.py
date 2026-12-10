@@ -12,16 +12,35 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from orbi import pi_idle
+from orbi import pi_idle, pi_session
+
+
+def stub_pi_command(monkeypatch, command: list[str]) -> None:
+    """Hand the real launcher a stub Pi argv instead of the real `pi`.
+
+    Issue #2653: the launcher path is the contract under test (which
+    directory its watcher follows), so the argv is replaced at
+    `build_pi_command` and everything after it runs for real.
+    """
+    monkeypatch.setattr(
+        pi_session, "build_pi_command",
+        lambda *args, **kwargs: (command, ["<redacted>"]),
+    )
 
 
 def make_fake_pi(tmp_path: Path, *, session_records: list[tuple[float, dict]],
                  stdout: str = "", stderr: str = "", exit_code: int = 0,
                  sleep: float = 0.0, wait_after_record: int | None = None,
-                 release_file: Path | None = None) -> list[str]:
-    """Build a command that mimics pi: appends session records over time."""
-    session_dir = tmp_path / ".pi-session"
-    session_dir.mkdir(exist_ok=True)
+                 release_file: Path | None = None,
+                 session_dir: Path | None = None) -> list[str]:
+    """Build a command that mimics pi: appends session records over time.
+
+    The records land in `session_dir` when the caller names one (Issue
+    #2653: a session launched with an explicit `--session-dir` writes
+    there, not under its cwd), else in `<tmp_path>/.pi-session`.
+    """
+    session_dir = tmp_path / ".pi-session" if session_dir is None else session_dir
+    session_dir.mkdir(parents=True, exist_ok=True)
     records_literal = repr(session_records)
     wait = ""
     if wait_after_record is not None and release_file is not None:
