@@ -263,6 +263,14 @@ when the work was simply done by the wrong party.
 
 ## User-centered acceptance
 
+**Writes that cannot safely be repeated.** Some writes must not happen twice:
+repeating one would duplicate or contradict the first attempt. The Issue that
+asks for it must state three things:
+
+1. how the delivery reads the write back to confirm it happened, and that the item it worked on stays open until that check succeeds;
+2. that a step which was refused or could not be checked is reported as the failed step, and nothing is closed silently;
+3. that the write is retried only after a check shows the first attempt did not happen; if the check itself fails or times out, the result is unknown and the write is not retried.
+
 Every Issue and delivery describes one **User outcome**, its **Preconditions**, the
 **Acceptance** path, and the **Evidence** that a user can inspect. The acceptance
 follows the user journey: user command and configuration, the system action, the
