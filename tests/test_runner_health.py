@@ -11,8 +11,11 @@ journal. These tests pin the active detection contract:
 - the service unit crashing >= 3 times in the last 60 minutes -> a structured
   `health_degraded` line and ONE deduplicated bug+ai-ready Issue (the #106
   body-marker mechanism);
-- a stale pickup (last successful claim > 24 h ago) with a NON-EMPTY ai-ready
-  queue -> an alarm; an EMPTY queue is idle, not a failure (no alarm);
+- a stale pickup (last successful claim > 24 h ago) with a CLAIMABLE ticket
+  -> an alarm; a queue with nothing claimable (every ticket blocked by an
+  open Issue, an Epic, or outside the active Milestone) is idle, not a
+  failure (no alarm) — the claim's own ready decision answers the question
+  (Issue #2663);
 - normal multi-round review/fix cycles (different fingerprints, a successful
   run breaking the streak) never produce a finding.
 """
