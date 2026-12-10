@@ -452,6 +452,7 @@ def launch_pi_session(
     progress: Callable[[dict], None] | None = None,
     env: dict[str, str] | None = None,
     steering_check: Callable[[], SteeringRequest | None] | None = None,
+    session_dir: Path | None = None,
 ) -> str:
     """Launch one Pi session: THE one entry point every session starts through.
 
@@ -479,7 +480,10 @@ def launch_pi_session(
     `build_pi_command` (its prompt, tool boundary and attachment
     arguments) and reach `stream_pi` unchanged. `env` adds variables for
     the Pi child only (the draft extension's output path); they are never
-    logged.
+    logged. `session_dir` is the directory Pi writes its session JSONL
+    into when it is not `<cwd>/.pi-session` (the caller-owned insights
+    directory, Issue #2653), so the watcher follows what Pi actually
+    writes.
     """
     agent_dir = prepare_pi_agent_dir(agent_root, config, role=role)
     log_provider_config_loaded(
@@ -494,6 +498,8 @@ def launch_pi_session(
     # An unconfigured, extension-free session keeps its exact pre-#157
     # shape: no env kwarg at all, so Pi uses its own agent dir.
     extra = {"pi_env": pi_env} if pi_env else {}
+    if session_dir is not None:
+        extra["session_dir"] = session_dir
     return stream_pi(
         command,
         cwd=cwd,
@@ -935,7 +941,8 @@ def run_ticket_agent(
     ticket-only behavior exactly. `session_dir`, when given, is the
     caller-owned Pi session directory instead of a temporary one — the
     insights judgment keeps it under its cache so usage can be counted
-    later. The Issue material is still staged in the transient dir.
+    later, and the session is WATCHED there (Issue #2653). The Issue
+    material is still staged in the transient dir.
     """
     started = time.monotonic()
     if system_prompt is None:
@@ -983,5 +990,5 @@ def run_ticket_agent(
             agent_root=ticket_dir, role=role,
             extensions=extension is None, started=started,
             timeout=timeout, log_command=log_command, progress=progress,
-            env=env,
+            env=env, session_dir=pi_session_dir,
         )
