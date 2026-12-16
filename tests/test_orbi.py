@@ -1797,11 +1797,18 @@ def _deploy_world(
 def _fake_doctor_commands(monkeypatch, ssh_down: bool = False,
                           dirty: str = "",
                           engine_expected: str | None = None,
-                          insights_state: str = "enabled") -> list:
+                          insights_state: str = "enabled",
+                          timers_disabled: bool = False,
+                          timer_state: str = "active",
+                          merge_gate_lines: list[str] | None = None,
+                          launchd_fake=None,
+                          sched=None) -> list:
     calls: list = []
 
     def fake_run(command, **kwargs):
         calls.append(command)
+        if launchd_fake is not None and command and command[0] == "launchctl":
+            return launchd_fake(command)
         if command[:3] == ["git", "rev-parse", "HEAD"]:
             return "0123456789abcdef0123456789abcdef01234567"
         # Issue #535: the engine-source probes (read-only local git).
@@ -1834,23 +1841,38 @@ def _fake_doctor_commands(monkeypatch, ssh_down: bool = False,
             if command[2] == "is-enabled":
                 # The real systemctl answer for a unit file that does not
                 # exist at all: the state word on stdout, exit 4.
-                if insights_state != "enabled":
+                unit = command[-1]
+                if "insights" in unit and insights_state != "enabled":
                     raise subprocess.CalledProcessError(
                         4, command, output=insights_state + "\n",
+                    )
+                if unit.endswith(".timer") and timers_disabled:
+                    raise subprocess.CalledProcessError(
+                        1, command, output="disabled\n",
                     )
                 return "enabled"
             assert command[2] == "show" and command[3:5] == [
                 "-p", "ActiveState",
             ]
+            unit = command[-1]
+            if unit.endswith(".timer") and timer_state != "active":
+                return timer_state
             return "active"
         if "journalctl" in command:
             return "line one\nline two"
         raise AssertionError(f"unexpected command: {command}")
 
+    def fake_merge_gate(repo, branch):
+        if merge_gate_lines is not None:
+            return merge_gate_lines
+        return [
+            f"merge_gate: PASS repo={repo} branch={branch} protection readable",
+        ]
+
     monkeypatch.setattr(cli_doctor, "run_command", fake_run)
-    monkeypatch.setattr(cli_doctor, "merge_gate_preflight", lambda repo, branch: [
-        f"merge_gate: PASS repo={repo} branch={branch} protection readable",
-    ])
+    monkeypatch.setattr(cli_doctor, "merge_gate_preflight", fake_merge_gate)
+    if sched is not None:
+        monkeypatch.setattr(scheduler, "detect", lambda system=None: sched)
     return calls
 
 
@@ -2332,8 +2354,8 @@ def test_doctor_report_clean(tmp_path, monkeypatch):
     # Issue #149: all FOUR instances are reported (the doctor world runs
     # at capacity two); Issue #827: the instance set follows the
     # configured capacity.
-    assert "orbi@1.timer: active" in lines
-    assert "orbi@2.timer: active" in lines
+    assert "orbi@1.timer: active enabled" in lines
+    assert "orbi@2.timer: active enabled" in lines
     assert "orbi@1.service: active" in lines
     assert "orbi@2.service: active" in lines
     assert "slots: 0/2" in lines
@@ -2351,6 +2373,9 @@ def test_doctor_report_clean(tmp_path, monkeypatch):
             "systemctl", "--user", "show", "-p", "ActiveState",
             "--value", unit,
         ] in calls
+    for unit in ("orbi@1.timer", "orbi@2.timer"):
+        assert ["systemctl", "--user", "is-enabled", unit] in calls
+    assert ["systemctl", "--user", "is-enabled", "orbi@1.service"] not in calls
     # Issue #849: the journal tail goes through the scheduler layer —
     # one bounded `journalctl` query per service instance.
     for unit in ("orbi@1.service", "orbi@2.service"):
@@ -2958,7 +2983,7 @@ def test_main_doctor_reports_source_pool_overlap_via_cli(
     assert orbi.main([
         "doctor", "--config", str(this_config),
         "--installed-dir", str(installed),
-    ]) == 0
+    ]) == 3
     out = capsys.readouterr().out
     assert (
         f"source_pool: FAILED repo=owner.invalid/repo "
@@ -2966,6 +2991,8 @@ def test_main_doctor_reports_source_pool_overlap_via_cli(
     )
     assert f"other_config={other_config.resolve()}" in out
     assert "fix=" in out
+    assert out.splitlines()[-1].startswith("doctor=attention failed=")
+    assert "source_pool" in out.splitlines()[-1]
 
 
 def test_doctor_source_pool_never_loads_or_mutates_other_deployments(
@@ -3807,3 +3834,255 @@ def test_doctor_report_prints_the_same_slot_lines_as_status(
         ) in doctor_slots
     finally:
         held.release()
+
+
+# --- Issue #2688: doctor verdict line, exit codes and timer enablement ---
+
+
+def test_doctor_command_healthy_deployment_ends_with_doctor_ok(
+    tmp_path, monkeypatch, capsys,
+):
+    config, installed = _deploy_world(tmp_path, drift=False)
+    _fake_doctor_commands(monkeypatch)
+    _quiet_issue_read(monkeypatch)
+    _fake_cli_source(monkeypatch, drifted=False)
+    code = cli_commands.command_doctor(
+        config, SimpleNamespace(installed_dir=installed), None,
+    )
+    lines = capsys.readouterr().out.splitlines()
+    assert "orbi@1.timer: active enabled" in lines
+    assert "orbi@1.service: active" in lines
+    assert lines[-1] == "doctor=ok"
+    assert code == 0
+
+
+def test_doctor_command_unknown_merge_gate_is_ok(
+    tmp_path, monkeypatch, capsys,
+):
+    config, installed = _deploy_world(tmp_path, drift=False)
+    _fake_doctor_commands(
+        monkeypatch,
+        merge_gate_lines=["merge_gate: UNKNOWN cannot read target branch"],
+    )
+    _quiet_issue_read(monkeypatch)
+    _fake_cli_source(monkeypatch, drifted=False)
+    code = cli_commands.command_doctor(
+        config, SimpleNamespace(installed_dir=installed), None,
+    )
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[-1] == "doctor=ok unknown=merge_gate"
+    assert code == 0
+
+
+def test_doctor_command_engine_source_drift_and_disabled_insights_are_ok(
+    tmp_path, monkeypatch, capsys,
+):
+    from orbi import systemd_deploy
+
+    config, installed = _deploy_world(tmp_path, drift=False)
+    for name in systemd_deploy.INSIGHTS_UNIT_NAMES:
+        (installed / name).unlink()
+    config = dataclasses.replace(
+        config, engine_source_track="tag:v0.4.2", insights_timer=False,
+    )
+    _fake_doctor_commands(
+        monkeypatch,
+        engine_expected="9999999999999999999999999999999999999999",
+    )
+    _quiet_issue_read(monkeypatch)
+    _fake_cli_source(monkeypatch, drifted=False)
+    code = cli_commands.command_doctor(
+        config, SimpleNamespace(installed_dir=installed), None,
+    )
+    lines = capsys.readouterr().out.splitlines()
+    assert any(line.startswith("engine_source: DRIFT") for line in lines)
+    assert "insights_timer: disabled (insights_timer = false)" in lines
+    assert lines[-1] == "doctor=ok"
+    assert code == 0
+
+
+@pytest.mark.parametrize(
+    "name",
+    (
+        "engine_source", "deploy_home", "transport", "unit_drift",
+        "unmanaged_units", "source_pool", "model_provider",
+        "cli_source", "merge_gate", "timer",
+    ),
+)
+def test_doctor_command_each_failed_check_ends_with_attention(
+    tmp_path, monkeypatch, capsys, name,
+):
+    helper_kwargs = {}
+    if name == "source_pool":
+        config, installed, _this_config = _source_pool_world(tmp_path)
+        other_config = _other_config(
+            tmp_path / "other-deploy" / "orbi.toml",
+            ("owner.invalid/repo",),
+        )
+        _write_orbi_unit(installed, "orbi-other@.service", other_config)
+    else:
+        config, installed = _deploy_world(
+            tmp_path, drift=(name == "unit_drift"),
+        )
+    if name == "engine_source":
+        config = dataclasses.replace(
+            config, engine_source_track="tag:v9.9.9",
+        )
+    elif name == "deploy_home":
+        helper_kwargs["dirty"] = " M tracked.py\n"
+    elif name == "transport":
+        helper_kwargs["ssh_down"] = True
+    elif name == "unmanaged_units":
+        (installed / "orbi-local.timer").write_text(
+            "[Timer]\nOnCalendar=*-*-* *:00/5\n", encoding="utf-8",
+        )
+    elif name == "model_provider":
+        config = dataclasses.replace(
+            config, pi_providers=tmp_path / "providers.json",
+        )
+    elif name == "cli_source":
+        _fake_cli_source(monkeypatch, drifted=True)
+    elif name == "merge_gate":
+        helper_kwargs["merge_gate_lines"] = [
+            "merge_gate: FAILED classic protection enforces admins; "
+            "repair: disable it",
+        ]
+    elif name == "timer":
+        helper_kwargs["timers_disabled"] = True
+    _fake_doctor_commands(monkeypatch, **helper_kwargs)
+    _quiet_issue_read(monkeypatch)
+    if name != "cli_source":
+        _fake_cli_source(monkeypatch, drifted=False)
+    code = cli_commands.command_doctor(
+        config, SimpleNamespace(installed_dir=installed), None,
+    )
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[-1] == f"doctor=attention failed={name}"
+    assert code == 3
+
+
+@pytest.mark.parametrize(
+    ("fake_kwargs", "timer_line"),
+    (
+        ({"timers_disabled": True}, "orbi@1.timer: active disabled"),
+        ({"timer_state": "inactive"}, "orbi@1.timer: inactive enabled"),
+        ({"timer_state": "failed"}, "orbi@1.timer: failed enabled"),
+    ),
+)
+def test_doctor_command_systemd_timer_not_enabled_or_inactive_is_attention(
+    tmp_path, monkeypatch, capsys, fake_kwargs, timer_line,
+):
+    config, installed = _deploy_world(tmp_path, drift=False)
+    _fake_doctor_commands(monkeypatch, **fake_kwargs)
+    _quiet_issue_read(monkeypatch)
+    _fake_cli_source(monkeypatch, drifted=False)
+    code = cli_commands.command_doctor(
+        config, SimpleNamespace(installed_dir=installed), None,
+    )
+    lines = capsys.readouterr().out.splitlines()
+    assert timer_line in lines
+    assert lines[-1] == "doctor=attention failed=timer"
+    assert code == 3
+
+
+def _launchd_doctor_world(tmp_path):
+    from orbi import launchd_deploy
+
+    repo = tmp_path / "repo"
+    (repo / "launchd").mkdir(parents=True)
+    templates = Path(__file__).resolve().parents[1] / "launchd"
+    for name in (
+        launchd_deploy.TEMPLATE_NAME,
+        launchd_deploy.INSIGHTS_TEMPLATE_NAME,
+    ):
+        (repo / "launchd" / name).write_bytes(
+            (templates / name).read_bytes(),
+        )
+    (repo / "orbi.toml").write_text(
+        'source_repos = ["owner.invalid/repo"]\n', encoding="utf-8",
+    )
+    installed = tmp_path / "agents"
+    installed.mkdir()
+    config = config_domain.RunnerConfig(
+        source_repos=("owner.invalid/repo",),
+        repo_dir=repo,
+        deploy_home=repo,
+        base_branch="main",
+        git_transport="ssh",
+        max_concurrency=1,
+        slot_dir=repo / ".orbi" / "slots",
+        config_path=repo / "orbi.toml",
+    )
+    sched = launchd_deploy.LaunchdScheduler()
+    for index, (template_name, name) in enumerate(
+        scheduler.managed_pairs(sched, None, 1, True), start=1,
+    ):
+        rendered = sched.render_unit(
+            (repo / "launchd" / template_name).read_text(encoding="utf-8"),
+            repo, None, instance=index,
+        )
+        installed_units.write_unit(installed / name, rendered)
+    return config, installed, sched
+
+
+def test_doctor_launchd_enabled_idle_job_is_ok(
+    tmp_path, monkeypatch, capsys,
+):
+    from tests.fakes.launchd import FakeLaunchd
+
+    config, installed, sched = _launchd_doctor_world(tmp_path)
+    fake = FakeLaunchd()
+    fake.load("org.orbi.runner.1", state="not running")
+    _fake_doctor_commands(monkeypatch, launchd_fake=fake, sched=sched)
+    _quiet_issue_read(monkeypatch)
+    _fake_cli_source(monkeypatch, drifted=False)
+    code = cli_commands.command_doctor(
+        config, SimpleNamespace(installed_dir=installed), None,
+    )
+    lines = capsys.readouterr().out.splitlines()
+    assert "org.orbi.runner.1: inactive enabled" in lines
+    assert lines[-1] == "doctor=ok"
+    assert code == 0
+
+
+def test_doctor_launchd_disabled_job_is_attention_timer(
+    tmp_path, monkeypatch, capsys,
+):
+    from tests.fakes.launchd import FakeLaunchd
+
+    config, installed, sched = _launchd_doctor_world(tmp_path)
+    fake = FakeLaunchd()
+    fake.load("org.orbi.runner.1", state="not running")
+    fake.disabled.add("org.orbi.runner.1")
+    _fake_doctor_commands(monkeypatch, launchd_fake=fake, sched=sched)
+    _quiet_issue_read(monkeypatch)
+    _fake_cli_source(monkeypatch, drifted=False)
+    code = cli_commands.command_doctor(
+        config, SimpleNamespace(installed_dir=installed), None,
+    )
+    lines = capsys.readouterr().out.splitlines()
+    assert "org.orbi.runner.1: inactive disabled" in lines
+    assert lines[-1] == "doctor=attention failed=timer"
+    assert code == 3
+
+
+def test_main_doctor_invalid_config_exits_1_without_verdict_line(
+    tmp_path, capsys,
+):
+    config = tmp_path / "orbi.toml"
+    config.write_text(
+        'source_repos = ["owner.invalid/repo", '
+        '"owner.invalid/repo-backlog"]\n',
+        encoding="utf-8",
+    )
+    _write_prompts(tmp_path)
+    assert orbi.main(["doctor", "--config", str(config)]) == 1
+    captured = capsys.readouterr()
+    assert "doctor=" not in captured.out
+    assert "doctor=" not in captured.err
+
+
+def test_doctor_unknown_flag_is_argparse_usage_error(tmp_path):
+    with pytest.raises(SystemExit) as excinfo:
+        orbi.main(["doctor", "--no-such-flag"])
+    assert excinfo.value.code == 2

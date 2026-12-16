@@ -21,6 +21,7 @@ from orbi import (
     scheduler,
 )
 from orbi import config as config_domain
+from orbi.doctor_verdict import verdict_line
 from orbi.github import merge_gate_preflight
 from orbi.runner import run_command
 from orbi.session_command import find_session_file
@@ -28,14 +29,13 @@ from orbi.source_pool import source_pool_lines
 
 # Deployment consistency: the repo templates
 # (systemd/orbi@.service + @.timer on Linux, launchd/org.orbi.runner.plist
-# on macOS) are the single source of
-# truth. `install-units` deploys them idempotently (it never
-# starts/stops/restarts the service — a running Runner keeps running,
-# the new config takes effect at the next service start) and enables
-# the timer instances through max_concurrency (orbi@1..N.timer,
-# Issue #827); `doctor`
-# is the read-only report (repo commit, unit drift, timer/service
-# instance state, slots, Pi session, current Issue, recent journal).
+# on macOS) are the single source of truth. `install-units` deploys them
+# idempotently (it never starts/stops/restarts the service — a running
+# Runner keeps running, the new config takes effect at the next service
+# start) and enables the timer instances through max_concurrency
+# (orbi@1..N.timer, Issue #827); `doctor` is the read-only report (repo
+# commit, unit drift, timer/service instance state, slots, Pi session,
+# current Issue, recent journal).
 JOURNAL_LINES = 20
 
 
@@ -232,15 +232,15 @@ def doctor_report(config: config_domain.RunnerConfig, installed_dir: Path | None
     else:
         lines.append("cli_source: DRIFT")
         lines.append(f"  {line}")
-    # Report the INSTANCES (verified against the real CLIs: `systemctl
-    # show` rejects the bare template name, and `journalctl
-    # -u` with a template-name glob fails when no instance exists —
-    # instance names always work).
+    timers = sched.timer_instances(config.unit_name, config.max_concurrency)
     for unit in dict.fromkeys((
-            *sched.timer_instances(config.unit_name, config.max_concurrency),
+            *timers,
             *sched.service_instances(
                 config.unit_name, config.max_concurrency))):
         state = sched.unit_state(run_command, unit)
+        if unit in timers:
+            state += " enabled" if sched.unit_enabled(
+                run_command, unit) else " disabled"
         lines.append(f"{unit}: {state}")
     # The weekly insights timer is a managed unit like the Runner's
     # (Issue #2609): its schedule state belongs in the report, and a
@@ -272,4 +272,5 @@ def doctor_report(config: config_domain.RunnerConfig, installed_dir: Path | None
     lines.append("journal:")
     for line in journal.splitlines():
         lines.append(f"  {line}")
+    lines.append(verdict_line(lines))
     return "\n".join(lines)
