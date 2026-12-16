@@ -30,6 +30,7 @@ executable records every invocation. These prove the acceptance criteria:
 - a SIGKILLed runner releases its slot automatically (the kernel owns
   the flock lock), so an abnormal exit never deadlocks the machine.
 """
+import contextlib
 import hashlib
 import io
 import json
@@ -1955,3 +1956,189 @@ def test_unit_drift_unresolvable_blocks_the_start_without_claiming(
     assert snap["comments"] == []
     assert pi_invocations(pi_log) == []
     assert slot_files(clone) == []
+
+
+@_runner_e2e_linux_only
+@pytest.mark.parametrize("live_slot", [1, 2])
+def test_lowered_capacity_does_not_start_second_worker_in_live_worktree(
+    clone, tmp_path, live_slot,
+):
+    """Issue #2699: reducing max_concurrency from 2 to 1 must not start a
+    second worker while the live holder occupies slot 1 OR slot 2. The new
+    tick logs capacity_full and exits 0 before selecting work, whichever
+    slot the original runner holds. After the original exits, its stale slot
+    file never consumes capacity."""
+    from orbi import pilot_slots
+
+    bin_dir = install_fakes(tmp_path)
+    state = tmp_path / "gh-state.json"
+    write_state(state, {"7": ["ai-ready"], "8": ["ai-ready"]})
+    pi_log = tmp_path / "pi.log"
+    config = write_config(clone, tmp_path, 2)
+    slot_dir = clone / ".orbi" / "slots"
+    cleanup = contextlib.ExitStack()
+    if live_slot == 2:
+        # Occupy slot 1 so the genuine first runner takes slot 2.
+        reservation = pilot_slots.acquire_slot(slot_dir, 2, os.getpid())
+        assert reservation is not None
+        assert reservation.path.name == "slot-1"
+        cleanup.callback(reservation.release)
+    pi_gate = tmp_path / "pi-gate"
+    first = start_runner(
+        config, bin_dir, state, pi_log, pi_gate=pi_gate, drain_stderr=True,
+    )
+    try:
+        wait_for(
+            lambda: "ai-in-progress" in read_state(state)["issues"]["7"]["labels"]
+            and len(pi_invocations(pi_log)) == 1,
+            what="first runner to claim issue 7 and start its Pi",
+        )
+        assert first.poll() is None
+        cleanup.close()
+        assert slots_held(clone, 2) == [
+            (1, first.pid) if live_slot == 1 else (1, None),
+            (2, None) if live_slot == 1 else (2, first.pid),
+        ]
+        # Change ONLY the limit in the same config file.
+        config.write_text(
+            config.read_text(encoding="utf-8").replace(
+                "max_concurrency = 2", "max_concurrency = 1",
+            ),
+            encoding="utf-8",
+        )
+        assert "max_concurrency = 1" in config.read_text(encoding="utf-8")
+        second = start_runner(
+            config, bin_dir, state, pi_log, pi_gate=pi_gate,
+            drain_stderr=True,
+        )
+        wait_for(
+            lambda: second.poll() is not None
+            or len(pi_invocations(pi_log)) >= 2,
+            timeout=60,
+            what="second runner to exit or start a second Pi",
+        )
+        assert second.poll() == 0, second.drained_stderr.getvalue()
+        assert "capacity_full" in second.drained_stderr.getvalue()
+        assert len(pi_invocations(pi_log)) == 1
+        assert first.poll() is None
+        assert slots_held(clone, 2) == [
+            (1, first.pid) if live_slot == 1 else (1, None),
+            (2, None) if live_slot == 1 else (2, first.pid),
+        ]
+        snap = read_state(state)
+        assert snap["issues"]["7"]["labels"] == ["ai-in-progress"]
+        assert snap["issues"]["8"]["labels"] == ["ai-ready"]
+        # The original runner continues uninterrupted when its gate opens.
+        pi_gate.write_text("go", encoding="utf-8")
+        first.wait(timeout=120)
+        assert first.returncode == 0, first.drained_stderr.getvalue()
+        assert "ai-pr-opened" in read_state(state)["issues"]["7"]["labels"]
+        old_slot = slot_dir / f"slot-{live_slot}"
+        assert old_slot.exists()
+        assert old_slot.read_text(encoding="utf-8").splitlines()[0] == str(
+            first.pid,
+        )
+        # The old slot file and its PID remain on disk, but no lock remains:
+        # the next tick acquires capacity normally.
+        third = start_runner(config, bin_dir, state, pi_log)
+        out, err = third.communicate(timeout=120)
+        assert third.returncode == 0, err
+        assert "capacity_full" not in err
+        assert len(pi_invocations(pi_log)) == 2
+    finally:
+        cleanup.close()
+
+
+@_runner_e2e_linux_only
+def test_lowered_capacity_three_to_two_admits_at_most_one_new_worker(
+    clone, tmp_path,
+):
+    """Issue #2699: reducing from 3 to 2 while a live holder occupies slot 3
+    admits at most one new worker and never resumes the held issue."""
+    from orbi import pilot_slots
+
+    bin_dir = install_fakes(tmp_path)
+    state = tmp_path / "gh-state.json"
+    write_state(state, {"7": ["ai-ready"], "8": ["ai-ready"]})
+    pi_log = tmp_path / "pi.log"
+    config = write_config(clone, tmp_path, 3)
+    slot_dir = clone / ".orbi" / "slots"
+    reservations = [
+        pilot_slots.acquire_slot(slot_dir, 3, os.getpid()),
+        pilot_slots.acquire_slot(slot_dir, 3, os.getpid()),
+    ]
+    assert reservations[0] is not None and reservations[1] is not None
+    assert [r.path.name for r in reservations] == ["slot-1", "slot-2"]
+    cleanup = contextlib.ExitStack()
+    for reservation in reservations:
+        cleanup.callback(reservation.release)
+    gate_7 = tmp_path / "pi-gate-7"
+    first = start_runner(
+        config, bin_dir, state, pi_log, pi_gate=gate_7, drain_stderr=True,
+    )
+    try:
+        wait_for(
+            lambda: "ai-in-progress" in read_state(state)["issues"]["7"]["labels"]
+            and len(pi_invocations(pi_log)) == 1,
+            what="first runner to take slot 3 and start issue 7",
+        )
+        assert slots_held(clone, 3) == [
+            (1, os.getpid()), (2, os.getpid()), (3, first.pid),
+        ]
+        cleanup.close()
+        config.write_text(
+            config.read_text(encoding="utf-8").replace(
+                "max_concurrency = 3", "max_concurrency = 2",
+            ),
+            encoding="utf-8",
+        )
+        assert "max_concurrency = 2" in config.read_text(encoding="utf-8")
+        gate_8 = tmp_path / "pi-gate-8"
+        second = start_runner(
+            config, bin_dir, state, pi_log, pi_gate=gate_8,
+            drain_stderr=True,
+        )
+        wait_for(
+            lambda: "ai-in-progress" in read_state(state)["issues"]["8"]["labels"]
+            and len(pi_invocations(pi_log)) == 2,
+            what="second runner to claim issue 8 and start its Pi",
+        )
+        assert second.poll() is None
+        assert slots_held(clone, 3) == [
+            (1, second.pid), (2, None), (3, first.pid),
+        ]
+        # A second contender finds both units of capacity occupied (the new
+        # holder in slot 1 plus the old holder in slot 3).
+        third = start_runner(
+            config, bin_dir, state, pi_log, pi_gate=gate_8,
+            drain_stderr=True,
+        )
+        wait_for(
+            lambda: third.poll() is not None
+            or len(pi_invocations(pi_log)) >= 3,
+            timeout=60,
+            what="third runner to be denied capacity or start a third Pi",
+        )
+        assert third.poll() == 0, third.drained_stderr.getvalue()
+        assert "capacity_full" in third.drained_stderr.getvalue()
+        assert len(pi_invocations(pi_log)) == 2
+        assert slots_held(clone, 3) == [
+            (1, second.pid), (2, None), (3, first.pid),
+        ]
+        snap = read_state(state)
+        assert snap["issues"]["7"]["labels"] == ["ai-in-progress"]
+        assert snap["issues"]["8"]["labels"] == ["ai-in-progress"]
+        worktrees = sorted(p.name for p in (clone / ".worktrees").iterdir())
+        assert sum("issue-7-" in name for name in worktrees) == 1
+        assert sum("issue-8-" in name for name in worktrees) == 1
+        gate_7.write_text("go", encoding="utf-8")
+        first.wait(timeout=120)
+        assert first.returncode == 0, first.drained_stderr.getvalue()
+        gate_8.write_text("go", encoding="utf-8")
+        second.wait(timeout=120)
+        assert second.returncode == 0, second.drained_stderr.getvalue()
+        snap = read_state(state)
+        assert "ai-pr-opened" in snap["issues"]["7"]["labels"]
+        assert "ai-pr-opened" in snap["issues"]["8"]["labels"]
+    finally:
+        cleanup.close()
