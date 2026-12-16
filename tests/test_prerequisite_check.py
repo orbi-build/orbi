@@ -480,6 +480,59 @@ def test_insufficient_repo_permission_fails(tmp_path):
     assert "insufficient permission" in failure.reason
 
 
+def test_check_with_installation_token_is_read_only_and_unverified(
+    tmp_path, monkeypatch, capsys,
+):
+    """Issue #2685: `orbi check` under an installation token (empty
+    viewerPermission) exits clean, names the unverified label capability
+    and sends no write request to GitHub."""
+    make_world(tmp_path)
+    base_run = fake_run_factory({
+        "repo_view": (
+            '{"nameWithOwner":"' + REPO + '",'
+            '"viewerPermission":"",'
+            '"defaultBranchRef":{"name":"main"}}'
+        ),
+    })
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(list(command))
+        if list(command) == ["gh", "auth", "token"]:
+            return "ghs_installationtoken"
+        return base_run(command, **kwargs)
+
+    lines = pilot_setup.run_checks(
+        tmp_path / "run" / "orbi.toml", run_command=fake_run,
+    )
+    assert f"check=repo ok repo={REPO} label_capability=unverified" in lines
+    assert lines[-1] == "prerequisites=ok checks=12"
+    monkeypatch.setattr(cli_commands, "run_command", fake_run)
+    assert cli.main([
+        "check", "--config", str(tmp_path / "run" / "orbi.toml"),
+    ]) == 0
+    captured = capsys.readouterr()
+    assert f"check=repo ok repo={REPO} label_capability=unverified" in (
+        captured.out.splitlines()
+    )
+    assert captured.err == ""
+    assert [c for c in calls if c[:2] == ["gh", "api"]] == []
+    writes = [
+        command for command in calls
+        if any(verb in command for verb in ("POST", "PATCH", "PUT", "DELETE"))
+    ]
+    assert writes == []
+
+
+def test_docs_name_the_unverified_label_capability_for_check():
+    """Issue #2685: both language mirrors document the field and that
+    `orbi setup` verifies the capability."""
+    for slug in ("operations.mdx", "zh/operations.mdx"):
+        text = (REPO_ROOT / "docs" / slug).read_text(encoding="utf-8")
+        assert "label_capability=unverified" in text, slug
+        assert "`orbi setup`" in text, slug
+
+
 def test_transport_mismatch_fails_with_the_ssh_docs_link(tmp_path):
     make_world(tmp_path)
     state: dict = {

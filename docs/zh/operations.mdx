@@ -850,7 +850,10 @@ orbi doctor --config orbi.toml
 # transport（只读，从不迁移）、模型 provider（无密钥值的状态）。
 # 第一个缺失的前提即快速失败，输出一行结构化结果：
 # check_failed check=<步骤> reason=... fix=... docs=<官方链接>
-# （`orbi check` 从不创建配置，也从不做任何变更）
+# （`orbi check` 从不创建配置，也从不做任何变更）。
+# 在 GitHub App 的 installation token 下（viewerPermission 为空），
+# repo 行报告 `label_capability=unverified` 且不对 GitHub 做任何写入；
+# 该 label 能力由 `orbi setup` 的 create+delete 探针验证
 orbi check --config orbi.toml
 
 # 一次性、幂等初始化（新机器/新仓库）：gh auth + 仓库权限、平台 labels、
