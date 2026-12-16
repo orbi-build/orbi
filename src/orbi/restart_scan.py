@@ -58,33 +58,16 @@ SCAN_CLAIMABLE_SCENES = FRESH_CLAIM_SCENES | {
 }
 
 
-def worktree_resume_scene(
+def _local_resume_scene(
     repo_dir: Path, source_repo: str, number: int,
-) -> tuple[str, Path] | None:
-    """Return this deployment's resume scene `(run_id, worktree)`, or None.
-
-    The worktrees are matched by the RUN STATE FILE, not
-    by the directory name alone: the directory name carries the
-    source-repo slug, which changes when the repo is renamed, while
-    the state file carries the issue number and the repo NAME (the
-    part after the slash — stable across a rename). The newest
-    matching worktree by its OWN `created_at` stamp wins — never the
-    directory mtime (Issue #2175): a retained terminal scene sits beside
-    the new run and its detach touched its directory last. The scene's
-    worktree path may carry the OLD slug (a rename): it is the scene the
-    run continues in, never a reason for a second worktree.
-
-    A worktree that claims THIS issue number but has a MISSING or
-    CORRUPT run state file cannot be verified as the same run: it
-    fails fast with the exact reason — never a silent fresh redo.
-    A worktree of another issue without a state file
-    (a legacy completed run) is unrelated and skipped.
-    """
+) -> tuple[tuple[str, Path] | None, bool]:
+    """Return the resume scene and whether only a retained scene matched."""
     name = source_repo.rsplit("/", 1)[-1]
     pattern = re.compile(
         r"^orbi-.+-issue-" + str(number) + r"-[0-9a-f]{8}$",
     )
     candidates: list[tuple[Path, dict]] = []
+    retained_seen = False
     worktrees = repo_dir / ".worktrees"
     if worktrees.is_dir():
         for path in worktrees.iterdir():
@@ -106,9 +89,15 @@ def worktree_resume_scene(
                 )
             if str(state["repo"]).rsplit("/", 1)[-1] != name:
                 continue
+            # Issue #2694: a terminally retained failed attempt is
+            # inspection evidence, never a run to resume — its label on
+            # GitHub may now belong to another deployment's retry.
+            if run_state.is_terminal_retained(state):
+                retained_seen = True
+                continue
             candidates.append((path, state))
     if not candidates:
-        return None
+        return None, retained_seen
     # Newest by the scene's own start stamp; the directory name breaks a
     # same-second tie, so the choice is deterministic on every tick.
     newest, state = max(
@@ -117,12 +106,42 @@ def worktree_resume_scene(
             str(candidate[1].get("created_at", "")), candidate[0].name,
         ),
     )
-    return str(state["run_id"]), newest
+    return (str(state["run_id"]), newest), retained_seen
+
+
+def worktree_resume_scene(
+    repo_dir: Path, source_repo: str, number: int,
+) -> tuple[str, Path] | None:
+    """Return this deployment's resume scene `(run_id, worktree)`, or None.
+
+    The worktrees are matched by the RUN STATE FILE, not
+    by the directory name alone: the directory name carries the
+    source-repo slug, which changes when the repo is renamed, while
+    the state file carries the issue number and the repo NAME (the
+    part after the slash — stable across a rename). The newest
+    matching worktree by its OWN `created_at` stamp wins — never the
+    directory mtime (Issue #2175): a retained terminal scene sits beside
+    the new run and its detach touched its directory last. The scene's
+    worktree path may carry the OLD slug (a rename): it is the scene the
+    run continues in, never a reason for a second worktree.
+
+    A terminally retained failed attempt is excluded (Issue #2694): its
+    retained run state is inspection evidence, never this deployment's
+    resume of the GitHub label's current retry.
+
+    A worktree that claims THIS issue number but has a MISSING or
+    CORRUPT run state file cannot be verified as the same run: it
+    fails fast with the exact reason — never a silent fresh redo.
+    A worktree of another issue without a state file
+    (a legacy completed run) is unrelated and skipped.
+    """
+    scene, _retained = _local_resume_scene(repo_dir, source_repo, number)
+    return scene
 
 
 def _this_deployments_run(
     repo_dir: Path | None, repo: str, number: int,
-) -> bool:
+) -> tuple[bool, str]:
     """Whether THIS deployment holds the run's worktree + run state file.
 
     A local worktree that names the Issue but carries no verifiable run
@@ -130,13 +149,20 @@ def _this_deployments_run(
     still this deployment's run beyond doubt, so it answers True: the
     dispatch reports that scene through the terminal failure path
     (Issue #219) instead of the scan skipping a run it started.
+
+    Returns the decision plus the skip reason when it is not ours.
     """
     if repo_dir is None:
-        return False
+        return False, "no_local_run_state"
     try:
-        return worktree_resume_scene(repo_dir, repo, number) is not None
+        scene, retained_seen = _local_resume_scene(repo_dir, repo, number)
     except RuntimeError:
-        return True
+        return True, ""
+    if scene is not None:
+        return True, ""
+    return False, (
+        "terminally_retained" if retained_seen else "no_local_run_state"
+    )
 
 
 def pick_in_progress_issue(
@@ -218,10 +244,11 @@ def pick_in_progress_issue(
         # local worktree + run state file means no scene to resume —
         # another deployment's live delivery, or one whose deployment is
         # gone (a human relabels that one).
-        if not _this_deployments_run(repo_dir, repo, number):
+        ours, skip_reason = _this_deployments_run(repo_dir, repo, number)
+        if not ours:
             event(
                 "restart_scan_skipped", issue=number,
-                reason="no_local_run_state",
+                reason=skip_reason,
             )
             continue
         return candidate

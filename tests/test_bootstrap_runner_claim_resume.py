@@ -1027,3 +1027,88 @@ def test_process_issue_claim_yield_guard_honors_custom_dispatch_label(
     config = config_domain.RunnerConfig(repo_dir=tmp_path, prompt=tmp_path / "prompt.md", base_branch="main", dispatch_label="repo-ready")
     result = runner.process_issue(issue, config, "owner/repo")
     assert result == runner.IssueResult("claim-yielded", None)
+
+
+# --- Issue #2694: a retained terminal scene never authorizes a restart -----
+
+
+def test_process_issue_resumes_unmarked_run_beside_retained_terminal_scene(
+    monkeypatch, tmp_path, caplog,
+):
+    """Issue #2694: the dispatch's shared lookup ignores A's retained
+    failed attempt even though its start stamp is newer, and resumes the
+    local interrupted run's own run id and worktree."""
+    gh_calls, posted = make_fake_gh(monkeypatch, in_progress=True)
+    branch = "orbi/owner.invalid-repo-backlog-issue-4"
+    comment_bodies = []
+
+    def fake_run(command, **kwargs):
+        gh_calls.append(command)
+        if command[:2] == ["gh", "api"]:
+            return _gh_api(command, posted)
+        if command[:3] == ["gh", "issue", "view"]:
+            return json.dumps({"labels": [{"name": "ai-in-progress"}]})
+        if command[:3] == ["gh", "issue", "comment"]:
+            comment_bodies.append(command[-1])
+            return ""
+        if command[:3] == ["git", "status", "--porcelain"]:
+            return "?? new-change.txt\n"
+        if command[:3] == ["git", "branch", "--show-current"]:
+            return branch
+        return ""
+
+    monkeypatch.setattr(seam, "run_command", fake_run)
+    monkeypatch.setattr(seam, "edit_issue", lambda *a, **k: None)
+    monkeypatch.setattr(
+        seam, "freeze_base", lambda repo_dir, base_branch: "abc123def456",
+    )
+    monkeypatch.setattr(seam, "new_run_id", lambda: "ffffeeee")
+
+    worktrees = tmp_path / ".worktrees"
+    old = worktrees / "orbi-owner.invalid-repo-backlog-issue-4-ffffffff"
+    old.mkdir(parents=True)
+    run_state.write_run_state_file(old, {
+        "run_id": "ffffffff", "issue": 4,
+        "repo": "owner.invalid/repo-backlog", "branch": branch,
+        "worktree": str(old), "created_at": "2099-01-01T00:00:00Z",
+    })
+    run_state.mark_terminal_retained(old)
+    (old / "old-change.txt").write_text("retained\n", encoding="utf-8")
+    new = worktrees / "orbi-owner.invalid-repo-backlog-issue-4-bbbb2222"
+    new.mkdir(parents=True)
+    run_state.write_run_state(runner.RunContext(
+        run_id="bbbb2222", issue=4, branch=branch,
+        worktree=new, source_repo="owner.invalid/repo-backlog",
+    ))
+    (new / "new-change.txt").write_text("interrupted\n", encoding="utf-8")
+
+    resume_contexts = []
+    monkeypatch.setattr(
+        pi_session, "run_pi",
+        lambda *args, **kwargs: resume_contexts.append(
+            kwargs.get("resume_context"),
+        ) or "done",
+    )
+    monkeypatch.setattr(
+        runner, "deliver_pr",
+        lambda *args, **kwargs:
+        "https://github.com/orbi-build/orbi/pull/4",
+    )
+    with caplog.at_level("INFO"):
+        runner.process_issue(
+            {"number": 4, "title": "Fix", "body": "Body"},
+            config_domain.RunnerConfig(
+                repo_dir=tmp_path, prompt=tmp_path / "prompt.md",
+                base_branch="main",
+            ),
+            "owner.invalid/repo-backlog",
+        )
+    assert "resuming_run" in caplog.text
+    assert "run_id=bbbb2222" in caplog.text
+    assert "run_id=ffffffff" not in caplog.text
+    assert comment_bodies
+    assert all("ffffffff" not in body for body in comment_bodies)
+    assert len(resume_contexts) == 1
+    assert "new-change.txt" in resume_contexts[0]
+    assert "old-change.txt" not in resume_contexts[0]
+    assert (old / "old-change.txt").read_text() == "retained\n"
