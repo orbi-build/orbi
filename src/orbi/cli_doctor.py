@@ -67,13 +67,13 @@ def deploy_home_dirty_files(repo_dir: Path, *, run_command) -> list[str]:
 def doctor_report(config: config_domain.RunnerConfig, installed_dir: Path | None) -> str:
     """Read-only deployment and health report.
 
-    Checks: repo commit, unit drift (the same comparison
-    the pre-start check uses), timer/service active state, Runner
-    slots, the live Pi session, the current Issue per source repo and
-    the recent journal activity. Read-only: no labels, no units, no
-    git mutation; the task-pool overlap check (Issue #1519) reads only
-    the other deployments' `source_repos`. A failed command fails fast
-    (run_command).
+    Checks: repo commit, unit drift (the same comparison the pre-start
+    check uses), timer/service active state, Runner slots, the live Pi
+    session, the current Issue per source repo and the recent journal.
+    Read-only: no labels, no units, no git mutation; the task-pool
+    overlap and deployment inventory (Issues #1519, #2689) read only
+    `source_repos`, `repo_dir`, `max_concurrency` of other configs (never
+    env/provider files). A failed command fails fast (run_command).
     """
     sched = scheduler.detect()
     repo_dir = config.repo_dir
@@ -189,8 +189,8 @@ def doctor_report(config: config_domain.RunnerConfig, installed_dir: Path | None
     # Task-pool overlap across the installed deployments (Issue #1519):
     # two differently named deployments that serve the same GitHub
     # repository are a topology the scheduler cannot coordinate, so the
-    # operator must pick one for the pool. Read-only: only `source_repos`
-    # is read from the other configs (never their env/provider secrets).
+    # operator must pick one for the pool. Read-only: only `source_repos`,
+    # `repo_dir`, `max_concurrency` of other configs (never env/provider).
     lines.extend(source_pool_lines(config, installed_dir))
     for finding in config_domain.pi_provider_key_findings(config):
         lines.append(

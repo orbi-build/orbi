@@ -251,6 +251,30 @@ def parse_source_repos(value: object) -> tuple[str, ...]:
     return tuple(value)
 
 
+def parse_max_concurrency(value: object) -> int:
+    """Validate ``max_concurrency``; the one rule ``load_config`` and doctor share."""
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or not 1 <= value <= MAX_RUNNER_INSTANCES
+    ):
+        # Issue #829: the error names the CURRENT value too — the
+        # operator must see what the config wrote, not just the range.
+        raise ValueError(
+            "max_concurrency must be a positive integer no greater than "
+            f"{MAX_RUNNER_INSTANCES} (MAX_RUNNER_INSTANCES); "
+            f"got {value!r}"
+        )
+    return value
+
+
+def parse_repo_dir(value: object, base: Path) -> Path:
+    """Validate and resolve ``repo_dir``; the one rule ``load_config`` and doctor share."""
+    if not isinstance(value, str):
+        raise ValueError("repo_dir must be a string")
+    return _config_path(value, base)
+
+
 class ConfigFileMissingError(FileNotFoundError):
     """The configured ``orbi.toml`` itself does not exist."""
 
@@ -394,19 +418,7 @@ def load_config(path: Path, *, check_provider_api_keys: bool = True,
     # value must be a positive integer within the MAX_RUNNER_INSTANCES
     # declaration cap (Issue #827 — the cap is a constant, never derived
     # from a unit-name list); fail fast on anything else.
-    max_concurrency = data.get("max_concurrency", 1)
-    if (
-        isinstance(max_concurrency, bool)
-        or not isinstance(max_concurrency, int)
-        or not 1 <= max_concurrency <= MAX_RUNNER_INSTANCES
-    ):
-        # Issue #829: the error names the CURRENT value too — the
-        # operator must see what the config wrote, not just the range.
-        raise ValueError(
-            "max_concurrency must be a positive integer no greater than "
-            f"{MAX_RUNNER_INSTANCES} (MAX_RUNNER_INSTANCES); "
-            f"got {max_concurrency!r}"
-        )
+    max_concurrency = parse_max_concurrency(data.get("max_concurrency", 1))
     # Optional Pi model selection: each key is absent -> None
     # (the Pi flag is not passed, Pi keeps its own default) or a non-empty
     # string passed to Pi verbatim. Anything else fails fast.
@@ -474,7 +486,7 @@ def load_config(path: Path, *, check_provider_api_keys: bool = True,
         health_alert_repo, str,
     ):
         raise ValueError("health_alert_repo must be a string")
-    repo_dir = _config_path(data.get("repo_dir", "."), base)
+    repo_dir = parse_repo_dir(data.get("repo_dir", "."), base)
     # Deployment home: the orbi source checkout — the editable
     # CLI install source, the systemd/ unit templates and the prompt
     # defaults. Absent -> repo_dir (the orbi-bootstrap deployment,

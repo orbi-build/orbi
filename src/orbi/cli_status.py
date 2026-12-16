@@ -13,6 +13,7 @@ from orbi import claim, delivery_labels, status_observe
 from orbi import config as config_domain
 from orbi.pilot_slots import SlotState, slot_states
 from orbi.runner import list_issues
+from orbi.slot_display import format_slot_lines
 
 STATUS_VERSION = 1  # bumped whenever this document's shape changes.
 SLOT_FIELDS = ("held", "pid", "repo", "issue")
@@ -58,17 +59,6 @@ def recent_result(repo: str) -> dict | None:
 def format_issue(issue: dict) -> str:
     url = issue.get("url")
     return f"#{issue['number']} {issue['title']}" + (f" {url}" if url else "")
-
-
-def format_slot_lines(slots: list[SlotState]) -> list[str]:
-    lines = [f"slots: {sum(1 for slot in slots if slot.held)}/{len(slots)}"]
-    for slot in slots:
-        if not slot.held:
-            continue
-        pid = "unknown (held)" if slot.pid is None else str(slot.pid)
-        issue = f"{slot.repo}#{slot.issue}" if slot.repo is not None else "-"
-        lines.append(f"  slot-{slot.index}: pid={pid} issue={issue}")
-    return lines
 
 
 def slot_lines(state_dir: Path, capacity: int) -> list[str]:
