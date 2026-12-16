@@ -7,13 +7,15 @@ two recorded real answers (2026-12-06) as tool-call fixtures.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import subprocess
 from datetime import timedelta
 
+from fakes.github import command_is
 from fakes.insights import (
     BASE_TIME, REPO, clone, closing_reference, commit_file, delivery_pr,
-    git, init_repo, install_gh, install_judgment, remote_path,
+    freeze_clock, git, init_repo, install_gh, install_judgment, remote_path,
 )
 from orbi import config as config_domain
 from orbi import insights, insights_cache, insights_proposal
@@ -296,6 +298,188 @@ def test_an_unreadable_later_change_issue_still_judges_the_delivery(
     assert "Pull request #11: Later change" in evidence
 
 
+def test_a_foreign_closing_reference_keeps_the_pr_evidence(
+        monkeypatch, tmp_path, capsys, caplog):
+    """Issue #2697: a foreign closing reference never pulls a colliding
+    local Issue into the judge evidence."""
+    import types
+    from orbi import cli_commands
+
+    repo, pr, commit_prs, config = _repo_with_distinct_delivery_issue(tmp_path)
+    later = next(iter(commit_prs))
+    commit_prs[later] = [{
+        "number": 42, "title": "Import textures",
+        "body": "Fixes demo/ideas#7 ... Built by Orbi from Issue #42",
+    }]
+    fake = install_gh(
+        monkeypatch, pull_requests=[pr],
+        issues={
+            7: {"number": 7,
+                "title": "Create separate debug info files by default",
+                "body": "Debugger files."},
+            13: {"number": 13, "title": "Delivery ticket",
+                 "body": "The original requirement.",
+                 "url": f"https://github.com/{REPO}/issues/13"},
+        },
+        commit_prs=commit_prs,
+        pr_views={42: {"closingIssuesReferences": [
+            closing_reference(7, "demo/ideas"),
+        ]}},
+    )
+    freeze_clock(monkeypatch, NOW)
+    calls = []
+    install_judgment(monkeypatch, {13: {"verdicts": [{
+        "change": "42", "category": "evolution",
+        "reason": "An ordinary improvement.",
+    }]}}, calls=calls)
+    args = types.SimpleNamespace(repo=REPO, json=True, dry_run=True)
+
+    with caplog.at_level(logging.WARNING, logger="orbi.bootstrap"):
+        assert cli_commands.command_insights(config, args, None) == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["deliveries"][0]["changes"][0]["change"] == "42"
+    evidence = calls[0][3]["context"]
+    assert "Issue #13: Delivery ticket" in evidence
+    assert "Pull request #42: Import textures" in evidence
+    assert "Fixes demo/ideas#7 ... Built by Orbi from Issue #42" in evidence
+    assert "-delivery" in evidence and "+changed" in evidence
+    assert "Create separate debug info files by default" not in evidence
+    assert "Debugger files." not in evidence
+    assert any(
+        command_is(command, "gh", "issue", "view", "13")
+        for command in fake.commands
+    )
+    assert not [
+        command for command in fake.commands
+        if command_is(command, "gh", "issue", "view", "7")
+    ]
+    assert not any(
+        "insights_change_issue_unreadable" in record.message
+        for record in caplog.records
+    )
+
+
+def test_a_foreign_reference_before_a_local_one_keeps_both_local_issues(
+        monkeypatch, tmp_path, capsys):
+    """Issue #2697: the shared selection checks the original delivery and
+    the later change, and a leading foreign reference hides neither."""
+    import types
+    from orbi import cli_commands
+
+    repo, pr, commit_prs, config = _repo_with_distinct_delivery_issue(tmp_path)
+    foreign = closing_reference(7, "demo/ideas")
+    pr["closingIssuesReferences"] = [foreign, closing_reference(13)]
+    later = next(iter(commit_prs))
+    commit_prs[later] = [{
+        "number": 11, "title": "Later change", "body": "Fixes #14",
+    }]
+    fake = install_gh(
+        monkeypatch, pull_requests=[pr],
+        issues={
+            7: {"number": 7, "title": "Colliding local item",
+                "body": "Wrong item."},
+            13: {"number": 13, "title": "Original delivery ticket",
+                 "body": "The original requirement.",
+                 "url": f"https://github.com/{REPO}/issues/13"},
+            14: {"number": 14, "title": "Local motivating issue",
+                 "body": "The local reason."},
+        },
+        commit_prs=commit_prs,
+        pr_views={11: {"closingIssuesReferences": [
+            foreign, closing_reference(14),
+        ]}},
+    )
+    freeze_clock(monkeypatch, NOW)
+    calls = []
+    install_judgment(monkeypatch, {13: {"verdicts": [{
+        "change": "11", "category": "evolution",
+        "reason": "An ordinary improvement.",
+    }]}}, calls=calls)
+    args = types.SimpleNamespace(repo=REPO, json=True, dry_run=True)
+
+    assert cli_commands.command_insights(config, args, None) == 0
+    capsys.readouterr()
+
+    assert insights.delivery_from_pr(pr, REPO).issue_number == 13
+    assert insights._closing_issue({
+        "number": 11,
+        "closingIssuesReferences": [foreign, closing_reference(14)],
+    }, REPO) == 14
+    evidence = calls[0][3]["context"]
+    assert "Issue #13: Original delivery ticket" in evidence
+    assert "The original requirement." in evidence
+    assert "Issue #14: Local motivating issue" in evidence
+    assert "The local reason." in evidence
+    assert "Colliding local item" not in evidence
+    assert "Wrong item." not in evidence
+    assert any(
+        command_is(command, "gh", "issue", "view", "13")
+        for command in fake.commands
+    )
+    assert any(
+        command_is(command, "gh", "issue", "view", "14")
+        for command in fake.commands
+    )
+    assert not [
+        command for command in fake.commands
+        if command_is(command, "gh", "issue", "view", "7")
+    ]
+
+
+def test_a_failed_local_later_change_issue_read_keeps_the_pr_evidence(
+        monkeypatch, tmp_path, capsys, caplog):
+    """Issue #2697: a verified local Issue read failure is a warning, and
+    the PR description and diff still reach the judge."""
+    import types
+    from orbi import cli_commands
+
+    repo, pr, commit_prs, config = _repo_with_distinct_delivery_issue(tmp_path)
+    later = next(iter(commit_prs))
+    commit_prs[later] = [{
+        "number": 11, "title": "Later change",
+        "body": "Pull request body for #11",
+    }]
+    fake = install_gh(
+        monkeypatch, pull_requests=[pr],
+        issues={13: {
+            "number": 13, "title": "Delivery ticket",
+            "body": "The original requirement.",
+            "url": f"https://github.com/{REPO}/issues/13",
+        }},
+        commit_prs=commit_prs,
+        pr_views={11: {"closingIssuesReferences": [closing_reference(12)]}},
+    )
+    freeze_clock(monkeypatch, NOW)
+    calls = []
+    install_judgment(monkeypatch, {13: {"verdicts": [{
+        "change": "11", "category": "evolution",
+        "reason": "An ordinary improvement.",
+    }]}}, calls=calls)
+    args = types.SimpleNamespace(repo=REPO, json=True, dry_run=True)
+
+    with caplog.at_level(logging.WARNING, logger="orbi.bootstrap"):
+        assert cli_commands.command_insights(config, args, None) == 0
+    capsys.readouterr()
+
+    evidence = calls[0][3]["context"]
+    assert "Pull request #11: Later change" in evidence
+    assert "Pull request body for #11" in evidence
+    assert "-delivery" in evidence and "+changed" in evidence
+    assert "Issue #12" not in evidence
+    assert any(
+        command_is(command, "gh", "issue", "view", "12")
+        for command in fake.commands
+    )
+    warnings = [
+        record.getMessage() for record in caplog.records
+        if "insights_change_issue_unreadable" in record.getMessage()
+    ]
+    assert len(warnings) == 1
+    assert f"repo={REPO}" in warnings[0]
+    assert "pr=11" in warnings[0]
+
+
 def test_a_second_run_does_not_start_a_session(monkeypatch, tmp_path):
     calls = []
     repo, fake, config = install_fixture(monkeypatch, tmp_path)
@@ -322,6 +506,19 @@ def _small_repo(tmp_path):
     return repo, pr, {later: [{
         "number": 11, "title": "Later change", "body": "body",
     }]}, config_for(repo, tmp_path)
+
+
+def _repo_with_distinct_delivery_issue(tmp_path):
+    """A delivery PR whose Issue number differs from its PR number.
+
+    `delivery_issue` answers a PR from its own text only when the closing
+    Issue number equals the PR number, so a distinct number makes the
+    local Issue read observable.
+    """
+    repo, pr, commit_prs, config = _small_repo(tmp_path)
+    delivery = pr["mergeCommit"]["oid"]
+    pr = delivery_pr(10, 13, delivery, BASE_TIME + timedelta(days=1))
+    return repo, pr, commit_prs, config
 
 
 def test_failures_are_retried_then_recorded_as_unclear(monkeypatch, tmp_path):
