@@ -188,7 +188,7 @@ optional `.orbi/env` live in the orbi checkout — run setup with
 | `--config PATH` | The `orbi.toml` configuration (default: `$ORBI_CONFIG` or `orbi.toml`) |
 | `--repo OWNER/REPO` | Initialize exactly this configured source repo (default: every configured source repo) |
 | `--installed-dir PATH` | User unit directory (default: `~/.config/systemd/user` on Linux — `$XDG_CONFIG_HOME/systemd/user` when `XDG_CONFIG_HOME` is set — and `~/Library/LaunchAgents` on macOS) |
-| `--json` | Print the result as JSON instead of `key=value` lines |
+| `--json` | Print the result as one JSON document (no suggestion prompt) instead of `key=value` lines; see [Machine-readable output](/public-contracts#machine-readable-output) |
 
 ## Output
 
@@ -235,7 +235,7 @@ to the configured transport's URL (a re-run then reports `migrated=false`);
 — no SSH probe runs there) and `transport_reachable` is the probe result
 of the ACTIVE transport (Issue #580).
 
-`--json` prints the equivalent JSON document:
+`--json` prints the equivalent JSON document, carrying `version` 5 and following [Machine-readable output](/public-contracts#machine-readable-output):
 
 ```bash
 orbi setup --config orbi.toml --json

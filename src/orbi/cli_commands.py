@@ -22,6 +22,7 @@ from orbi import (
     engine_source,
     explain,
     insights,
+    json_output,
     notify,
     pilot_setup,
     scheduler,
@@ -153,10 +154,11 @@ def command_insights(config: config_domain.RunnerConfig, args, parser) -> int:
             config, repo=repo, dry_run=args.dry_run,
         )
     except Exception as exc:
-        print(f"insights_failed reason={exc}", file=sys.stderr)
-        return 1
-    print(insights.render_json(result) if args.json
-          else insights.render_text(result))
+        return json_output.fail("insights", exc)
+    if args.json:
+        json_output.print_document(insights.INSIGHTS_VERSION, result)
+    else:
+        print(insights.render_text(result))
     return 0
 
 
@@ -245,13 +247,9 @@ def command_setup(config: config_domain.RunnerConfig, args, parser) -> int:
             run_command=run_command,
         )
     except pilot_setup.SetupError as exc:
-        print(
-            f"setup_failed reason={exc}",
-            file=sys.stderr,
-        )
-        return 1
+        return json_output.fail("setup", exc)
     if args.json:
-        print(pilot_setup.to_json(result))
+        json_output.print_document(result["version"], result)
         return 0
     print("\n".join(pilot_setup.format_setup(result)))
     return suggest.offer_setup_suggest(
@@ -294,8 +292,7 @@ def command_status(config: config_domain.RunnerConfig, args, parser) -> int:
             config.source_repos, args.repo, args.issue,
         )
     except status_observe.StatusSelectorError as exc:
-        print(f"status_failed reason={exc}", file=sys.stderr)
-        return 1
+        return json_output.fail("status", exc)
     observer = status_observe.StatusObserver(
         config, scope,
         read_ready=lambda repo: cli_status.ready_issue(
@@ -306,12 +303,14 @@ def command_status(config: config_domain.RunnerConfig, args, parser) -> int:
 
     def render() -> str:
         if args.json:
-            return cli_status.status_json(config, scope, observer)
+            return json_output.render_document(cli_status.STATUS_VERSION, cli_status.status_document(config, scope, observer))
         return cli_status.status_report(config, scope, observer)
 
     def fail(exc: BaseException, last_view: str | None = None) -> None:
-        print(f"status_failed scope={status_observe.scope_label(scope)} "
-              f"reason={exc}", file=sys.stderr)
+        json_output.fail(
+            "status", exc,
+            fields={"scope": status_observe.scope_label(scope)},
+        )
         if last_view:
             print(last_view)
 

@@ -284,7 +284,10 @@ def test_orbi_suggest_json_prints_the_document(
         ]) == 0
     document = json.loads(capsys.readouterr().out)
 
-    assert set(document) == {"repo", "base_sha", "session_dir", "suggestions"}
+    assert set(document) == {
+        "version", "repo", "base_sha", "session_dir", "suggestions",
+    }
+    assert document["version"] == 1
     assert document["repo"] == "o/r"
     expected_sha = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=world.repo, capture_output=True,

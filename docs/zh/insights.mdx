@@ -53,7 +53,7 @@ orbi insights --repo OWNER/REPO --json --config orbi.toml
 | 选项 | 含义 |
 |---|---|
 | `--dry-run` | 只读只判：不写 GitHub、不跑归组会话、不提提案 |
-| `--json` | 以 JSON 输出结果。在判断结果上加 `week`、`report`、`proposals`、`session_dirs`、`groups` 和 `counts`，所以一次什么都没提的运行也会说明原因 |
+| `--json` | 按[机器可读输出](/zh/public-contracts#机器可读输出)的规则输出一个 JSON 文档；`version` 为 1。在判断结果上加 `week`、`report`、`proposals`、`session_dirs`、`groups` 和 `counts`，所以一次什么都没提的运行也会说明原因 |
 | `--repo OWNER/REPO` | source 仓库（默认：配置的第一个 source） |
 | `--config PATH` | 使用的 `orbi.toml`，与其他命令相同 |
 
