@@ -22,9 +22,8 @@ exclusive ``flock(2)`` lock is the ownership token:
   it on any process exit). No atexit hook, signal handler or unlink protocol:
   a dead holder can never keep a slot, so an abnormal exit never deadlocks.
 - Above the limit: a slot locked by a live process above the configured
-  ``max_concurrency`` (after a limit reduction) still occupies capacity and
-  protects its delivery from resume until the holder exits. Only locked slots
-  count; a leftover file never consumes capacity.
+  ``max_concurrency`` (after a reduction) still occupies capacity and
+  protects its delivery from resume; only locked slots count.
 
 No database, queue, daemon, or fallback.
 """
@@ -146,9 +145,8 @@ def acquire_slot(state_dir: Path, capacity: int, pid: int) -> Slot | None:
     ``capacity`` is the configured ``max_concurrency``. Each slot index is
     tried in order: the slot file is created if missing and the exclusive
     ``flock`` is attempted non-blocking. The kernel makes the take mutually
-    exclusive across processes — a held slot is skipped, and no heuristic
-    can ever grant the same slot to two live holders. A live holder in a
-    slot above ``capacity`` (after a limit reduction) still counts.
+    exclusive across processes — a held slot is skipped, and a live holder
+    in a slot above ``capacity`` (after a reduction) still counts.
     """
     state_dir = Path(state_dir)
     state_dir.mkdir(parents=True, exist_ok=True)
@@ -170,17 +168,11 @@ def acquire_slot(state_dir: Path, capacity: int, pid: int) -> Slot | None:
         except OSError:
             os.close(fd)
             return None
-        # A live holder in a slot above ``capacity`` (after a limit
-        # reduction) takes one unit of the configured capacity. Admitting
-        # only the lowest ``capacity - extras`` slot indices keeps
-        # simultaneous starts from denying each other when one index is
-        # free: a candidate that loses the race for index N never steals
-        # capacity a lower index was admitted to.
-        extras = sum(
-            1 for r in slot_states(state_dir, capacity)
-            if r.held and r.index > capacity
-        )
-        if index > capacity - extras:
+        # Every OTHER live holder counts against capacity, including a slot
+        # above capacity left by a higher previous limit (slot_states
+        # reports only locked slots, never a leftover file).
+        states = slot_states(state_dir, capacity)
+        if sum(r.held and r.index != index for r in states) >= capacity:
             os.close(fd)
             return None
         return Slot(path, fd)
@@ -221,17 +213,16 @@ def _read_content(path: Path) -> str | None:
 def slot_states(state_dir: Path, capacity: int) -> list[SlotState]:
     """Observe every slot: lock ownership plus its metadata snapshot.
 
-    Configured indices 1..``capacity`` always appear; a slot above capacity
-    appears only while live-held. The flock probe is the ownership truth: a
-    free slot reports no pid/delivery even when a stale file is left behind;
-    a held slot reports ``pid=None`` when the pid is unreadable (fail closed).
+    Indices 1..``capacity`` appear, plus any live-held slot above it. The
+    flock probe is the ownership truth: a free slot reports no pid/delivery
+    even when a stale file is left behind; a held slot reports ``pid=None``
+    when the pid is unreadable (fail closed).
     """
     state_dir = Path(state_dir)
     indices = set(range(1, capacity + 1))
     if state_dir.is_dir():
-        indices.update(
-            int(p.name[5:]) for p in state_dir.iterdir()
-            if p.name.startswith("slot-") and p.name[5:].isdigit())
+        indices |= {int(p.name[5:]) for p in state_dir.iterdir()
+                    if p.name.startswith("slot-") and p.name[5:].isdigit()}
     rows: list[SlotState] = []
     for index in sorted(indices):
         path = slot_path(state_dir, index)

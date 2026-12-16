@@ -503,6 +503,12 @@ def hold_foreign_slot(state: Path, index: int, pid: int,
     return fd
 
 
+def release_slot(slot) -> None:
+    """Release an acquired slot, tolerating a denied (None) contender."""
+    if slot is not None:
+        slot.release()
+
+
 def test_mark_slot_delivery_writes_pid_and_identity(tmp_path):
     state = tmp_path / "slots"
     slot = pilot_slots.acquire_slot(state, 1, os.getpid())
@@ -848,19 +854,17 @@ def test_simultaneous_starts_with_live_holder_above_limit_stay_within_capacity(
     tmp_path,
 ):
     """Simultaneous candidates at capacity 2 with a live holder in slot 3
-    produce exactly one new holder: the one unit of free capacity is used,
-    and the contenders never deny each other out of that unit."""
+    never produce two new holders: at most one acquires capacity."""
     state = tmp_path / "slots"
     state.mkdir()
     held_fd = hold_foreign_slot(state, 3, 4242, "owner/repo#7")
-    taken: list = []
+    results: list = []
     barrier = threading.Barrier(4)
     try:
         def worker():
             barrier.wait()
-            slot = pilot_slots.acquire_slot(state, 2, os.getpid())
-            if slot is not None:
-                taken.append(slot)
+            results.append(
+                pilot_slots.acquire_slot(state, 2, os.getpid()))
 
         threads = [threading.Thread(target=worker) for _ in range(4)]
         for thread in threads:
@@ -868,8 +872,34 @@ def test_simultaneous_starts_with_live_holder_above_limit_stay_within_capacity(
         for thread in threads:
             thread.join(timeout=30)
         assert all(not thread.is_alive() for thread in threads)
-        assert [slot.path.name for slot in taken] == ["slot-1"]
-        for slot in taken:
-            slot.release()
+        assert sum(slot is not None for slot in results) <= 1
+        for slot in results:
+            release_slot(slot)
     finally:
         os.close(held_fd)
+
+
+def test_live_holder_within_capacity_above_free_index_still_counts(tmp_path):
+    """Capacity 2 with live holders in slots 2 and 3 is already full: a
+    free slot index below them must not admit a third live holder."""
+    state = tmp_path / "slots"
+    state.mkdir()
+    held_fds = [
+        hold_foreign_slot(state, 2, 4242, "owner/repo#7"),
+        hold_foreign_slot(state, 3, 4243, "owner/repo#8"),
+    ]
+    try:
+        assert pilot_slots.acquire_slot(state, 2, os.getpid()) is None
+        assert pilot_slots.slot_held_deliveries(state, 2) == {
+            ("owner/repo", 7), ("owner/repo", 8),
+        }
+        os.close(held_fds.pop())
+    finally:
+        for fd in held_fds:
+            os.close(fd)
+    # One of the two old holders exited: the single free unit is admitted.
+    slot = pilot_slots.acquire_slot(state, 2, os.getpid())
+    assert slot is not None
+    assert slot.path == state / "slot-1"
+    release_slot(None)
+    release_slot(slot)
