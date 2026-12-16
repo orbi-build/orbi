@@ -27,14 +27,6 @@ from orbi.deployment_inventory import (
     installed_unit_configs,
 )
 
-__all__ = [
-    "SOURCE_POOL_CONFIG_FIX",
-    "SOURCE_POOL_CONFLICT_FIX",
-    "_discovered_source_repos",
-    "installed_unit_configs",
-    "source_pool_lines",
-]
-
 
 def source_pool_lines(
     config: config_domain.RunnerConfig,
