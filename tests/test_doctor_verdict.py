@@ -24,6 +24,8 @@ def test_healthy_report_ends_with_doctor_ok():
         (["  merge_gate: FAILED repo=o/r branch=main"], "merge_gate"),
         (["orbi@1.timer: active disabled"], "timer"),
         (["orbi@1.timer: inactive enabled"], "timer"),
+        (["orbi@1.timer: failed enabled"], "timer"),
+        (["orbi@1.timer:  enabled"], "timer"),
         (["org.orbi.runner.1: inactive disabled"], "timer"),
     ],
 )

@@ -3594,6 +3594,7 @@ def test_doctor_command_each_failed_check_ends_with_attention(
     (
         ({"timers_disabled": True}, "orbi@1.timer: active disabled"),
         ({"timer_state": "inactive"}, "orbi@1.timer: inactive enabled"),
+        ({"timer_state": "failed"}, "orbi@1.timer: failed enabled"),
     ),
 )
 def test_doctor_command_systemd_timer_not_enabled_or_inactive_is_attention(

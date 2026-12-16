@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 
 ATTENTION_EXIT_CODE = 3
-_TIMER_LINE = re.compile(r"^(\S+): (active|inactive) (enabled|disabled)$")
+_TIMER_LINE = re.compile(r"^(\S+): (\S*) (enabled|disabled)$")
 _UNMANAGED = re.compile(r"^unmanaged_units: [1-9]\d*$")
 
 
@@ -27,6 +27,11 @@ def _timer_failed(lines: list[str]) -> bool:
         unit, state, enabled = match.groups()
         if enabled == "disabled":
             return True
+        # On systemd a Runner timer must be active (a waiting timer is
+        # ``active``); any other ActiveState word (inactive, failed, ...)
+        # is a timer that is not running its schedule. A launchd label
+        # is the job itself and is inactive between runs, so only the
+        # enabled state counts there.
         if unit.endswith(".timer") and state != "active":
             return True
     return False
