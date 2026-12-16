@@ -157,25 +157,31 @@ def acquire_slot(state_dir: Path, capacity: int, pid: int) -> Slot | None:
     """
     state_dir = Path(state_dir)
     state_dir.mkdir(parents=True, exist_ok=True)
-    for index in range(1, capacity + 1):
-        path = slot_path(state_dir, index)
-        try:
-            fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
-        except OSError:
-            return None  # slot dir unusable: fail closed, never exceed capacity
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            # The lock is held: record the holder PID as observational
-            # metadata (the lock, not the PID, is the ownership token).
-            os.ftruncate(fd, 0)
-            os.write(fd, f"{pid}\n".encode("ascii"))
-        except (BlockingIOError, PermissionError):
-            os.close(fd)
-            continue  # held by another live process: try the next index
-        except OSError:
-            os.close(fd)
+    # Serialize the occupancy check with other admissions. The claim lock is
+    # already host-local and held only for short selection windows; sharing it
+    # prevents two starts from both seeing the same remaining capacity.
+    with acquire_claim_lock(state_dir):
+        if sum(row.held for row in slot_states(state_dir, capacity)) >= capacity:
             return None
-        return Slot(path, fd)
+        for index in range(1, capacity + 1):
+            path = slot_path(state_dir, index)
+            try:
+                fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+            except OSError:
+                return None  # slot dir unusable: fail closed, never exceed capacity
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                # The lock is held: record the holder PID as observational
+                # metadata (the lock, not the PID, is the ownership token).
+                os.ftruncate(fd, 0)
+                os.write(fd, f"{pid}\n".encode("ascii"))
+            except (BlockingIOError, PermissionError):
+                os.close(fd)
+                continue  # held by another live process: try the next index
+            except OSError:
+                os.close(fd)
+                return None
+            return Slot(path, fd)
     return None
 
 
@@ -219,7 +225,16 @@ def slot_states(state_dir: Path, capacity: int) -> list[SlotState]:
     """
     state_dir = Path(state_dir)
     rows: list[SlotState] = []
-    for index in range(1, capacity + 1):
+    indices = set(range(1, capacity + 1))
+    try:
+        for path in state_dir.iterdir():
+            if path.name.startswith("slot-"):
+                suffix = path.name[5:]
+                if suffix.isdigit() and int(suffix) > capacity:
+                    indices.add(int(suffix))
+    except OSError:
+        pass
+    for index in sorted(indices):
         path = slot_path(state_dir, index)
         if not path.is_file():
             rows.append(SlotState(index, False, None, None, None))

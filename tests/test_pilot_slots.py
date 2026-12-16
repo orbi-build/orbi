@@ -110,6 +110,79 @@ def test_acquire_slot_takes_next_free_slot(tmp_path):
     second.release()
 
 
+def test_acquire_slot_counts_live_holders_above_reduced_capacity(tmp_path):
+    """A live slot from the previous, larger limit still consumes capacity."""
+    state = tmp_path / "slots"
+    reservation = pilot_slots.acquire_slot(state, 2, os.getpid())
+    assert reservation is not None and reservation.path.name == "slot-1"
+    code = slot_script_code(
+        state, "import time; time.sleep(30)",
+    ).replace("acquire_slot(state, 1", "acquire_slot(state, 2")
+    code = code.replace(
+        "print('ready', flush=True)",
+        "pilot_slots.mark_slot_delivery(slot, 'owner/repo', 7)\n"
+        "print('ready', flush=True)",
+    )
+    holder = run_slot_script(code)
+    assert holder.stdout.readline().strip() == "ready"
+    reservation.release()
+    try:
+        assert pilot_slots.slot_occupancy(state, 2)[1] == (
+            2, holder.pid,
+        )
+        assert pilot_slots.slot_held_deliveries(state, 1) == {
+            ("owner/repo", 7),
+        }
+        assert pilot_slots.acquire_slot(state, 1, os.getpid()) is None
+    finally:
+        holder.terminate()
+        holder.wait(timeout=10)
+    # A leftover slot file after process exit does not consume capacity.
+    resumed = pilot_slots.acquire_slot(state, 1, os.getpid())
+    assert resumed is not None
+    resumed.release()
+
+
+def test_concurrent_admissions_respect_remaining_capacity_after_reduction(
+    tmp_path,
+):
+    """With slot 3 held, simultaneous capacity-2 starts admit only one."""
+    state = tmp_path / "slots"
+    reservations = [
+        pilot_slots.acquire_slot(state, 3, os.getpid()) for _ in range(3)
+    ]
+    assert all(slot is not None for slot in reservations)
+    for slot in reservations[:2]:
+        slot.release()
+    gate = tmp_path / "start-admission"
+    code = (
+        "import os, time\n"
+        "from pathlib import Path\n"
+        "from orbi import pilot_slots\n"
+        f"state = {str(state)!r}\n"
+        f"gate = Path({str(gate)!r})\n"
+        "print('ready', flush=True)\n"
+        "while not gate.exists(): time.sleep(0.01)\n"
+        "slot = pilot_slots.acquire_slot(state, 2, os.getpid())\n"
+        "print('acquired' if slot else 'denied', flush=True)\n"
+        "time.sleep(1)\n"
+    )
+    workers = [run_slot_script(code), run_slot_script(code)]
+    try:
+        assert [worker.stdout.readline().strip() for worker in workers] == [
+            "ready", "ready",
+        ]
+        gate.touch()
+        results = [worker.communicate(timeout=5)[0].strip() for worker in workers]
+        assert sorted(results) == ["acquired", "denied"]
+    finally:
+        for worker in workers:
+            if worker.poll() is None:
+                worker.terminate()
+                worker.wait(timeout=5)
+        reservations[2].release()
+
+
 def test_acquire_slot_releases_slot_file_lock_on_release(tmp_path):
     state = tmp_path / "slots"
     slot = pilot_slots.acquire_slot(state, 1, os.getpid())
