@@ -305,7 +305,7 @@ def probe_label_capability(repo: str, run_command) -> None:
         ) from exc
 
 
-def check_repo(repo: str, run_command) -> dict:
+def check_repo(repo: str, run_command, *, probe_labels: bool = True) -> dict:
     """Verify the target repo exists and the viewer may write to it.
 
     ``gh repo view`` (verified against the real CLI: unknown repo exits
@@ -314,9 +314,9 @@ def check_repo(repo: str, run_command) -> dict:
     permission must allow label mutation (WRITE/MAINTAIN/ADMIN).
     An installation token (``ghs_``) reports an empty
     ``viewerPermission`` although its issues:write manages labels, so
-    the empty field on an installation token is decided by a one-shot
-    create+delete label probe instead of the meaningless field; a user
-    token keeps the exact prior behavior.
+    the empty field is decided by a one-shot create+delete label probe
+    unless ``probe_labels`` is false (`orbi check`, which must never
+    write); a user token keeps the exact prior behavior.
     """
     try:
         raw = github.run_gh_read_command([
@@ -348,9 +348,13 @@ def check_repo(repo: str, run_command) -> dict:
             f"cannot parse gh repo view output for {repo}: {raw!r}"
         )
     permission = data.get("viewerPermission")
+    label_capability = None
     if permission not in WRITE_PERMISSIONS:
         if not permission and token_is_installation(run_command):
-            probe_label_capability(repo, run_command)
+            if probe_labels:
+                probe_label_capability(repo, run_command)
+            else:
+                label_capability = "unverified"
             permission = "INSTALLATION"
         else:
             raise SetupError(
@@ -374,6 +378,7 @@ def check_repo(repo: str, run_command) -> dict:
         "repo": name_with_owner,
         "permission": permission,
         "default_branch": default_branch,
+        **({"label_capability": label_capability} if label_capability else {}),
     }
 
 

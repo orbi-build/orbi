@@ -732,6 +732,89 @@ def test_check_repo_treats_an_unreadable_token_as_a_user_token():
         pilot_setup.check_repo("owner.invalid/repo", run_command=fake_run)
 
 
+def test_check_repo_without_probe_reports_unverified_label_capability():
+    """Issue #2685: the read-only `orbi check` path reports an empty
+    installation-token viewerPermission as unverified without issuing
+    the create+delete label probe."""
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(list(command))
+        return _installation_run_factory()(command, **kwargs)
+
+    result = pilot_setup.check_repo(
+        "owner.invalid/repo", run_command=fake_run, probe_labels=False,
+    )
+    assert result == {
+        "repo": "owner.invalid/repo",
+        "permission": "INSTALLATION",
+        "default_branch": "main",
+        "label_capability": "unverified",
+    }
+    assert [c for c in calls if c[:2] == ["gh", "api"]] == []
+
+
+def test_run_setup_still_probes_labels_for_an_installation_token(tmp_path):
+    """Issue #2685: `orbi setup` keeps the create+delete probe."""
+    repo, installed, state = make_run_state(tmp_path)
+    base_run, _ = fake_run_factory(state)
+    calls = []
+
+    def fake_run(command, **kwargs):
+        calls.append(list(command))
+        head = list(command)
+        if head == ["gh", "auth", "token"]:
+            return "ghs_installationtoken"
+        if head[:3] == ["gh", "repo", "view"]:
+            return json.dumps({
+                "nameWithOwner": "owner.invalid/repo",
+                "viewerPermission": "",
+                "defaultBranchRef": {"name": "main"},
+            })
+        if head[:2] == ["gh", "api"]:
+            return ""
+        return base_run(command, **kwargs)
+
+    config = config_domain.load_config(make_config(tmp_path, repo))
+    result = pilot_setup.run_setup(
+        config, installed, run_command=fake_run,
+    )
+    assert result["repos"][0]["permission"] == "INSTALLATION"
+    api_calls = [c for c in calls if c[:2] == ["gh", "api"]]
+    assert len(api_calls) == 2
+    assert api_calls[0][:4] == ["gh", "api", "-X", "POST"]
+    assert api_calls[1][:4] == ["gh", "api", "-X", "DELETE"]
+
+
+def test_run_setup_still_fails_when_an_installation_token_cannot_write_labels(
+    tmp_path,
+):
+    """Issue #2685: a failing probe still stops setup with the existing
+    repair message."""
+    repo, installed, state = make_run_state(tmp_path)
+    base_run, _ = fake_run_factory(state)
+
+    def fake_run(command, **kwargs):
+        head = list(command)
+        if head == ["gh", "auth", "token"]:
+            return "ghs_installationtoken"
+        if head[:3] == ["gh", "repo", "view"]:
+            return json.dumps({
+                "nameWithOwner": "owner.invalid/repo",
+                "viewerPermission": "",
+                "defaultBranchRef": {"name": "main"},
+            })
+        if head[:2] == ["gh", "api"]:
+            raise subprocess.CalledProcessError(
+                1, command, stderr="Resource not accessible by integration",
+            )
+        return base_run(command, **kwargs)
+
+    config = config_domain.load_config(make_config(tmp_path, repo))
+    with pytest.raises(pilot_setup.SetupError, match="installation token cannot manage labels"):
+        pilot_setup.run_setup(config, installed, run_command=fake_run)
+
+
 # --- label alignment ---------------------------------------------------------
 
 
