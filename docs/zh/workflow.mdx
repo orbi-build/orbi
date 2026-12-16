@@ -920,7 +920,7 @@ Epic 或父 Issue 做协调，把每个阶段拆成子 Issue；每张子票各�
 - **Release task**：带 `ai-release` 标签的 `ai-ready` Issue（Issue
   #98）。它**不是**开发任务。三个普通扫描会记录 `release_not_claimed`
   并跳过它；只有 release fallback 扫描使用 `allow_release=True`。在领取前，
-  `_pick_from_scan` 会执行 Milestone 完整性门禁：只要所属 Milestone 还有
+  `claim_decision.pick_from_scan` 会执行 Milestone 完整性门禁：只要所属 Milestone 还有
   其他 open Issue（`open_issues > 1`），Runner 就记录
   `release_milestone_incomplete`，让 release 保持 `ai-ready`，并在之后的
   tick 重试。这是可恢复的等待，永远不会变成 `ai-blocked`。Milestone 查询

@@ -17,12 +17,10 @@ from pathlib import Path
 
 from orbi import base_ci_fix, check_permission, gitops, stopped_scans
 from orbi import milestone as milestone_bookkeeping
+from orbi import claim_decision
+from orbi.claim_decision import is_epic, is_release
 from orbi.config import RunnerConfig
-from orbi.delivery_labels import label_name_set
 from orbi import delivery_labels
-from orbi.delivery_scene import (
-    EXTERNAL_PR_MARKER, body_markers, classify,
-)
 from orbi.epic_reconciliation import (
     epic_audit, epic_audit_posted, epic_close_reason, epic_closed_evidence,
     verify_epic_complete,
@@ -31,20 +29,16 @@ from orbi.comment_write import comment_issue
 from orbi.github import (
     close_issue,
     filter_same_repository_prs, issue_comments,
-    issue_priority, issue_view, list_issues, list_pull_requests,
-    milestone_open_issue_count, open_blocker_numbers, pr_comments,
+    issue_view, list_issues, list_pull_requests, pr_comments,
 )
 from orbi.journal import LOGGER, current_run_id, event, new_run_id, set_run_id
 from orbi.pilot_slots import slot_held_deliveries
-from orbi.restart_scan import (
-    SCAN_CLAIMABLE_SCENES, pick_in_progress_issue,
-)
+from orbi.restart_scan import pick_in_progress_issue
 from orbi.resume_scan import (
     ResumeHooks, pick_awaiting_merge_delivery, pick_resumable_delivery,
 )
 from orbi import language, review_wait, user_summary
 from orbi.progress import run_marker
-from orbi.release import release_target_milestone
 from orbi.effective_config import resolve_repo_context
 from orbi.repo_config import merged_repo_language
 
@@ -66,17 +60,17 @@ from orbi.repo_config import merged_repo_language
 # `sort:created-asc` (Issue #1914) is GitHub's documented
 # advanced-search order qualifier — `gh issue list --help` ships it,
 # the opened-PR scans already use it (#1734, #1792). A search without
-# it returns the NEWEST-created Issue first, and `_pick_from_scan`
-# claims the first claimable one: newer tickets then overtook Issues
-# that had waited hours in a busy queue.
+# it returns the NEWEST-created Issue first, and
+# `claim_decision.pick_from_scan` claims the first claimable one: newer
+# tickets then overtook Issues that had waited hours in a busy queue.
 def ready_scan_qualifiers() -> str:
     """The one shared qualifier string: the delivery-state exclusions."""
     return (
-        f"-label:{delivery_labels.IN_PROGRESS_LABEL} "
-        f"-label:{delivery_labels.PR_OPENED_LABEL} "
-        f"-label:{delivery_labels.FIX_NEEDED_LABEL} "
-        f"-label:{delivery_labels.MERGED_LABEL} "
-        f"-label:{delivery_labels.BLOCKED_LABEL} sort:created-asc"
+        " ".join(
+            f"-label:{label}"
+            for label in claim_decision.delivery_state_exclusions()
+        )
+        + " sort:created-asc"
     )
 
 
@@ -134,7 +128,8 @@ def release_fallback_search(active_milestone: str | None = None,
     #1914). With a configured `active_milestone` it
     carries the same `milestone:"<title>"` scope (the quoted form is the
     contract, same as `ready_searches`). `ai-epic` is excluded by the
-    code-layer Epic guard in `_pick_from_scan`, not the query.
+    code-layer Epic guard in `claim_decision.pick_from_scan`, not the
+    query.
     """
     dispatch_label = delivery_labels.queue_label(dispatch_label)
     scope = (
@@ -163,9 +158,9 @@ def external_takeover_search(dispatch_label: str | None = None) -> str:
     (a body-text term — GitHub's search tokenizes the marker loosely,
     verified against the live API, so the term is a candidate PREFILTER
     only); the exact `EXTERNAL_PR_RE` marker check is the code-layer
-    guard in `_pick_from_scan` (`external_only=True`). `ai-epic` and
-    `ai-release` stay excluded by the same code-layer guards as every
-    other scan. The candidate order is the ready queue's own: oldest
+    guard in `claim_decision.pick_from_scan` (`external_only=True`).
+    `ai-epic` and `ai-release` stay excluded by the same code-layer
+    guards as every other scan. The candidate order is the ready queue's own: oldest
     Issue first (`READY_SCAN_QUALIFIERS`, Issue #1914).
     """
     dispatch_label = delivery_labels.queue_label(dispatch_label)
@@ -174,31 +169,6 @@ def external_takeover_search(dispatch_label: str | None = None) -> str:
         f'label:{label} "orbi:external-pr" in:body '
         f"{ready_scan_qualifiers()}"
     )
-
-
-def is_epic(issue: dict) -> bool:
-    """Return True when one issue carries the `ai-epic` label.
-
-    A pure function of the issue's `labels` (the scans fetch `labels`,
-    so no extra gh call), the same style as `issue_priority`. A
-    missing or malformed `labels` field fails open to "not an epic":
-    the scan always requests `labels`, so a shape change only loses
-    the Epic guard for one run — it must never deadlock the queue.
-    """
-    return delivery_labels.EPIC_LABEL in label_name_set(issue)
-
-
-def is_release(issue: dict) -> bool:
-    """Return True when one issue carries the `ai-release` label (#98).
-
-    A pure function of the issue's `labels` (the scans fetch `labels`,
-    so no extra gh call), the same style as `is_epic` and
-    `issue_priority`. A missing or malformed `labels` field fails open
-    to "not a release task": the scan always requests `labels`, so a
-    shape change only loses the release routing for one run — it must
-    never deadlock the queue.
-    """
-    return delivery_labels.RELEASE_LABEL in label_name_set(issue)
 
 
 # Every per-tick candidate scan reads past its first window (Issue #2488).
@@ -379,126 +349,6 @@ def reconcile_orphan_prs(
     return evidence
 
 
-def _pick_from_scan(
-    issues: list[dict], repo: str, allow_release: bool = False,
-    active_milestone: str | None = None, ready_label: str | None = None,
-    external_only: bool = False, held: frozenset = frozenset(),
-    raise_on_read_failure: bool = False,
-    windows: Iterator[list[dict]] | None = None,
-) -> dict | None:
-    """Return the first claimable Issue of one scan result, else None.
-
-    The per-Issue guards, shared by the three ordinary ready scans and
-    the release fallback scan. An Epic Issue is never claimed — no label
-    change, no worktree, no run, no slot — with the structured
-    `epic_not_claimed` line (the check precedes the blockedBy check: "it
-    is an Epic" is the more fundamental reason). An Issue with open native
-    blockers is skipped with the structured `blocked_by` line. Otherwise
-    the Issue is picked and the pickup log carries the explicit priority
-    field: `p0` for urgent Issues, `normal` otherwise.
-
-    `allow_release` controls the release skip: the three
-    ordinary scans skip an `ai-release` Issue (`release_not_claimed`) so
-    a release never competes with an ordinary delivery for the slot; the
-    release fallback scan passes `allow_release=True` and claims it.
-
-    `external_only` (the Issue #842 takeover scan) requires the exact
-    `<!-- orbi:external-pr:N -->` body marker before any other guard: the scan
-    is the one milestone-free query, so a candidate the loose body-text
-    prefilter matched but that carries no marker is skipped with
-    `claim_yield reason=no_external_marker` — claiming it there would let a
-    plain milestone-less Issue bypass the active Milestone's claim scope. Every
-    skip is a structured event; the scan never returns silently for a ticket a
-    human might expect to be claimable.
-
-    A release candidate additionally passes the Milestone completeness gate:
-    while the Milestone still counts any other open Issue (`open_issues > 1`),
-    the release is skipped with the structured `release_milestone_incomplete`
-    line and the Issue stays `ai-ready` for the next tick — a recoverable
-    wait, never `ai-blocked`. A Milestone query that cannot be evaluated
-    skips the release too (`release_milestone_check_failed`): a bad release
-    is irreversible, so the check fails safe and the next tick retries.
-
-    The last guard is the delivery-scene classification itself (Issue
-    #787): the ready scans claim only the fresh-claim family, decided
-    by the same pure `classify` the dispatch layer runs, so a stale
-    index handing over a ticket that no longer carries the queue label
-    is skipped, never claimed into a scene it is no longer in.
-
-    `held` names the deliveries a live co-runner works on: such an Issue is
-    skipped (`claim_yield reason=held_by_live_runner`), the loop's FIRST guard.
-
-    `windows` is the scan's further candidate windows (`issue_scan_windows`,
-    Issue #2488): the next one is read only when the candidates in hand held
-    nothing claimable, so an answer in the first window costs one read.
-
-    `raise_on_read_failure` decides what a failed Milestone read of the
-    release gate MEANS to the caller — `_read_failed`'s single decision: the
-    claim fails safe and skips the release this tick, an OBSERVER of the
-    decision (`orbi status`) re-raises so the failed read is named instead of
-    rendering as an empty queue (Issue #1782).
-    """
-    ready_label = delivery_labels.queue_label(ready_label)
-    for issue in chain(issues, chain.from_iterable(windows or ())):
-        if (repo, int(issue["number"])) in held:
-            event("claim_yield", issue=issue.get("number"), reason="held_by_live_runner")
-            continue
-        if external_only and EXTERNAL_PR_MARKER not in body_markers(
-                issue.get("body")):
-            event("claim_yield", issue=issue.get("number"), reason="no_external_marker")
-            continue
-        if is_epic(issue):
-            event("epic_not_claimed", issue=issue.get("number"), repo=repo)
-            continue
-        if not allow_release and is_release(issue):
-            event("release_not_claimed", issue=issue.get("number"), repo=repo)
-            continue
-        if allow_release and is_release(issue):
-            target_milestone = release_target_milestone(
-                issue, active_milestone,
-            )
-            if target_milestone is not None:
-                try:
-                    open_issues = milestone_open_issue_count(
-                        repo, target_milestone,
-                    )
-                except Exception as exc:
-                    _read_failed(
-                        "release_milestone_check_failed", exc,
-                        raise_on_read_failure,
-                        issue=issue.get("number"), repo=repo,
-                        milestone=target_milestone,
-                    )
-                    return None
-                if open_issues > 1:
-                    event("release_milestone_incomplete", issue=issue.get("number"),
-                          repo=repo, milestone=target_milestone,
-                          open_issues=open_issues)
-                    continue
-        blockers = open_blocker_numbers(issue)
-        if blockers:
-            event("blocked_by", issue=issue.get("number"), repo=repo,
-                  blockers=",".join(str(number) for number in blockers))
-            continue
-        current_labels = label_name_set(issue)
-        if current_labels:
-            scene_value = classify(
-                labels=current_labels, scene=None, pr_state=None,
-                body_markers=body_markers(issue.get("body")),
-                ready_label=ready_label,
-            )
-            if scene_value not in SCAN_CLAIMABLE_SCENES:
-                event(
-                    "claim_yield", issue=issue.get("number"),
-                    reason=f"scene_{scene_value.value}",
-                )
-                continue
-        event("picked", issue=issue.get("number"), repo=repo,
-              priority=issue_priority(issue))
-        return issue
-    return None
-
-
 def _read_failed(
     read: str, exc: Exception, raise_on_read_failure: bool, **fields: object,
 ) -> None:
@@ -528,19 +378,20 @@ def _pick_from_search(
     """Claim from ONE scan query, reading a further window only when needed.
 
     The first window is the single `--limit 200` read this scan always made;
-    `_pick_from_scan` asks for the next one only after a window held nothing
-    claimable (Issue #2488), so a queue its first window answers costs exactly
-    the one read it always cost. A failed read of ANY window raises to
+    `claim_decision.pick_from_scan` asks for the next one only after a
+    window held nothing claimable (Issue #2488), so a queue its first
+    window answers costs exactly the one read it always cost. A failed read of ANY window raises to
     `pick_issue`'s single fail-open, never a silent empty scan.
     """
     windows = issue_scan_windows(
         repo, search=search, json_fields=json_fields, timeout=timeout,
     )
-    return _pick_from_scan(
+    return claim_decision.pick_from_scan(
         next(windows), repo, allow_release=allow_release,
         active_milestone=active_milestone, ready_label=ready_label,
         external_only=external_only, held=held,
         raise_on_read_failure=raise_on_read_failure, windows=windows,
+        read_failed=_read_failed,
     )
 
 
@@ -611,9 +462,9 @@ def _scan_searches(
     # Release fallback: only when no ordinary delivery
     # (p0/bug/plain) is claimable. The query keeps `label:ai-ready` +
     # `label:ai-release` and the same delivery-state exclusions; the Epic
-    # and blockedBy guards still apply via `_pick_from_scan`. Issue
-    # #663: the release candidate also passes the Milestone completeness
-    # gate inside `_pick_from_scan`, so the query fetches `milestone`.
+    # and blockedBy guards still apply via `claim_decision.pick_from_scan`.
+    # Issue #663: the release candidate also passes the Milestone
+    # completeness gate there, so the query fetches `milestone`.
     picked = _pick_from_search(
         repo,
         search=release_fallback_search(active_milestone, dispatch_label),

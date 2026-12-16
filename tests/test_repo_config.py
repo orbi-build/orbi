@@ -487,6 +487,14 @@ def test_read_repo_config_read_failure_fails_open(caplog):
     assert "repo_config_read_failed" in caplog.text
 
 
+def test_read_repo_config_invalid_json_fails_open(caplog):
+    assert repo_config.read_repo_config(
+        "owner/repo",
+        run_command=lambda command, **kwargs: "not json",
+    ) is None
+    assert "repo_config_read_failed" in caplog.text
+
+
 # --- one policy read per tick (Issue #2218) ---------------------------------
 
 def _counting_read(policy_text: str):

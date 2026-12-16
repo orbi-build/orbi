@@ -478,7 +478,8 @@ def _command_output_detail(exc: Exception) -> str:
 
 
 def read_repo_config(repo: str, *, path: str = REPO_CONFIG_PATH,
-                     run_command: Callable[..., str]) -> RepoPolicy | None:
+                     run_command: Callable[..., str],
+                     strict: bool = False) -> RepoPolicy | None:
     """Read `<repo>@<default-branch>` `path` through the contents API.
 
     Returns the validated :class:`RepoPolicy` with the file's blob sha
@@ -505,8 +506,11 @@ def read_repo_config(repo: str, *, path: str = REPO_CONFIG_PATH,
                 "repo_config_read_failed", level=logging.ERROR,
                 repo=repo, path=path, error=exc,
                 detail=_command_output_detail(exc),
-                reason="falling back to the host config",
+                reason=("policy read failed" if strict
+                        else "falling back to the host config"),
             )
+            if strict:
+                raise RepoConfigError(f"{path}: read failed: {exc}") from exc
         return None
     try:
         data = json.loads(raw)
@@ -514,8 +518,11 @@ def read_repo_config(repo: str, *, path: str = REPO_CONFIG_PATH,
         event(
             "repo_config_read_failed", level=logging.WARNING,
             repo=repo, path=path, error=exc,
-            reason="falling back to the host config",
+            reason=("policy read failed" if strict
+                    else "falling back to the host config"),
         )
+        if strict:
+            raise RepoConfigError(f"{path}: invalid JSON: {exc}") from exc
         return None
     if not isinstance(data, dict) or "sha" not in data or "content" not in data:
         # Not a file object (e.g. a directory listing or an empty answer):
@@ -629,7 +636,8 @@ def repository_config_path(config: RunnerConfig, source_repo: str) -> str:
 
 
 def load_repo_policy(config: RunnerConfig,
-                     source_repo: str) -> RepoPolicy | None:
+                     source_repo: str,
+                     *, strict: bool = False) -> RepoPolicy | None:
     """Read and validate one source repo's policy file.
 
     Returns the validated :class:`RepoPolicy` with the file's blob sha
@@ -640,5 +648,5 @@ def load_repo_policy(config: RunnerConfig,
     """
     key = (source_repo, repository_config_path(config, source_repo))
     return tick_reads.once(key, lambda: read_repo_config(
-        source_repo, path=key[1], run_command=run_command,
+        source_repo, path=key[1], run_command=run_command, strict=strict,
     ))

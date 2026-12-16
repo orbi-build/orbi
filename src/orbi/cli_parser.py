@@ -13,7 +13,7 @@ import argparse
 import os
 from pathlib import Path
 
-from orbi import __version__, cli_ticket_command, draft_cli, insights, notify, suggest
+from orbi import __version__, cli_ticket_command, draft_cli, explain, insights, notify, suggest
 
 
 def build_parser(description: str) -> argparse.ArgumentParser:
@@ -45,6 +45,7 @@ def build_parser(description: str) -> argparse.ArgumentParser:
     draft_cli.register_cli(subparsers, common)
     status_parser = subparsers.add_parser(
         "status", parents=[common],
+        description="for why an Issue is not claimed, run `orbi explain <issue>`",
         help="show every active delivery with attributed local activity, "
              "ready queue and recent result per source repo",
     )
@@ -62,6 +63,7 @@ def build_parser(description: str) -> argparse.ArgumentParser:
         help="keep observing: local events every 0.5s, GitHub state every 15s, until Ctrl-C")
     status_flags.add_argument("--json", action="store_true",
         help="print the snapshot as one JSON document")
+    explain.register_cli(subparsers, common)
     session_parser = subparsers.add_parser("session", parents=[common], help="print the live Pi session JSONL path, or follow it like tail -f")
     session_parser.add_argument(
         "--follow", action="store_true",

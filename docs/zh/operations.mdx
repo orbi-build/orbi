@@ -825,6 +825,16 @@ orbi status --config orbi.toml
 orbi status --repo OWNER/REPO --config orbi.toml
 orbi status --repo OWNER/REPO --issue 42 --follow --config orbi.toml
 
+# 只读：说明一次全新领取能否领取某个 Issue，以及它不能的全部原因，
+# 每个原因都带背后的事实；配置多个仓库时用 --repo 选择仓库，--json
+# 打印版本化的 Explain 文档。下面示例的输出为：
+#   issue: acme/shop#47 Restore checkout https://github.com/acme/shop/issues/47 state=open labels=ai-ready
+#   claim: not claimable
+#     outside_active_milestone: milestone=v0.7.90 active=v0.7.91
+#     blocked_by: #2669
+orbi explain 47 --config orbi.toml
+orbi explain 47 --json --config orbi.toml
+
 # 只读部署/健康报告：repo commit、部署目录是否干净
 # （deploy_home: clean / DRIFT）、unit drift、CLI 源码（cli_source:
 # clean / DRIFT + 结构化 cli_source_drift 行）、git transport（配置的
@@ -1160,7 +1170,7 @@ Issue #856：active Milestone 已无 open Issue，却没人开它的 release 票
 release notes 中声明，以便下游自动化有计划地迁移：
 
 - **CLI：**裸 `orbi` tick，以及 `add`、`suggest`、`draft`、`status`、
-  `doctor`、`setup`、`install-units`、`session`、`milestone set`、
+  `explain`、`doctor`、`setup`、`install-units`、`session`、`milestone set`、
   `notify test`、`check`、`insights`、`sync-engine-source` 子命令，另有
   `fix-base`、`split`、`amend` 子命令（每条 arity 为 0 的已登记票内命令
   各一个，Issue #1930），包括 `--config` 和 `ORBI_CONFIG` 环境变量。
