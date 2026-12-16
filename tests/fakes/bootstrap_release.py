@@ -447,6 +447,12 @@ def make_release_race_clones(tmp_path):
     return winner, loser
 
 
+def stub_release_command(monkeypatch, handler):
+    """Route the subprocess seam to `handler` for a release-note test."""
+    monkeypatch.setattr(seam, "run_command", handler)
+    monkeypatch.setattr(seam, "run_command", handler)
+
+
 def make_release_transport(monkeypatch, handler):
     """Route `gh release` calls to `handler`; everything else to the seam.
 
