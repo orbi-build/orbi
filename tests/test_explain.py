@@ -18,14 +18,20 @@ from types import SimpleNamespace
 import pytest
 
 import orbi.claim as claim
+import orbi.claim_race as claim_race
 import orbi.cli as cli
+import orbi.delivery_comment as delivery_comment
 import orbi.delivery_labels as delivery_labels
 import orbi.explain as explain
+import orbi.failure as failure
+import orbi.github as github
 import orbi.pilot_slots as pilot_slots
+import orbi.requeue as requeue
 import orbi.scheduler as scheduler
+import orbi.scene as scene
 from orbi.config import RunnerConfig
 from seam import seam
-from tests.fakes.github import FakeGh
+from tests.fakes.github import FakeGh, install_run_command
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 REPO = "acme/shop"
@@ -38,6 +44,7 @@ def _gh_script() -> str:
 import base64
 import json
 import os
+import re
 import sys
 
 state = json.load(open(os.environ["FAKE_GH_STATE"], encoding="utf-8"))
@@ -81,6 +88,15 @@ if args[0] == "issue" and args[1] == "view":
     print(json.dumps(out))
     sys.exit(0)
 
+if args[0] == "auth" and args[1] == "status":
+    login = state.get("login", "orbi-bot")
+    print(
+        "github.com\\n"
+        f"  ✓ Logged in to github.com account {{login}} (keyring)\\n"
+        "  - Active account: true\\n"
+    )
+    sys.exit(0)
+
 if args[0] == "api":
     path = next(arg for arg in args[1:] if not arg.startswith("--"))
     if "/contents/" in path:
@@ -99,6 +115,37 @@ if args[0] == "api":
             fail("gh: fake milestone read failed")
         print(json.dumps([state.get("milestones", [])]))
         sys.exit(0)
+    collaborators = re.fullmatch(
+        r"repos/[^/]+/[^/]+/collaborators/(.+)/permission", path,
+    )
+    if collaborators:
+        login = collaborators.group(1)
+        if state.get("permission_failure") == login:
+            fail("gh: fake permission read failed")
+        permission = state.get("permissions", {{}}).get(login)
+        if permission is None:
+            fail(f"gh: {{login}} is not a user (HTTP 404)")
+        print(json.dumps({{"permission": permission, "role_name": permission}}))
+        sys.exit(0)
+    if re.fullmatch(r"repos/[^/]+/[^/]+/issues/\\d+/comments", path):
+        if state.get("comments_failure"):
+            fail("gh: fake comment read failed")
+        comments = []
+        for comment in state.get("comments", []):
+            comments.append({{
+                "id": comment.get("id", 1000 + len(comments)),
+                "body": comment.get("body"),
+                "user": comment.get(
+                    "author",
+                    {{"login": comment.get("login", "orbi-bot")}},
+                ),
+                "created_at": comment.get("createdAt"),
+                "author_association": comment.get(
+                    "authorAssociation", "MEMBER"
+                ),
+            }})
+        print(json.dumps([comments]))
+        sys.exit(0)
     fail(f"fake gh: unsupported api path {{path}}")
 
 fail(f"fake gh: unsupported command {{args}}")
@@ -108,7 +155,7 @@ fail(f"fake gh: unsupported command {{args}}")
 def _write_config(tmp_path: Path, *, active: str | None = ACTIVE,
                   repos: tuple[str, ...] = (REPO,)) -> Path:
     checkout = tmp_path / "checkout"
-    (checkout / "prompts").mkdir(parents=True)
+    (checkout / "prompts").mkdir(parents=True, exist_ok=True)
     for name in ("prompt.md", "prompt_review.md"):
         (checkout / "prompts" / name).write_text("prompt", encoding="utf-8")
     lines = [
@@ -395,7 +442,7 @@ def test_explain_lists_every_reason_with_its_facts_in_text_and_json(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     document = json.loads(result.stdout)
-    assert document["version"] == 1
+    assert document["version"] == 2
     assert document["repo"] == REPO
     assert document["issue"]["number"] == 47
     assert document["issue"]["title"] == "Restore checkout"
@@ -843,6 +890,502 @@ def test_render_text_without_url_and_claimable():
         "issue: acme/shop#47 Restore checkout state=open labels=",
         "claim: claimable",
     ]
+
+
+
+# --- delivery attempts (Issue #2690) --------------------------------------
+
+
+def _run_marker(run_id: str) -> str:
+    return f"<!-- orbi:run={run_id} -->"
+
+
+def _attempt_comment(login: str, body: str,
+                     created: str = "2026-12-01T08:00:00Z") -> dict:
+    return {
+        "author": {"login": login},
+        "createdAt": created,
+        "body": body,
+    }
+
+
+def _started_body(run_id: str) -> str:
+    return (
+        f"{_run_marker(run_id)}\n"
+        "<!-- orbi:comment=started -->\n"
+        f"Orbi started Pi: run_id={run_id} priority=normal"
+    )
+
+
+def _failure_body(run_id: str | None, *,
+                  reason: str = "provider_quota") -> str:
+    record = failure.Failure(
+        reason_code=reason, action_code="wait_quota", retry_safe=True,
+        outcome="blocked",
+    )
+    prefix = (
+        f"{_run_marker(run_id)}\n<!-- orbi:comment=failure -->\n"
+        if run_id is not None else ""
+    )
+    return prefix + failure.render(record) + (
+        "\n\nOrbi: blocked — the delivery stopped"
+    )
+
+
+def _requeued_body(run_id: str) -> str:
+    return requeue.comment_body(
+        run_id=run_id, reason="github_transient", language_code="en",
+        status_url=None, issue=47, title="Restore checkout",
+    )
+
+
+def _merged_body(run_id: str, pr_url: str, rounds: int = 2) -> str:
+    return delivery_comment.merged_pr_comment_body(
+        run_id, pr_url, "deadbeef", rounds, 0, 1, "main",
+        "pass, no findings", language_code="en",
+    )
+
+
+def _review_round_body(run_id: str, pr_url: str, round_no: int = 1) -> str:
+    return (
+        f"{_run_marker(run_id)}\n"
+        "<!-- orbi:comment=review-round -->\n"
+        f"Orbi review round {round_no} for PR #51:\n\n"
+        + scene.render(scene.Scene(
+            run_id=run_id, base_branch="main", base_sha="abc123",
+            pr_url=pr_url, review_round=round_no,
+        ))
+    )
+
+
+def _attempt_state(comments: list[dict], *, login: str = "orbi-bot",
+                   permissions: dict[str, str] | None = None) -> dict:
+    state = _issue_state(47, labels=(delivery_labels.READY_LABEL,))
+    state["comments"] = comments
+    state["login"] = login
+    known = {
+        comment["author"]["login"] for comment in comments
+        if isinstance(comment.get("author"), dict)
+    }
+    perms = {account: "write" for account in known}
+    perms.update(permissions or {})
+    state["permissions"] = perms
+    return state
+
+
+def _run_attempts(tmp_path: Path, state: dict, *,
+                  json_output: bool = True) -> tuple[subprocess.CompletedProcess,
+                                                     dict | None]:
+    config = _write_config(tmp_path)
+    args = ("47", "--json") if json_output else ("47",)
+    result = _run_explain(tmp_path, state, args=args, config=config)
+    document = (
+        json.loads(result.stdout)
+        if json_output and result.returncode == 0 else None
+    )
+    return result, document
+
+
+def test_explain_lists_failed_attempt_then_merged_retry(tmp_path):
+    pr_url = f"https://github.com/{REPO}/pull/51"
+    state = _attempt_state([
+        _attempt_comment(
+            "orbi-bot", _started_body("86b57234"),
+            "2026-12-01T08:00:00Z",
+        ),
+        _attempt_comment(
+            "orbi-bot", _failure_body("86b57234"),
+            "2026-12-01T08:05:00Z",
+        ),
+        _attempt_comment(
+            "orbi-bot", _started_body("1c2d3e4f"),
+            "2026-12-01T09:10:00Z",
+        ),
+        _attempt_comment(
+            "orbi-bot", _merged_body("1c2d3e4f", pr_url, rounds=2),
+            "2026-12-01T09:20:00Z",
+        ),
+    ])
+    result, document = _run_attempts(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert document["version"] == 2
+    assert document["attempts"] == [
+        {
+            "by": "orbi-bot", "run_id": "86b57234",
+            "started_at": "2026-12-01T08:00:00Z", "ended": "failed",
+            "reason_code": "provider_quota", "pr_url": None,
+            "review_rounds": None,
+        },
+        {
+            "by": "orbi-bot", "run_id": "1c2d3e4f",
+            "started_at": "2026-12-01T09:10:00Z", "ended": "merged",
+            "reason_code": None, "pr_url": pr_url, "review_rounds": 2,
+        },
+    ]
+    text_result = _run_explain(
+        tmp_path, state, args=("47",), config=_write_config(tmp_path),
+    )
+    assert text_result.returncode == 0, text_result.stderr
+    assert [
+        line for line in text_result.stdout.splitlines()
+        if line.startswith("  attempts:") or line.startswith("    by=")
+    ] == [
+        "  attempts:",
+        "    by=orbi-bot run=86b57234 started=2026-12-01T08:00:00Z "
+        "ended=failed reason=provider_quota",
+        "    by=orbi-bot run=1c2d3e4f started=2026-12-01T09:10:00Z "
+        f"ended=merged pr={pr_url} review_rounds=2",
+    ]
+
+
+def test_explain_requeue_ends_first_attempt_and_merge_ends_second(tmp_path):
+    pr_url = f"https://github.com/{REPO}/pull/52"
+    state = _attempt_state([
+        _attempt_comment(
+            "orbi-bot", _started_body("aaaa1111"),
+            "2026-12-01T08:00:00Z",
+        ),
+        _attempt_comment(
+            "orbi-bot", _requeued_body("aaaa1111"),
+            "2026-12-01T08:01:00Z",
+        ),
+        _attempt_comment(
+            "orbi-bot", _started_body("bbbb2222"),
+            "2026-12-01T08:10:00Z",
+        ),
+        _attempt_comment(
+            "orbi-bot", _merged_body("bbbb2222", pr_url, rounds=1),
+            "2026-12-01T08:20:00Z",
+        ),
+    ])
+    result, document = _run_attempts(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert [(
+        attempt["run_id"], attempt["ended"], attempt["reason_code"],
+        attempt["pr_url"], attempt["review_rounds"],
+    ) for attempt in document["attempts"]] == [
+        ("aaaa1111", "requeued", None, None, None),
+        ("bbbb2222", "merged", None, pr_url, 1),
+    ]
+
+
+def test_explain_two_accounts_racing_shows_the_later_start_yielded(tmp_path):
+    pr_url = f"https://github.com/{REPO}/pull/53"
+    state = _attempt_state([
+        _attempt_comment(
+            "cloud", _started_body("aaaa1111"),
+            "2026-12-01T08:00:00Z",
+        ),
+        _attempt_comment(
+            "selfhosted", _started_body("bbbb2222"),
+            "2026-12-01T08:01:00Z",
+        ),
+        _attempt_comment(
+            "cloud", _merged_body("aaaa1111", pr_url, rounds=1),
+            "2026-12-01T08:10:00Z",
+        ),
+    ])
+    result, document = _run_attempts(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert [(
+        attempt["by"], attempt["run_id"], attempt["ended"],
+    ) for attempt in document["attempts"]] == [
+        ("cloud", "aaaa1111", "merged"),
+        ("selfhosted", "bbbb2222", "yielded"),
+    ]
+
+
+def test_explain_resumed_run_with_edited_started_is_one_attempt(tmp_path):
+    pr_url = f"https://github.com/{REPO}/pull/54"
+    state = _attempt_state([
+        _attempt_comment(
+            "orbi-bot", _started_body("cccc3333"),
+            "2026-12-01T08:00:00Z",
+        ),
+        _attempt_comment(
+            "orbi-bot", _failure_body("cccc3333"),
+            "2026-12-01T08:05:00Z",
+        ),
+        _attempt_comment(
+            "orbi-bot", _review_round_body("cccc3333", pr_url, round_no=1),
+            "2026-12-01T08:40:00Z",
+        ),
+        _attempt_comment(
+            "orbi-bot", _merged_body("cccc3333", pr_url, rounds=2),
+            "2026-12-01T09:00:00Z",
+        ),
+    ])
+    result, document = _run_attempts(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert len(document["attempts"]) == 1
+    assert document["attempts"][0]["run_id"] == "cccc3333"
+    assert document["attempts"][0]["ended"] == "merged"
+    assert document["attempts"][0]["pr_url"] == pr_url
+    assert document["attempts"][0]["review_rounds"] == 2
+
+
+def test_explain_markerless_failure_ends_same_accounts_attempt(tmp_path):
+    state = _attempt_state([
+        _attempt_comment(
+            "orbi-bot", _started_body("dddd4444"),
+            "2026-12-01T08:00:00Z",
+        ),
+        _attempt_comment(
+            "orbi-bot", _failure_body(None),
+            "2026-12-01T08:01:00Z",
+        ),
+    ])
+    result, document = _run_attempts(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert document["attempts"] == [{
+        "by": "orbi-bot", "run_id": "dddd4444",
+        "started_at": "2026-12-01T08:00:00Z", "ended": "failed",
+        "reason_code": "provider_quota", "pr_url": None,
+        "review_rounds": None,
+    }]
+
+
+def test_explain_failed_attempt_keeps_the_pr_from_its_scene(tmp_path):
+    pr_url = f"https://github.com/{REPO}/pull/55"
+    state = _attempt_state([
+        _attempt_comment(
+            "orbi-bot", _started_body("eeee5555"),
+            "2026-12-01T08:00:00Z",
+        ),
+        _attempt_comment(
+            "orbi-bot", _review_round_body("eeee5555", pr_url, round_no=1),
+            "2026-12-01T08:10:00Z",
+        ),
+        _attempt_comment(
+            "orbi-bot", _failure_body("eeee5555", reason="review_budget_exhausted"),
+            "2026-12-01T08:20:00Z",
+        ),
+    ])
+    result, document = _run_attempts(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    attempt = document["attempts"][0]
+    assert attempt["ended"] == "failed"
+    assert attempt["reason_code"] == "review_budget_exhausted"
+    assert attempt["pr_url"] == pr_url
+    assert attempt["review_rounds"] is None
+
+
+def test_explain_ignores_tick_sweep_and_clarification_stop_markers(tmp_path):
+    state = _attempt_state([
+        _attempt_comment(
+            "orbi-bot",
+            f"{_run_marker('aaaa0001')}\nOrbi: open-PR sweep complete",
+            "2026-12-01T08:00:00Z",
+        ),
+        _attempt_comment(
+            "orbi-bot",
+            f"@maintainer\n{_run_marker('bbbb0002')}\n"
+            f"<!-- orbi:clarify-stop:{'a' * 64} -->\n\n"
+            "The ticket needs more detail.",
+            "2026-12-01T08:01:00Z",
+        ),
+    ])
+    result, document = _run_attempts(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert document["attempts"] == []
+
+
+def test_explain_ignores_untrusted_copied_and_fenced_markers(tmp_path):
+    state = _attempt_state(
+        [
+            _attempt_comment(
+                "orbi-bot",
+                f"```\n{_started_body('aaaa9999')}\n```",
+                "2026-12-01T08:00:00Z",
+            ),
+            _attempt_comment(
+                "orbi-bot",
+                f"> {_run_marker('bbbb8888')}\n"
+                "> <!-- orbi:comment=started -->",
+                "2026-12-01T08:01:00Z",
+            ),
+            _attempt_comment(
+                "stranger", _started_body("cccc7777"),
+                "2026-12-01T08:02:00Z",
+            ),
+            _attempt_comment(
+                "orbi-bot", _started_body("dddd6666"),
+                "2026-12-01T08:03:00Z",
+            ),
+        ],
+        permissions={"stranger": "none"},
+    )
+    result, document = _run_attempts(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert [attempt["run_id"] for attempt in document["attempts"]] == [
+        "dddd6666",
+    ]
+    assert document["attempts"][0]["ended"] is None
+
+
+def test_explain_historical_english_headings_are_read(tmp_path):
+    pr_url = f"https://github.com/{REPO}/pull/56"
+    legacy_merged = (
+        f"{_run_marker('eeee1111')}\n"
+        f"Orbi merged PR: {pr_url} (merge_commit=deadbeef "
+        "review_rounds=2 external_commits=0 commits=1 base_branch=main "
+        "run_id=eeee1111)\n"
+        "review: pass, no findings"
+    )
+    state = _attempt_state([
+        _attempt_comment(
+            "orbi-bot",
+            f"{_run_marker('eeee1111')}\n"
+            "Orbi started Pi: run_id=eeee1111 priority=normal",
+            "2026-12-01T08:00:00Z",
+        ),
+        _attempt_comment(
+            "orbi-bot", legacy_merged, "2026-12-01T08:10:00Z",
+        ),
+        _attempt_comment(
+            "orbi-bot",
+            f"{_run_marker('ffff2222')}\nOrbi started Pi: "
+            "run_id=ffff2222 priority=normal",
+            "2026-12-01T09:00:00Z",
+        ),
+        _attempt_comment(
+            "orbi-bot",
+            "<!-- orbi:failure:v1 {\"schema\":1,\"outcome\":\"blocked\","
+            "\"reason_code\":\"provider_quota\","
+            "\"action_code\":\"wait_quota\",\"retry_safe\":true} -->\n\n"
+            "Orbi: blocked — waiting on a human decision",
+            "2026-12-01T09:05:00Z",
+        ),
+    ])
+    result, document = _run_attempts(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert [(
+        attempt["run_id"], attempt["ended"], attempt["reason_code"],
+        attempt["pr_url"], attempt["review_rounds"],
+    ) for attempt in document["attempts"]] == [
+        ("eeee1111", "merged", None, pr_url, 2),
+        ("ffff2222", "failed", "provider_quota", None, None),
+    ]
+
+
+def test_explain_attempt_open_ending_agrees_with_the_claim_race(
+    tmp_path, monkeypatch,
+):
+    fake = FakeGh(REPO)
+    fake.add_issue(47, title="Restore checkout",
+                   labels=(delivery_labels.READY_LABEL,))
+    fake.add_collaborator("cloud", "admin")
+    fake.comment(47, _started_body("aaaa1111"), login="cloud")
+    install_run_command(monkeypatch, fake)
+    comments = github.issue_comments(47, repo=REPO)
+    live = claim_race.other_executor_live_started(
+        comments, repo=REPO, require_trust=True,
+    )
+    assert live is not None
+    assert live["body"] == _started_body("aaaa1111")
+    state = _attempt_state([_attempt_comment(
+        "cloud", _started_body("aaaa1111"),
+        "2026-12-01T08:00:00Z",
+    )])
+    result, document = _run_attempts(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert document["attempts"][0]["ended"] is None
+
+    fake.comment(47, _failure_body("aaaa1111"), login="cloud")
+    comments = github.issue_comments(47, repo=REPO)
+    assert claim_race.other_executor_live_started(
+        comments, repo=REPO, require_trust=True,
+    ) is None
+    closed = [
+        _attempt_comment(
+            "cloud", _started_body("aaaa1111"),
+            "2026-12-01T08:00:00Z",
+        ),
+        _attempt_comment(
+            "cloud", _failure_body("aaaa1111"),
+            "2026-12-01T08:05:00Z",
+        ),
+    ]
+    result, document = _run_attempts(
+        tmp_path, _attempt_state(closed),
+    )
+    assert result.returncode == 0, result.stderr
+    assert document["attempts"][0]["ended"] == "failed"
+
+
+def test_explain_failed_comment_read_ends_with_explain_failed(tmp_path):
+    state = _attempt_state([])
+    state["comments_failure"] = True
+    result, _document = _run_attempts(tmp_path, state)
+    assert result.returncode == 1
+    assert result.stdout == ""
+    assert any(
+        line.startswith(f"explain_failed repo={REPO} issue=47 reason=")
+        for line in result.stderr.splitlines()
+    )
+
+
+def test_explain_reads_comments_once_and_writes_nothing(tmp_path):
+    state = _attempt_state([
+        _attempt_comment(
+            "orbi-bot", _started_body("aaaa1111"),
+            "2026-12-01T08:00:00Z",
+        ),
+        _attempt_comment(
+            "orbi-bot", _failure_body("aaaa1111"),
+            "2026-12-01T08:01:00Z",
+        ),
+    ])
+    result, document = _run_attempts(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert document["attempts"]
+    logged = [
+        json.loads(line)
+        for line in (tmp_path / "gh-log.txt").read_text(
+            encoding="utf-8").splitlines()
+    ]
+    comment_reads = [
+        command for command in logged
+        if command[0] == "api" and command[1].endswith("/issues/47/comments")
+    ]
+    assert len(comment_reads) == 1
+    for command in logged:
+        assert not ({"POST", "PATCH", "PUT", "DELETE"} & set(command)), command
+
+
+def test_render_text_attempt_with_missing_start_time_and_no_ending():
+    document = {
+        "version": 2, "repo": REPO,
+        "issue": {
+            "number": 47, "title": "Restore checkout",
+            "url": "", "state": "open", "labels": [],
+        },
+        "claim": {"claimable": True, "reasons": []},
+        "attempts": [{
+            "by": "orbi-bot", "run_id": "aaaa1111",
+            "started_at": None, "ended": None, "reason_code": None,
+            "pr_url": None, "review_rounds": None,
+        }],
+    }
+    assert explain.render_text(document).splitlines()[-2:] == [
+        "  attempts:",
+        "    by=orbi-bot run=aaaa1111 started=- ended=-",
+    ]
+    document["attempts"][0].update({
+        "ended": "merged",
+        "reason_code": "provider_quota",
+        "pr_url": "https://github.com/acme/shop/pull/51",
+        "review_rounds": 2,
+    })
+    assert explain.render_text(document).splitlines()[-1] == (
+        "    by=orbi-bot run=aaaa1111 started=- ended=merged "
+        "reason=provider_quota pr=https://github.com/acme/shop/pull/51 "
+        "review_rounds=2"
+    )
+    document["attempts"][0].update({"run_id": None, "ended": None})
+    assert explain.render_text(document).splitlines()[-1].startswith(
+        "    by=orbi-bot run=- started=- ended=-",
+    )
 
 
 # --- docs / help surface ---------------------------------------------------
