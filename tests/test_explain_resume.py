@@ -466,6 +466,91 @@ def test_awaiting_merge_resumable_matches_the_deferred_scan(
     assert found is not None and found[0]["number"] == 47
 
 
+def test_awaiting_merge_human_gate_is_still_the_awaiting_scan_answer(
+    tmp_path, monkeypatch,
+):
+    config = _config(tmp_path, human_gate=True)
+    fake = _fake()
+    _issue(fake, (delivery_labels.AWAITING_MERGE_LABEL,))
+    fake.comment(47, _opened_pr_body(), login="maintainer")
+    _add_pr(fake)
+    _worktree(config.repo_dir)
+    _install(monkeypatch, fake, diff="src/app.py")
+    document = _preview(config)
+    assert document["resume"] == {
+        "state": "resumable", "reasons": [],
+        "keep": {"pr_url": PR_URL, "worktree": True},
+    }
+    found = claim.pick_awaiting_merge_delivery(
+        REPO, config.slot_dir, config.max_concurrency,
+        repo_dir=config.repo_dir, hooks=resume_deps(), language_code="en",
+    )
+    assert found is not None and found[0]["number"] == 47
+
+
+def test_closed_implementation_issue_is_not_resumable(tmp_path, monkeypatch):
+    config = _config(tmp_path)
+    fake = _fake()
+    _issue(fake, (delivery_labels.IN_PROGRESS_LABEL,), state="closed")
+    _worktree(config.repo_dir)
+    _install(monkeypatch, fake)
+    document = _preview(config)
+    assert document["resume"] == {
+        "state": "not_resumable",
+        "reasons": [{"code": "closed"}],
+        "keep": {"pr_url": None, "worktree": True},
+    }
+    assert claim.pick_in_progress_issue(
+        REPO, config.slot_dir, config.max_concurrency,
+        repo_dir=config.repo_dir,
+    ) is None
+
+
+def test_closed_opened_pr_issue_is_not_resumable(tmp_path, monkeypatch):
+    config = _config(tmp_path)
+    fake = _fake()
+    _issue(fake, (delivery_labels.PR_OPENED_LABEL,), state="closed")
+    fake.comment(47, _opened_pr_body(), login="maintainer")
+    _add_pr(fake)
+    _install(monkeypatch, fake)
+    document = _preview(config)
+    assert document["resume"]["state"] == "not_resumable"
+    assert document["resume"]["reasons"][0] == {"code": "closed"}
+    assert claim.pick_resumable_delivery(
+        REPO, config.slot_dir, config.max_concurrency,
+        repo_dir=config.repo_dir, hooks=resume_deps(), language_code="en",
+        config=config,
+    ) is None
+
+
+def test_terminal_labels_are_the_scene_without_reading_the_scene(
+    tmp_path, monkeypatch,
+):
+    config = _config(tmp_path)
+    fake = _fake()
+    _issue(fake, (
+        delivery_labels.PR_OPENED_LABEL, delivery_labels.BLOCKED_LABEL,
+    ))
+    fake.comment(
+        47, f"<!-- orbi:run={RUN_ID} -->\n<!-- orbi:scene:v1 {{broken -->",
+        login="maintainer",
+    )
+    _install(monkeypatch, fake)
+    document = _preview(config)
+    assert document["resume"] == {
+        "state": "not_resumable",
+        "reasons": [{"code": "scene_blocked"}],
+        "keep": {"pr_url": None, "worktree": False},
+    }
+    fake2 = _fake()
+    _issue(fake2, (
+        delivery_labels.PR_OPENED_LABEL, delivery_labels.MERGED_LABEL,
+    ))
+    _install(monkeypatch, fake2)
+    document = _preview(config)
+    assert document["resume"]["reasons"] == [{"code": "scene_not_claimable"}]
+
+
 def test_opened_pr_checks_pending_is_waiting(tmp_path, monkeypatch, caplog):
     config = _config(tmp_path)
     fake = _fake()

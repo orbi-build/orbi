@@ -292,19 +292,21 @@ def opened_pr_candidate(
 # applicable reason is listed in this order.
 _REASON_RANK = {
     "held_by_live_runner": 1,
-    "no_local_run_state": 2,
-    "terminally_retained": 2,
-    "other_executor_live": 3,
-    "waiting_for_idle_runner": 5,
-    "checks_pending": 6,
-    "scene_human_review_wait": 7,
-    "scene_pending": 8,
-    "no_valid_run_state": 9,
-    "repo_config_invalid": 10,
-    "scene_invalid": 11,
+    "closed": 2,
+    "no_local_run_state": 3,
+    "terminally_retained": 3,
+    "other_executor_live": 4,
+    "waiting_for_idle_runner": 6,
+    "checks_pending": 7,
+    "scene_human_review_wait": 8,
+    "scene_pending": 9,
+    "no_valid_run_state": 10,
+    "repo_config_invalid": 11,
+    "scene_invalid": 12,
 }
 _STATE_FOR_CODE = {
     "held_by_live_runner": "running",
+    "closed": "not_resumable",
     "no_local_run_state": "not_resumable",
     "terminally_retained": "not_resumable",
     "other_executor_live": "not_resumable",
@@ -322,7 +324,7 @@ def _reason_rank(reason: dict) -> int:
     code = reason["code"]
     if code in _REASON_RANK:
         return _REASON_RANK[code]
-    return 4  # a scene_<scene> skip reason
+    return 5  # a scene_<scene> skip reason
 
 
 def _state_for(reason: dict) -> str:
@@ -382,6 +384,17 @@ def _opened_pr_reasons(
             "by": live_run.account,
             "run": run_marker_id(live_run.comment.get("body")),
         })
+    # Both opened-PR scans query open, unblocked, unmerged Issues: a
+    # terminal label set is no scan's candidate whatever the scene says,
+    # so its scene is the label classification (never the scene repair).
+    if labels & {
+        delivery_labels.BLOCKED_LABEL, delivery_labels.MERGED_LABEL,
+    }:
+        label_scene = classify(
+            labels=labels, scene=None, pr_state=None, body_markers=markers,
+        )
+        reasons.append({"code": f"scene_{label_scene.value}"})
+        return reasons, pr_url
     found = None
     parse_error = None
     try:
@@ -443,9 +456,13 @@ def _opened_pr_reasons(
         if found_scene is not DeliveryScene.RESUME_REVIEW:
             reasons.append({"code": f"scene_{found_scene.value}"})
             return reasons, pr_url
-    if human_review_gate.wait_holds(
-        config, repo, issue, found, publish=False,
-    ):
+    # The awaiting-merge scan carries no host config, so it never asks
+    # the gate; an Issue carrying that label is still selected by it when
+    # it is the only candidate.
+    if (delivery_labels.AWAITING_MERGE_LABEL not in labels
+            and human_review_gate.wait_holds(
+                config, repo, issue, found, publish=False,
+            )):
         reasons.append({"code": "scene_human_review_wait"})
         return reasons, pr_url
     if review_wait.pending_checks(found, repo) is not None:
@@ -491,6 +508,11 @@ def preview_resume(
         {"code": "held_by_live_runner", "slot": slot.index}
         for slot in held_slots if slot.repo == repo and slot.issue == number
     ]
+    # Every scan reads open Issues only: a closed Issue still carrying a
+    # delivery label is never resumed.
+    state = issue.get("state")
+    if isinstance(state, str) and state.lower() == "closed":
+        reasons.append({"code": "closed"})
     other_slots = [
         slot for slot in held_slots
         if not (slot.repo == repo and slot.issue == number)

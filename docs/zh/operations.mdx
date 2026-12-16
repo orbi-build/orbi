@@ -858,6 +858,8 @@ orbi status --repo OWNER/REPO --issue 42 --follow --config orbi.toml
 #     resume: waiting
 #       waiting_for_idle_runner: slot=2
 #     keep: worktree=present pr=-
+# 已关闭的 Issue 永远不会被恢复：仍带交付标签的已关闭 Issue 会打印
+# resume: not_resumable，原因为 closed。
 # 当 Issue 有交付尝试时，文本视图还会打印 attempts 小节（每次尝试一行
 # 缩进，从旧到新）：
 #   attempts:

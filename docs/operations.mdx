@@ -992,6 +992,8 @@ orbi status --repo OWNER/REPO --issue 42 --follow --config orbi.toml
 #     resume: waiting
 #       waiting_for_idle_runner: slot=2
 #     keep: worktree=present pr=-
+# A closed Issue is never resumed: a closed Issue still labelled in delivery
+# prints resume: not_resumable with the closed reason.
 # When the Issue has delivery attempts, the text view adds the attempts
 # section (one indented line per attempt, oldest first):
 #   attempts:
