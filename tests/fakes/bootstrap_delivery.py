@@ -20,6 +20,7 @@ from unittest.mock import Mock
 import pytest
 
 import orbi.failure_report as failure_report
+import orbi.pi_session as pi_session
 import orbi.runner as runner
 import orbi.review_merge as review_merge
 import orbi.gitops as gitops
@@ -665,6 +666,50 @@ def install_deliver_pr_create_seam(monkeypatch, worktree) -> list:
 
     monkeypatch.setattr(seam, "run_command", fake_run)
     return created
+
+
+def install_restart_resume_seam(
+    monkeypatch, fake, *, worktree: Path, branch: str,
+    base_sha: str = "abc123def456", fresh_run_id: str = "ffffeeee",
+    git_status: str = "",
+) -> dict:
+    """Wire one in-flight `process_issue` resume over `fake` (a FakeGh).
+
+    The scene lives here, in the excluded fakes package, because the patch
+    ratchet counts a new seam patch per test (Issue #789) — the scene is
+    scaffolding, the test asserts the behavior. Git probes answer the
+    resumed worktree's branch and uncommitted changes; `gh` argv goes to
+    `fake`. Returns the captured `resume_contexts` and `delivered` calls
+    (Issue #2694).
+    """
+    seen: dict = {"resume_contexts": [], "delivered": []}
+
+    def fake_run(command, **kwargs):
+        if command[:1] == ["git"]:
+            if command_is(command, "git", "status", "--porcelain"):
+                return git_status
+            if command_is(command, "git", "branch", "--show-current"):
+                return branch
+            return ""
+        return fake(command, **kwargs)
+
+    def fake_deliver(*args, **kwargs):
+        seen["delivered"].append(args)
+        return f"https://github.com/{fake.repo}/pull/4"
+
+    monkeypatch.setattr(seam, "run_command", fake_run)
+    monkeypatch.setattr(seam, "edit_issue", lambda *a, **k: None)
+    monkeypatch.setattr(seam, "freeze_base", lambda *a, **k: base_sha)
+    monkeypatch.setattr(seam, "new_run_id", lambda: fresh_run_id)
+    monkeypatch.setattr(seam, "create_worktree", lambda *a, **k: worktree)
+    monkeypatch.setattr(
+        pi_session, "run_pi",
+        lambda *args, **kwargs: seen["resume_contexts"].append(
+            kwargs.get("resume_context"),
+        ) or "done",
+    )
+    monkeypatch.setattr(runner, "deliver_pr", fake_deliver)
+    return seen
 
 
 # --- Issue #256: Runner-owned runtime state isolation ----------------------

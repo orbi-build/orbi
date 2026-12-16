@@ -27,7 +27,9 @@ from tests.fakes.gitops import remote_head_answer
 from tests.test_progress_wiring import make_fake_gh
 
 from seam import seam
+from tests.fakes import bootstrap_delivery as bootstrap_fakes
 from tests.fakes.bootstrap_delivery import make_session_jsonl
+from tests.fakes.github import FakeGh
 from tests.test_bootstrap_runner_outcome import _gh_api
 
 
@@ -1038,31 +1040,9 @@ def test_process_issue_resumes_unmarked_run_beside_retained_terminal_scene(
     """Issue #2694: the dispatch's shared lookup ignores A's retained
     failed attempt even though its start stamp is newer, and resumes the
     local interrupted run's own run id and worktree."""
-    gh_calls, posted = make_fake_gh(monkeypatch, in_progress=True)
     branch = "orbi/owner.invalid-repo-backlog-issue-4"
-    comment_bodies = []
-
-    def fake_run(command, **kwargs):
-        gh_calls.append(command)
-        if command[:2] == ["gh", "api"]:
-            return _gh_api(command, posted)
-        if command[:3] == ["gh", "issue", "view"]:
-            return json.dumps({"labels": [{"name": "ai-in-progress"}]})
-        if command[:3] == ["gh", "issue", "comment"]:
-            comment_bodies.append(command[-1])
-            return ""
-        if command[:3] == ["git", "status", "--porcelain"]:
-            return "?? new-change.txt\n"
-        if command[:3] == ["git", "branch", "--show-current"]:
-            return branch
-        return ""
-
-    monkeypatch.setattr(seam, "run_command", fake_run)
-    monkeypatch.setattr(seam, "edit_issue", lambda *a, **k: None)
-    monkeypatch.setattr(
-        seam, "freeze_base", lambda repo_dir, base_branch: "abc123def456",
-    )
-    monkeypatch.setattr(seam, "new_run_id", lambda: "ffffeeee")
+    fake = FakeGh("owner.invalid/repo-backlog", login="selfhosted")
+    fake.add_issue(4, labels=("ai-in-progress",))
 
     worktrees = tmp_path / ".worktrees"
     old = worktrees / "orbi-owner.invalid-repo-backlog-issue-4-ffffffff"
@@ -1082,17 +1062,9 @@ def test_process_issue_resumes_unmarked_run_beside_retained_terminal_scene(
     ))
     (new / "new-change.txt").write_text("interrupted\n", encoding="utf-8")
 
-    resume_contexts = []
-    monkeypatch.setattr(
-        pi_session, "run_pi",
-        lambda *args, **kwargs: resume_contexts.append(
-            kwargs.get("resume_context"),
-        ) or "done",
-    )
-    monkeypatch.setattr(
-        runner, "deliver_pr",
-        lambda *args, **kwargs:
-        "https://github.com/orbi-build/orbi/pull/4",
+    seen = bootstrap_fakes.install_restart_resume_seam(
+        monkeypatch, fake, worktree=new, branch=branch,
+        git_status="?? new-change.txt\n",
     )
     with caplog.at_level("INFO"):
         runner.process_issue(
@@ -1106,9 +1078,10 @@ def test_process_issue_resumes_unmarked_run_beside_retained_terminal_scene(
     assert "resuming_run" in caplog.text
     assert "run_id=bbbb2222" in caplog.text
     assert "run_id=ffffffff" not in caplog.text
+    comment_bodies = [c["body"] for c in fake.issues[4]["comments"]]
     assert comment_bodies
     assert all("ffffffff" not in body for body in comment_bodies)
-    assert len(resume_contexts) == 1
-    assert "new-change.txt" in resume_contexts[0]
-    assert "old-change.txt" not in resume_contexts[0]
+    assert len(seen["resume_contexts"]) == 1
+    assert "new-change.txt" in seen["resume_contexts"][0]
+    assert "old-change.txt" not in seen["resume_contexts"][0]
     assert (old / "old-change.txt").read_text() == "retained\n"
