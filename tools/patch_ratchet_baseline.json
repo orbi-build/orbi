@@ -1,5 +1,5 @@
 {
-  "boundary_total": 1299,
+  "boundary_total": 1303,
   "command_shape_asserts": 432,
   "internal_total": 1597,
   "monkeypatch_setattr_runner": 104,
@@ -45,9 +45,9 @@
     "runner_health": 13,
     "runner_seam": 33,
     "runner_source": 6,
-    "scheduler": 17,
+    "scheduler": 18,
     "script": 6,
-    "seam": 1856,
+    "seam": 1859,
     "session_command": 3,
     "setup_checks": 5,
     "setup_config": 2,

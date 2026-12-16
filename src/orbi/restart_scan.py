@@ -13,8 +13,9 @@ proof a run was started here — `worktree_resume_scene` is its one lookup, and
 `runner.process_issue` resumes in the scene it returns.
 
 The scene sets below are the second shared piece: `SCAN_CLAIMABLE_SCENES` is
-what a scan of the claim may hand to the dispatch (`claim._pick_from_scan`
-for the ready scans, this restart scan for the in-flight ones).
+what a scan of the claim may hand to the dispatch
+(`claim_decision.pick_from_scan` for the ready scans, this restart scan for
+the in-flight ones).
 """
 from __future__ import annotations
 

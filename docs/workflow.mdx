@@ -1177,8 +1177,8 @@ DAG, no priority numbers, no separate queues:
 - **Release task**: an `ai-ready` Issue additionally marked with the
   `ai-release` label (Issue #98). It is NOT a development task. The three
   ordinary scans skip it with `release_not_claimed`; only the release fallback
-  scan uses `allow_release=True`. Before claiming it, `_pick_from_scan` applies
-  the Milestone completeness gate: while its Milestone has any other open
+  scan uses `allow_release=True`. Before claiming it,
+  `claim_decision.pick_from_scan` applies the Milestone completeness gate: while its Milestone has any other open
   Issue (`open_issues > 1`), the Runner records
   `release_milestone_incomplete`, leaves the release `ai-ready`, and retries on
   a later tick. This is a recoverable wait, never `ai-blocked`. A Milestone

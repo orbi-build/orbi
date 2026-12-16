@@ -1,0 +1,228 @@
+"""`orbi explain <issue>`: whether a fresh claim could take one Issue.
+
+The answer is the claim's own decision: the query-level exclusions and
+per-Issue guards come from `orbi.claim_decision`, the active Milestone and
+queue label from `effective_config.resolve_repo_context`, and the slot
+holder from the same `pilot_slots.slot_states` observation `orbi status`
+reads (#2669). Every reason that applies is listed in the documented order.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+
+from orbi import (
+    claim_decision, delivery_labels, effective_config, failure, github,
+    pilot_slots, pi_activity, release, status_observe,
+)
+from orbi import config as config_domain
+from orbi.delivery_labels import label_name_set
+from orbi.journal import redact_secrets
+
+EXPLAIN_VERSION = 1  # bumped whenever this document's shape changes.
+ISSUE_FIELDS = "number,title,url,state,labels,milestone,blockedBy,body"
+READ_TIMEOUT_SECONDS = 30
+
+
+def _positive_int(text: str) -> int:
+    """argparse type for the positional Issue number (argument error if not)."""
+    try:
+        value = int(text)
+    except ValueError:
+        value = None
+    if value is None or value < 1:
+        raise argparse.ArgumentTypeError(
+            f"{text!r} is not a positive integer"
+        )
+    return value
+
+
+def register_cli(subparsers, common) -> None:
+    """Register `orbi explain <issue>`."""
+    parser = subparsers.add_parser(
+        "explain", parents=[common],
+        help="say whether a fresh claim could take one Issue and every "
+             "reason it cannot",
+    )
+    parser.add_argument(
+        "issue", type=_positive_int,
+        help="the Issue number, like `gh issue view 47`",
+    )
+    parser.add_argument(
+        "--repo", default=None,
+        help="the Issue's configured source repository (required when "
+             "several repositories are configured)",
+    )
+    parser.add_argument(
+        "--json", action="store_true",
+        help="print the explanation as one JSON document",
+    )
+
+
+def _live_slot_holding(
+    config: config_domain.RunnerConfig, repo: str, number: int,
+) -> int | None:
+    """The slot number holding this Issue, read like #2669 reads slots."""
+    if config.slot_dir is None:
+        return None
+    for slot in pilot_slots.slot_states(
+        config.slot_dir, config.max_concurrency,
+    ):
+        if slot.held and slot.repo == repo and slot.issue == number:
+            return slot.index
+    return None
+
+
+def _claim_reasons(
+    issue: dict, delivery: status_observe.Delivery, *, repo: str,
+    active_milestone: str | None, queue_label: str,
+    config: config_domain.RunnerConfig,
+) -> list[dict]:
+    """Every reason the claim cannot take this Issue, in table order."""
+    reasons: list[dict] = []
+    labels = label_name_set(issue)
+    if delivery.state != "open":
+        reasons.append({"code": "closed"})
+    if queue_label not in labels:
+        not_queued = {"code": "not_queued", "queue": queue_label}
+        if delivery_labels.NEEDS_DETAIL_LABEL in labels:
+            not_queued["needs_detail"] = delivery_labels.NEEDS_DETAIL_LABEL
+        reasons.append(not_queued)
+    delivery_label = claim_decision.delivery_label_present(issue)
+    if delivery_label is not None:
+        reasons.append({"code": "in_delivery", "label": delivery_label})
+    issue_milestone = release.release_target_milestone(issue, None)
+    if (
+        active_milestone
+        and issue_milestone != active_milestone
+        and not claim_decision.external_takeover_candidate(issue)
+    ):
+        reasons.append({
+            "code": "outside_active_milestone",
+            "milestone": issue_milestone,
+            "active": active_milestone,
+        })
+    slot = _live_slot_holding(config, repo, delivery.number)
+    if slot is not None:
+        reasons.append({"code": "held_by_live_runner", "slot": slot})
+    if claim_decision.is_epic(issue):
+        reasons.append({"code": "epic_not_claimed"})
+    if claim_decision.is_release(issue):
+        gate = claim_decision.read_release_milestone(
+            issue, repo, active_milestone,
+        )
+        if gate is not None and gate.incomplete:
+            reasons.append({
+                "code": "release_milestone_incomplete",
+                "milestone": gate.milestone,
+                "open_issues": gate.open_issues,
+            })
+    blockers = github.open_blocker_numbers(issue)
+    if blockers:
+        reasons.append({"code": "blocked_by", "issues": blockers})
+    return reasons
+
+
+def explain_issue(
+    config: config_domain.RunnerConfig, repo: str, number: int,
+) -> dict:
+    """Build one Issue's explanation document (the public JSON shape)."""
+    active_milestone, queue_label, _policy = (
+        effective_config.resolve_repo_context(
+            config, repo, config.active_milestone, strict_policy=True,
+        )
+    )
+    issue = github.issue_view(
+        number, ISSUE_FIELDS, repo=repo, timeout=READ_TIMEOUT_SECONDS,
+    )
+    delivery = status_observe.delivery_from_issue(repo, issue)
+    reasons = _claim_reasons(
+        issue, delivery, repo=repo, active_milestone=active_milestone,
+        queue_label=queue_label, config=config,
+    )
+    return {
+        "version": EXPLAIN_VERSION,
+        "repo": repo,
+        "issue": {
+            "number": delivery.number,
+            "title": delivery.title,
+            "url": delivery.url,
+            "state": delivery.state,
+            "labels": list(delivery.labels),
+        },
+        "claim": {"claimable": not reasons, "reasons": reasons},
+    }
+
+
+def _format_value(value: object) -> str:
+    return "null" if value is None else str(value)
+
+
+def _format_reason(reason: dict) -> str:
+    code = reason["code"]
+    if code == "blocked_by":
+        detail = ", ".join(f"#{number}" for number in reason["issues"])
+    else:
+        detail = " ".join(
+            f"{key}={_format_value(value)}"
+            for key, value in reason.items()
+            if key != "code"
+        )
+    return f"  {code}: {detail}" if detail else f"  {code}"
+
+
+def render_text(document: dict) -> str:
+    """Render the text view from the same explanation document."""
+    issue = document["issue"]
+    line = (
+        f"issue: {document['repo']}#{issue['number']} {issue['title']}"
+    )
+    if issue["url"]:
+        line += f" {issue['url']}"
+    line += (
+        f" state={issue['state']} labels={','.join(issue['labels'])}"
+    )
+    lines = [line]
+    claim = document["claim"]
+    if claim["claimable"]:
+        lines.append("claim: claimable")
+        return "\n".join(lines)
+    lines.append("claim: not claimable")
+    lines.extend(_format_reason(reason) for reason in claim["reasons"])
+    return "\n".join(lines)
+
+
+def _safe_reason(exc: BaseException) -> str:
+    stderr = getattr(exc, "stderr", None)
+    detail = (
+        stderr.strip()
+        if isinstance(stderr, str) and stderr.strip()
+        else failure.failure_detail(exc)
+    )
+    return (
+        pi_activity.sanitize(redact_secrets(detail))
+        or exc.__class__.__name__
+    )
+
+
+def command_explain(config, args, parser) -> int:
+    """Run `orbi explain <issue>` (argument errors exit before any read)."""
+    try:
+        scope = status_observe.parse_scope(
+            config.source_repos, args.repo, args.issue,
+        )
+    except status_observe.StatusSelectorError as exc:
+        parser.error(str(exc))
+    repo = scope.repos[0]
+    try:
+        document = explain_issue(config, repo, scope.issue)
+    except status_observe.READ_ERRORS as exc:
+        print(
+            f"explain_failed repo={repo} issue={scope.issue} "
+            f"reason={_safe_reason(exc)}",
+            file=sys.stderr,
+        )
+        return 1
+    print(json.dumps(document) if args.json else render_text(document))
+    return 0

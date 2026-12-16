@@ -20,6 +20,7 @@ from orbi import (
     config as config_domain,
     draft_cli,
     engine_source,
+    explain,
     insights,
     notify,
     pilot_setup,
@@ -62,9 +63,7 @@ Describe the observable result the user should get.
 
 # The read-only commands may resolve a missing default config from the
 # installed units; a mutating command never does.
-READ_ONLY_COMMANDS = frozenset(
-    {"status", "doctor", "session", "check", "insights"},
-)
+READ_ONLY_COMMANDS = frozenset({"status", "explain", "doctor", "session", "check", "insights"})
 
 # The registered ticket commands (`orbi fix-base`, ...) are GitHub-only
 # actions like the maintenance ones: no model call, so the same rule
@@ -345,6 +344,7 @@ COMMAND_HANDLERS = {
     "suggest": command_suggest,
     "draft": command_draft,
     "status": command_status,
+    "explain": explain.command_explain,
     "session": command_session,
     "install-units": command_install_units,
     "sync-engine-source": command_sync_engine_source,
