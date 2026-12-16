@@ -9,6 +9,7 @@ removing or renaming a field fails here until the docs change with it.
 import logging
 import re
 import subprocess
+import types
 from pathlib import Path
 
 import pytest
@@ -47,9 +48,11 @@ def _event_rows(page: Path) -> dict[str, str]:
     while not lines[index].startswith("| Event |") and not lines[index].startswith("| 事件 |"):
         index += 1
     rows: dict[str, str] = {}
-    for line in lines[index + 2:]:
-        if not line.startswith("|"):
-            break
+    block = re.match(
+        r"((?:\|.*\n)+)", "\n".join(lines[index + 2:]) + "\n",
+    )
+    assert block is not None
+    for line in block.group(1).splitlines():
         cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
         event = cells[0].strip("`")
         if event in LIFECYCLE_EVENTS:
@@ -155,6 +158,25 @@ def _assert_run_end(
         assert "run" not in fields
     else:
         assert fields["run"] == expected_prefix
+
+
+def test_lines_ignores_low_and_unprefixed_records():
+    records = [
+        logging.LogRecord(
+            "orbi.bootstrap", logging.DEBUG, __file__, 1, "ignored", (), None,
+        ),
+        logging.LogRecord(
+            "orbi.bootstrap", logging.INFO, __file__, 1,
+            "[aa11bb22] activity issue=o/r#1", (), None,
+        ),
+        logging.LogRecord(
+            "orbi.bootstrap", logging.INFO, __file__, 1, "plain message",
+            (), None,
+        ),
+    ]
+    assert _lines(types.SimpleNamespace(records=records), "activity") == [
+        ("aa11bb22", {"issue": "o/r#1"}),
+    ]
 
 
 def test_picked_and_following_run_start_prefix_rule(monkeypatch, tmp_path, caplog):
@@ -366,16 +388,14 @@ def test_run_end_release_documented_fields(monkeypatch, caplog):
     with caplog.at_level(logging.INFO, logger="orbi.bootstrap"):
         _state, url = process_release(monkeypatch)
     assert url == "https://github.com/o/r/releases/tag/v0.3.0"
-    documented = _docs_contract()["run_end"]["release"]
-    lines = _lines(caplog, "run_end")
-    assert len(lines) == 1
-    prefix, fields = lines[0]
-    _assert_fields("release", prefix, fields, documented, "a1b2c3d4")
-    assert fields == {
-        "issue": "99",
-        "result": "release_success",
-        "tag": "v0.3.0",
-        "url": url,
-        "elapsed": fields["elapsed"],
-    }
-    assert re.fullmatch(r"\d+\.\ds", fields["elapsed"])
+    _assert_run_end(
+        caplog, "release", expected_prefix="a1b2c3d4",
+        expected_fields={
+            "issue": "99",
+            "result": "release_success",
+            "tag": "v0.3.0",
+            "url": url,
+        },
+    )
+    elapsed = _lines(caplog, "run_end")[0][1]["elapsed"]
+    assert re.fullmatch(r"\d+\.\ds", elapsed)
