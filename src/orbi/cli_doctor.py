@@ -203,8 +203,8 @@ def doctor_report(config: config_domain.RunnerConfig, installed_dir: Path | None
     provider = pilot_setup.model_provider_status(config)
     if provider["state"] == "ok":
         lines.append(
-            f"model_provider: ok provider={provider['provider']} "
-            f"model={provider['model']} key={provider['key']}"
+            "model_provider: ok "
+            + pilot_setup.model_provider_status_fields(provider)
         )
     else:
         lines.append(

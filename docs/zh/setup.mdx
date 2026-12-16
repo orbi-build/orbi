@@ -180,9 +180,13 @@ false)`）。Linux 上随后有一行 `linger=`：linger 已开时是
 `linger=enabled user=<user>`，本次运行刚开启的还带
 `action=enable-linger`；`loginctl` 拒绝时是 `linger=off ...
 reason="..." fix="sudo loginctl enable-linger <user>"`，这是 warning，
-不改变退出码。`model_provider=NOT CONFIGURED`
-是 warning，从不改变 setup 退出码；下一行的 `model_provider_guide` 会
-告诉你在哪里配置。`migrated=true` 表示 setup 把处于相反
+不改变退出码。未设置 `pi_providers`（Pi 自己的 provider）时，该行是
+`model_provider=ok source=pi provider=<id or -> model=<id or -> auth=unverified`
+（`pi_provider`/`pi_model` 可以省略，未设置时显示 `-`）；Orbi 不验证
+Pi 的凭据，由 Pi 自己的 `pi auth check --provider <provider-id>` 验证。
+`pi_providers` 部署报告 `model_provider=ok provider=... model=... key=...`；
+`model_provider=NOT CONFIGURED` 是 warning，从不改变 setup 退出码；
+下一行的 `model_provider_guide` 会告诉你在哪里配置。`migrated=true` 表示 setup 把处于相反
 传输的 `origin` 改写成了配置传输的 URL（重跑后报告 `migrated=false`）；
 `ssh_reachable` 是 SSH `git ls-remote` 探测结果（https 模式下为 `-`——
 不做 SSH 探测），`transport_reachable` 是当前生效传输的探测结果

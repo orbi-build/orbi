@@ -129,6 +129,33 @@ CHECK_FAILURES = [
 ]
 
 
+@pytest.mark.parametrize(("selection", "expected"), [
+        ("", "provider=- model=-"),
+        ('pi_provider = "openai"\npi_model = "gpt"\n',
+         "provider=openai model=gpt"),
+    ])
+def test_check_path_a_provider_line_is_byte_identical(
+    tmp_path, monkeypatch, capsys, selection, expected,
+):
+    home = make_world(tmp_path)
+    config_path = tmp_path / "run" / "orbi.toml"
+    config_path.write_text(
+        f'source_repos = ["{REPO}"]\n'
+        f'deploy_home = "{home}"\n' + selection,
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(cli_commands, "run_command", check_run_factory({}))
+    assert cli.main(["check", "--config", str(config_path)]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    lines = captured.out.splitlines()
+    assert lines[-2] == (
+        f"check=model_provider ok source=pi {expected} auth=unverified"
+    )
+    assert lines[-1] == "prerequisites=ok checks=12"
+    assert "NOT CONFIGURED" not in captured.out
+
+
 @pytest.mark.parametrize(("state", "expected"), CHECK_FAILURES)
 def test_check_failure_lines_are_byte_identical(
     tmp_path, monkeypatch, capsys, state, expected,
@@ -195,12 +222,7 @@ def test_setup_result_lines_are_byte_identical(tmp_path):
         "remote_url=git@github.com:owner.invalid/repo.git protocol=ssh migrated=false "
         "ssh_reachable=true transport_reachable=true "
         "worktrees_exclude_added=true",
-        "model_provider=NOT CONFIGURED \u2014 edit orbi.toml "
-        "(pi_providers/pi_provider/pi_model), fill "
-        f"{repo / '.orbi' / 'pi-providers.json'} and put the key in "
-        f"{repo / '.orbi' / 'env'} (PROVIDER_API_KEY)",
-        "model_provider_guide=See https://docs.orbi.build/getting-started"
-        "#4-configure-the-model-provider",
+        "model_provider=ok source=pi provider=- model=- auth=unverified",
     ]
 
 

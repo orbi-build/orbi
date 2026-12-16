@@ -2660,6 +2660,25 @@ def test_model_provider_status_reports_literal_key_as_set(tmp_path):
     assert result["key"] == "literal=set"
 
 
+@pytest.mark.parametrize(("provider", "model", "expected_provider", "expected_model"), [
+    (None, None, "-", "-"),
+    ("openai", "gpt", "openai", "gpt"),
+])
+def test_model_provider_status_path_a_uses_pis_own_providers(
+    tmp_path, provider, model, expected_provider, expected_model,
+):
+    result = pilot_setup.model_provider_status(config_domain.RunnerConfig(
+        deploy_home=tmp_path, pi_provider=provider, pi_model=model,
+    ))
+    assert result == {
+        "state": "ok",
+        "source": "pi",
+        "provider": expected_provider,
+        "model": expected_model,
+        "auth": "unverified",
+    }
+
+
 def test_scaffold_model_config_does_not_append_existing_key(tmp_path):
     env = tmp_path / ".orbi" / "env"
     env.parent.mkdir()
@@ -2676,3 +2695,23 @@ def test_format_setup_reports_configured_model_provider(tmp_path):
         "key": "OPENAI_API_KEY=set",
     }
     assert "model_provider=ok provider=openai model=gpt key=OPENAI_API_KEY=set" in pilot_setup.format_setup(result)
+
+
+@pytest.mark.parametrize(("provider", "model"), [
+    (None, None), ("openai", "gpt"),
+])
+def test_format_setup_reports_path_a_model_provider(tmp_path, provider, model):
+    result = sample_result()
+    result["model_provider"] = {
+        "state": "ok", "source": "pi",
+        "provider": provider or "-", "model": model or "-",
+        "auth": "unverified",
+    }
+    lines = pilot_setup.format_setup(result)
+    expected = (
+        f"model_provider=ok source=pi provider={provider or '-'} "
+        f"model={model or '-'} auth=unverified"
+    )
+    assert expected in lines
+    assert not any("NOT CONFIGURED" in line for line in lines)
+    assert not any(line.startswith("model_provider_guide=") for line in lines)

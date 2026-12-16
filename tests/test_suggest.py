@@ -1406,6 +1406,8 @@ def test_setup_runs_the_real_run_setup_and_prints_the_hint(
     ]) == 0
     out = capsys.readouterr().out
     assert "setup=ok" in out
+    assert "model_provider=ok source=pi provider=- model=- auth=unverified" in out
+    assert "model_provider=NOT CONFIGURED" not in out
     assert (
         "Run 'orbi suggest --repo owner.invalid/repo' to get three suggested Issues."
         in out
@@ -1493,8 +1495,20 @@ def test_suggest_fails_fast_when_a_gh_command_fails(
     assert "command=-" not in failure
 
 
-def test_setup_offer_is_silent_without_a_provider(tmp_path, monkeypatch):
-    world = _world(tmp_path, monkeypatch)  # provider NOT configured
+def test_setup_offer_is_silent_with_an_incomplete_path_b_provider(
+    tmp_path, monkeypatch,
+):
+    world = _world(tmp_path, monkeypatch)
+    providers = world.deploy / "providers.json"
+    providers.write_text(
+        json.dumps({"providers": {"openai": {"apiKey": "local"}}}),
+        encoding="utf-8",
+    )
+    world.config_path.write_text(
+        world.config_path.read_text(encoding="utf-8")
+        + f'pi_providers = "{providers}"\n',
+        encoding="utf-8",
+    )
     stub = PiStub(_answer_json())
     monkeypatch.setattr(seam, "stream_pi", stub)
     code, asked, out = _offer(world, _loaded(world), tty=True, answers=[])
@@ -1502,6 +1516,29 @@ def test_setup_offer_is_silent_without_a_provider(tmp_path, monkeypatch):
     assert asked == []
     assert out.text == ""
     assert world.recorder.commands == []
+    assert stub.calls == []
+
+
+@pytest.mark.parametrize("selection", [
+    "",
+    'pi_provider = "openai"\npi_model = "m"\n',
+])
+def test_setup_offer_asks_for_a_path_a_deployment(
+    tmp_path, monkeypatch, selection,
+):
+    world = _world(tmp_path, monkeypatch)  # no pi_providers: Path A
+    if selection:
+        world.config_path.write_text(
+            world.config_path.read_text(encoding="utf-8") + selection,
+            encoding="utf-8",
+        )
+    stub = PiStub(_answer_json())
+    monkeypatch.setattr(seam, "stream_pi", stub)
+    code, asked, _out = _offer(
+        world, _loaded(world), tty=True, answers=["n"],
+    )
+    assert code == 0
+    assert asked == ["Scan o/r and suggest three Issues to deliver? [Y/n] "]
     assert stub.calls == []
 
 

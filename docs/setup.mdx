@@ -219,9 +219,16 @@ false)` when the config switched it off). On Linux one `linger=` line
 follows: `linger=enabled user=<user>` when lingering is on, with
 `action=enable-linger` when this run turned it on; `linger=off ...
 reason="..." fix="sudo loginctl enable-linger <user>"` when `loginctl`
-refused, which is a warning and never changes the exit code. `model_provider=NOT CONFIGURED`
-is a warning: it never changes the setup exit code; the following
-`model_provider_guide` line tells you where to configure it.
+refused, which is a warning and never changes the exit code.
+With `pi_providers` unset (Pi's own providers) the model line is
+`model_provider=ok source=pi provider=<id or -> model=<id or -> auth=unverified`
+(`pi_provider`/`pi_model` are optional and show `-` when unset); Orbi
+does not verify Pi's credentials, so Pi's own
+`pi auth check --provider <provider-id>` verifies them. A
+`pi_providers` deployment reports `model_provider=ok provider=... model=... key=...`;
+`model_provider=NOT CONFIGURED` is a warning: it never changes the setup
+exit code, and the following `model_provider_guide` line tells you where
+to configure it.
 `migrated=true` means setup rewrote an `origin` on the opposite transport
 to the configured transport's URL (a re-run then reports `migrated=false`);
 `ssh_reachable` is the SSH `git ls-remote` probe result (`-` in https mode

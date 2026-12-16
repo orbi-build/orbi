@@ -529,16 +529,17 @@ def test_unreachable_transport_fails(tmp_path):
 
 def test_unconfigured_provider_fails_without_leaking_secrets(tmp_path):
     home = make_world(tmp_path)
-    # The env file carries a secret; the provider selection is absent
-    # from the config, so the provider check must fail WITHOUT ever
-    # printing a secret value.
+    # The env file carries a secret; the pi_providers selection is
+    # incomplete (no pi_provider/pi_model), so the Path B provider
+    # check must fail WITHOUT ever printing a secret value.
     (home / ".orbi" / "env").write_text(
         "CHECK_TEST_SECRET=supersecret-value\n", encoding="utf-8",
     )
     config_path = tmp_path / "run" / "orbi.toml"
     config_path.write_text(
         f'source_repos = ["{REPO}"]\n'
-        f'deploy_home = "{home}"\n',
+        f'deploy_home = "{home}"\n'
+        f'pi_providers = "{home / "pi-providers.json"}"\n',
         encoding="utf-8",
     )
     with pytest.raises(pilot_setup.CheckError) as excinfo:
@@ -594,6 +595,30 @@ def test_run_checks_success_reports_every_step(tmp_path):
     assert "check=config ok" in joined
     assert "check=transport ok" in joined
     assert "supersecret" not in joined
+
+
+@pytest.mark.parametrize(("selection", "expected"), [
+    ("", "provider=- model=-"),
+    ('pi_provider = "openai"\npi_model = "gpt"\n', "provider=openai model=gpt"),
+])
+def test_path_a_provider_passes_check_without_pi_providers(
+    tmp_path, selection, expected,
+):
+    home = make_world(tmp_path)
+    config_path = tmp_path / "run" / "orbi.toml"
+    config_path.write_text(
+        f'source_repos = ["{REPO}"]\n'
+        f'deploy_home = "{home}"\n' + selection,
+        encoding="utf-8",
+    )
+    lines = pilot_setup.run_checks(
+        config_path, run_command=fake_run_factory({}),
+    )
+    assert lines[-2] == (
+        f"check=model_provider ok source=pi {expected} auth=unverified"
+    )
+    assert lines[-1] == "prerequisites=ok checks=12"
+    assert not any("NOT CONFIGURED" in line for line in lines)
 
 
 # --- the failure rendering -----------------------------------------------------

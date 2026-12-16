@@ -73,6 +73,7 @@ from orbi.setup_config import (
     align_labels,
     load_label_defs,
     model_provider_status,
+    model_provider_status_fields,
     scaffold_model_config,
 )
 
@@ -400,8 +401,8 @@ def run_checks(config_path: Path, *, run_command) -> list[str]:
             DOCS_LINKS["provider"],
         )
     lines.append(
-        f"check=model_provider ok provider={provider['provider']} "
-        f"model={provider['model']} key={provider['key']}"
+        "check=model_provider ok "
+        + model_provider_status_fields(provider)
     )
     lines.append(f"prerequisites=ok checks={len(lines)}")
     return lines
@@ -571,8 +572,8 @@ def format_setup(result: dict) -> list[str]:
     provider = result.get("model_provider")
     if provider and provider["state"] == "ok":
         lines.append(
-            f"model_provider=ok provider={provider['provider']} "
-            f"model={provider['model']} key={provider['key']}"
+            "model_provider=ok "
+            + model_provider_status_fields(provider)
         )
     elif provider:
         lines.append(
