@@ -16,10 +16,9 @@ import sys
 from pathlib import Path
 
 from orbi import (
-    cli_status,
+    cli_config, cli_status,
     config as config_domain,
-    draft_cli,
-    engine_source,
+    draft_cli, engine_source,
     explain,
     insights,
     json_output,
@@ -65,7 +64,7 @@ Describe the observable result the user should get.
 
 # The read-only commands may resolve a missing default config from the
 # installed units; a mutating command never does.
-READ_ONLY_COMMANDS = frozenset({"status", "explain", "doctor", "session", "check", "insights"})
+READ_ONLY_COMMANDS = frozenset({"status", "config", "explain", "doctor", "session", "check", "insights"})
 
 # The registered ticket commands (`orbi fix-base`, ...) are GitHub-only
 # actions like the maintenance ones: no model call (Issue #1930).
@@ -299,6 +298,7 @@ def command_status(config: config_domain.RunnerConfig, args, parser) -> int:
             repo, config, held=observer.held),
         read_result=cli_status.recent_result,
         read_base=freeze_base,
+        base_branch_for=lambda repo: cli_status.effective_base_branch(config, repo),
     )
 
     def render() -> str:
@@ -343,6 +343,7 @@ COMMAND_HANDLERS = {
     "suggest": command_suggest,
     "draft": command_draft,
     "status": command_status,
+    "config": cli_config.command_config,
     "explain": explain.command_explain,
     "session": command_session,
     "install-units": command_install_units,

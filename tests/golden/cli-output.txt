@@ -1,6 +1,6 @@
 $ orbi --help
 usage: python3 -m orbi.cli [-h] [--config CONFIG] [--version]
-                           {add,suggest,draft,status,explain,session,install-units,sync-engine-source,doctor,check,insights,setup,fix-base,amend,split,milestone,notify} ...
+                           {add,suggest,draft,status,config,explain,session,install-units,sync-engine-source,doctor,check,insights,setup,fix-base,amend,split,milestone,notify} ...
 
 Orbi task dispatch and status CLI. With NO subcommand the CLI IS the Runner
 entry: it runs one tick, exactly like `python3 -m orbi.runner` — this is what
@@ -17,7 +17,7 @@ queue, or web UI. Command failures are logged and raised by the reused
 runner.run_command; there is no fallback.
 
 positional arguments:
-  {add,suggest,draft,status,explain,session,install-units,sync-engine-source,doctor,check,insights,setup,fix-base,amend,split,milestone,notify}
+  {add,suggest,draft,status,config,explain,session,install-units,sync-engine-source,doctor,check,insights,setup,fix-base,amend,split,milestone,notify}
     add                 create an Issue in a source repo and add ai-ready
     suggest             read the repository and propose up to three Issues to
                         deliver (interactive; --json prints the Suggestions
@@ -28,6 +28,9 @@ positional arguments:
     status              show every active delivery with attributed local
                         activity, ready queue and recent result per source
                         repo
+    config              read-only; shows each key's effective value and source
+                        and changes nothing; --config selects which file to
+                        read
     explain             say whether a fresh claim could take one Issue and
                         every reason it cannot
     session             print the live Pi session JSONL path, or follow it
@@ -135,6 +138,19 @@ options:
   --follow         keep observing: local events every 0.5s, GitHub state every
                    15s, until Ctrl-C
   --json           print the result as one JSON document on stdout
+$ orbi config --help
+usage: python3 -m orbi.cli config [-h] [--config CONFIG] [--repo REPO]
+                                  [--json]
+
+read-only; shows each key's effective value and source and changes nothing;
+--config selects which file to read
+
+options:
+  -h, --help       show this help message and exit
+  --config CONFIG
+  --repo REPO      show exactly this configured source repository
+  --json           print the result as one JSON document on stdout (writes
+                   nothing)
 $ orbi explain --help
 usage: python3 -m orbi.cli explain [-h] [--config CONFIG] [--repo REPO]
                                    [--json]

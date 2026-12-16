@@ -4,7 +4,34 @@ sidebarTitle: "配置"
 description: "每个 orbi.toml 设置的作用和默认值是什么?"
 ---
 
-已安装 unit 读取 `<deploy_home>/orbi.toml`（它设置了 `ORBI_CONFIG`）；CLI 依次读 `--config PATH`、`$ORBI_CONFIG`、当前目录下的 `./orbi.toml`。只读命令（`status`、`explain`、`doctor`、`session`、`check`、`insights`）既没给 `--config` 也没设 `ORBI_CONFIG`、且 `./orbi.toml` 不存在时，改为解析唯一已安装 unit 的 config。相对路径相对该文件解析。启动 tick 前运行 `orbi check` 校验配置。
+已安装 unit 读取 `<deploy_home>/orbi.toml`（它设置了 `ORBI_CONFIG`）；CLI 依次读 `--config PATH`、`$ORBI_CONFIG`、当前目录下的 `./orbi.toml`。只读命令（`status`、`config`、`explain`、`doctor`、`session`、`check`、`insights`）既没给 `--config` 也没设 `ORBI_CONFIG`、且 `./orbi.toml` 不存在时，改为解析唯一已安装 unit 的 config。相对路径相对该文件解析。启动 tick 前运行 `orbi check` 校验配置。
+
+## 查看生效配置
+
+`orbi config` 为每个已配置仓库打印每个有文档的键的生效值及其来源
+（`repository` 策略、`host` 配置——`base_branch` 也包括匹配的
+`[[repositories]]` 条目——或 `default`）；`--repo OWNER/REPO` 选择单个仓库，
+`--json` 打印同一份带 `version`、`config` 与 `repositories` 的文档。该命令只读，
+不写入任何内容。
+
+```text
+config: /opt/orbi/orbi.toml
+repository: acme/shop
+  policy: file sha=1a2b3c4
+  base_branch = release (repository)
+  active_milestone = v0.7.91 (repository)
+  dispatch_label = ai-ready (default)
+  context_files = host:[docs/HOST.md] repository:[docs/agents.md]
+  max_concurrency = 2 (host)
+  pi_model = - (default)
+```
+
+策略行是 `file sha=<blob sha>`、`absent`（没有文件）、`read_failed
+reason=<safe reason>`（403、超时、无法解码的响应或路径不是文件——显示主机回退值）
+或 `invalid reason=<validation message>`（修复前该仓库派发的每个 Issue 都会被阻塞，
+显示的值为扫描使用的值）。退出码：所有仓库策略为 `file` 或 `absent` 时为 0；
+任一为 `invalid` 时为 3；任一为 `read_failed` 时为 1。三种情况都会打印文档。
+`orbi status` 的 `base:` 行与 JSON `base.branch` 显示同一个生效 base 分支。
 
 ## 每个键可以写在哪里
 
