@@ -29,6 +29,8 @@ import orbi.release_ci as release_ci
 import orbi.release_closeout as release_closeout
 import orbi.release_declaration as release_declaration
 import orbi.release_git as release_git
+import orbi.closing_references as closing_references
+import orbi.insights as insights
 import orbi.release_notes as release_notes
 import orbi.release_run as release_run
 import orbi.runner as runner
@@ -70,6 +72,7 @@ from tests.fakes.bootstrap_release import (
     v0786_workflow_run,
     v0786_workflow_runs,
     mock_release_range_gh,
+    stub_release_command,
     workflow_runs_page,
     V0786_RELEASE_COMMIT,
 )
@@ -2480,7 +2483,8 @@ def test_release_changelog_scope_maps_range_prs_to_closing_issues(monkeypatch):
     payloads = {
         10: {"__typename": "PullRequest", "number": 10,
              "closingIssuesReferences": {"nodes": [
-                 {"number": 100}, {"number": 101}]}},
+                 {"number": 100, "repository": {"nameWithOwner": "o/r"}},
+                 {"number": 101, "repository": {"nameWithOwner": "o/r"}}]}},
         11: {"__typename": "PullRequest", "number": 11,
              "closingIssuesReferences": {"nodes": []}},
     }
@@ -2503,9 +2507,11 @@ def test_release_changelog_scope_never_lists_the_release_issue(monkeypatch):
     released work; a PR whose only closing Issue is that ticket falls
     back to its own PR number so no shipped work is lost."""
     payloads = {
-        10: {"closingIssuesReferences": {"nodes": [{"number": 99}]}},
+        10: {"closingIssuesReferences": {"nodes": [
+            {"number": 99, "repository": {"nameWithOwner": "o/r"}}]}},
         11: {"closingIssuesReferences": {"nodes": [
-            {"number": 200}, {"number": 99}]}},
+            {"number": 200, "repository": {"nameWithOwner": "o/r"}},
+            {"number": 99, "repository": {"nameWithOwner": "o/r"}}]}},
     }
 
     def fake_run_command(command, **kwargs):
@@ -2534,6 +2540,156 @@ def test_release_changelog_scope_fails_on_malformed_closing_evidence(monkeypatch
         release_notes.release_changelog_scope("o/r", {10})
 
 
+@pytest.mark.parametrize("colliding_local", [True, False])
+def test_release_notes_keep_shipped_pr_when_closing_reference_is_foreign(
+        monkeypatch, colliding_local):
+    """Issue #2696: a closing reference in another repository must not
+    resolve to a same-numbered local item. The shipped PR stays visible,
+    and the colliding local number is never read."""
+    assert "repository { nameWithOwner }" in \
+        release_notes.RELEASE_PR_CLOSING_ISSUES_QUERY
+    reads = []
+    titles = (
+        {7: "Old debugger fix", 42: "Import textures"}
+        if colliding_local else {42: "Import textures"}
+    )
+
+    def fake_run_command(command, **kwargs):
+        number = int(next(
+            a for a in command if a.startswith("number=")
+        ).split("=", 1)[1])
+        if any("closingIssuesReferences" in a for a in command):
+            query = next(a for a in command if "closingIssuesReferences" in a)
+            assert "repository { nameWithOwner }" in query
+            result = {"issueOrPullRequest": {
+                "__typename": "PullRequest", "number": 42,
+                "closingIssuesReferences": {"nodes": [{
+                    "number": 7,
+                    "repository": {"nameWithOwner": "demo/ideas"},
+                }]},
+            }}
+        else:
+            reads.append(number)
+            result = {"issue": {
+                "__typename": "PullRequest", "number": number,
+                "title": titles[number],
+                "url": f"https://github.com/demo/app/pull/{number}",
+            }}
+        return json.dumps({"data": {"repository": result}})
+
+    stub_release_command(monkeypatch, fake_run_command)
+    scope = release_notes.release_changelog_scope("demo/app", {42})
+    assert scope == [42]
+    notes = release_notes.build_release_changelog("demo/app", scope, {42})
+    assert "Import textures" in notes
+    assert "[PR #42](https://github.com/demo/app/pull/42)" in notes
+    assert "Old debugger fix" not in notes
+    assert "demo/app/pull/7" not in notes
+    assert reads == [42]
+
+
+def test_release_changelog_scope_keeps_local_and_ignores_foreign_references(
+        monkeypatch):
+    """A local reference survives beside foreign ones; the release ticket
+    stays excluded and a no-reference PR still falls back to itself."""
+    local_200 = {"number": 200, "repository": {"nameWithOwner": "demo/app"}}
+    local_99 = {"number": 99, "repository": {"nameWithOwner": "demo/app"}}
+    foreign_7 = {"number": 7, "repository": {"nameWithOwner": "demo/ideas"}}
+    payloads = {
+        10: {"closingIssuesReferences": {"nodes": [
+            foreign_7, local_200, foreign_7]}},
+        11: {"closingIssuesReferences": {"nodes": [foreign_7, local_99]}},
+        12: {"closingIssuesReferences": {"nodes": []}},
+    }
+
+    def fake_run_command(command, **kwargs):
+        number = int(next(
+            a for a in command if a.startswith("number=")
+        ).split("=", 1)[1])
+        return json.dumps({"data": {"repository": {
+            "issueOrPullRequest": payloads[number]}}})
+
+    stub_release_command(monkeypatch, fake_run_command)
+    assert release_notes.release_changelog_scope(
+        "demo/app", {10, 11, 12}, release_issue=99,
+    ) == [11, 12, 200]
+
+
+def test_release_changelog_scope_fails_on_missing_repository_identity(
+        monkeypatch):
+    def fake_run_command(command, **kwargs):
+        return json.dumps({"data": {"repository": {"issueOrPullRequest": {
+            "closingIssuesReferences": {"nodes": [{"number": 100}]},
+        }}}})
+
+    stub_release_command(monkeypatch, fake_run_command)
+    with pytest.raises(
+            ValueError,
+            match="PR #10 has malformed closing-Issue evidence"):
+        release_notes.release_changelog_scope("o/r", {10})
+
+
+@pytest.mark.parametrize("reference, expected", [
+    ({"number": 8, "repository": {"nameWithOwner": "o/r"}}, 8),
+    ({"number": 8, "repository": {"nameWithOwner": "o/other"}}, None),
+    ({"number": 8, "repository": {
+        "owner": {"login": "o"}, "name": "r"}}, 8),
+    ({"number": 8, "repository": {
+        "owner": {"login": "o"}, "name": "other"}}, None),
+])
+def test_closing_reference_is_local_only_for_the_same_repository(
+        reference, expected):
+    assert closing_references.local_closing_issue("o/r", reference) == expected
+
+
+@pytest.mark.parametrize("reference", [
+    None,
+    "not-a-reference",
+    {"number": "8", "repository": {"nameWithOwner": "o/r"}},
+    {"number": 8},
+    {"number": 8, "repository": "o/r"},
+    {"number": 8, "repository": {}},
+    {"number": 8, "repository": {"owner": {"login": "o"}}},
+    {"number": 8, "repository": {"name": "r"}},
+    {"number": 8, "repository": {
+        "owner": {"login": ""}, "name": "r"}},
+])
+def test_closing_reference_rejects_malformed_evidence(reference):
+    with pytest.raises(ValueError):
+        closing_references.local_closing_issue("o/r", reference)
+
+
+@pytest.mark.parametrize("references, expected", [
+    ([{"number": 7, "repository": {
+        "owner": {"login": "demo"}, "name": "ideas"}}], 42),
+    ([{"number": 8, "repository": {
+        "owner": {"login": "demo"}, "name": "app"}}], 8),
+    ([{"number": 7, "repository": {
+        "owner": {"login": "demo"}, "name": "ideas"}},
+      {"number": 8, "repository": {
+        "owner": {"login": "demo"}, "name": "app"}}], 8),
+])
+def test_release_scope_and_insights_select_the_same_local_issue(
+        monkeypatch, references, expected):
+    """Issue #2696 maintainer note: both callers read the same
+    repository-aware decision, or both fall back to the PR itself."""
+    def fake_run_command(command, **kwargs):
+        return json.dumps({"data": {"repository": {"issueOrPullRequest": {
+            "__typename": "PullRequest", "number": 42,
+            "closingIssuesReferences": {"nodes": references},
+        }}}})
+
+    stub_release_command(monkeypatch, fake_run_command)
+    scope = release_notes.release_changelog_scope("demo/app", {42})
+    delivery = insights.delivery_from_pr({
+        "number": 42, "mergedAt": "2026-01-01T00:00:00+00:00",
+        "mergeCommit": {"oid": "a" * 40},
+        "closingIssuesReferences": references,
+    }, "demo/app")
+    assert scope == [expected]
+    assert delivery.issue_number == expected
+
+
 def test_release_notes_exclude_post_tag_work_and_the_release_issue(
         tmp_path, monkeypatch):
     """Issue #1492 reproduction (orbi-cloud v0.6.89): a second run derived
@@ -2555,7 +2711,9 @@ def test_release_notes_exclude_post_tag_work_and_the_release_issue(
     }
     issues = {
         1551: {"__typename": "PullRequest", "number": 1551,
-               "closingIssuesReferences": {"nodes": [{"number": 1500}]}},
+               "closingIssuesReferences": {"nodes": [
+                   {"number": 1500,
+                    "repository": {"nameWithOwner": "o/r"}}]}},
         1500: {"__typename": "Issue", "number": 1500,
                "title": "Recover a stalled delivery",
                "body": "detail",
@@ -2617,7 +2775,9 @@ def test_release_notes_are_stable_when_a_second_run_recovers_the_tag(
     }
     issues = {
         1551: {"__typename": "PullRequest", "number": 1551,
-               "closingIssuesReferences": {"nodes": [{"number": 1500}]}},
+               "closingIssuesReferences": {"nodes": [
+                   {"number": 1500,
+                    "repository": {"nameWithOwner": "o/r"}}]}},
         1500: {"__typename": "Issue", "number": 1500,
                "title": "Recover a stalled delivery",
                "body": "detail",
@@ -2672,6 +2832,124 @@ def test_release_notes_are_stable_when_a_second_run_recovers_the_tag(
     )
     assert url == "https://github.com/o/r/releases/tag/v0.6.89"
     assert not [c for c in calls if c[:3] == ["gh", "release", "edit"]]
+
+
+def test_release_path_keeps_shipped_pr_for_foreign_closing_reference(
+        monkeypatch):
+    """Issue #2696 success path: the release builds and publishes notes
+    naming the in-range PR, never looking up the colliding local number."""
+    state = make_release_process_env(monkeypatch, range_prs={42})
+    base = seam.run_command
+    reads = []
+
+    def transport(command, **kwargs):
+        if (command[0] == "gh" and command[1] == "api" and
+                command[2] == "graphql"):
+            query = next(a for a in command if a.startswith("query="))
+            number = int(next(
+                a for a in command if a.startswith("number=")
+            ).split("=", 1)[1])
+            if "closingIssuesReferences" in query:
+                return json.dumps({"data": {"repository": {
+                    "issueOrPullRequest": {
+                        "__typename": "PullRequest", "number": 42,
+                        "closingIssuesReferences": {"nodes": [{
+                            "number": 7,
+                            "repository": {"nameWithOwner": "demo/ideas"},
+                        }]},
+                    },
+                }}})
+            reads.append(number)
+            return json.dumps({"data": {"repository": {"issue": {
+                "__typename": "PullRequest", "number": 42,
+                "title": "Import textures",
+                "body": "Fixes demo/ideas#7",
+                "url": "https://github.com/o/r/pull/42",
+                "labels": {"nodes": []},
+            }}}})
+        return base(command, **kwargs)
+
+    stub_release_command(monkeypatch, transport)
+    issue = {"number": 99, "title": "Release v0.3.0",
+             "body": RELEASE_DECLARATION_BODY,
+             "labels": [{"name": "ai-ready"}, {"name": "ai-release"}]}
+    url = release_run.process_release(
+        issue,
+        config_domain.RunnerConfig(repo_dir=Path("/r"), base_branch="main"),
+        "o/r",
+    )
+    assert url == "https://github.com/o/r/releases/tag/v0.3.0"
+    published = state["published"][0]["changelog"]
+    assert "Import textures" in published
+    assert "[PR #42](https://github.com/o/r/pull/42)" in published
+    assert "Old debugger fix" not in published
+    assert "pull/7" not in published
+    assert reads == [42]
+
+
+def test_release_path_stops_before_publication_on_malformed_closing_reference(
+        monkeypatch):
+    state = make_release_process_env(monkeypatch, range_prs={42})
+    base = seam.run_command
+
+    def transport(command, **kwargs):
+        if (command[0] == "gh" and command[1] == "api" and
+                command[2] == "graphql") and any(
+                "closingIssuesReferences" in a for a in command):
+            return json.dumps({"data": {"repository": {
+                "issueOrPullRequest": {
+                    "__typename": "PullRequest", "number": 42,
+                    "closingIssuesReferences": {"nodes": [{"number": 7}]},
+                },
+            }}})
+        return base(command, **kwargs)
+
+    stub_release_command(monkeypatch, transport)
+    issue = {"number": 99, "title": "Release v0.3.0",
+             "body": RELEASE_DECLARATION_BODY,
+             "labels": [{"name": "ai-ready"}, {"name": "ai-release"}]}
+    result = release_run.process_release(
+        issue,
+        config_domain.RunnerConfig(repo_dir=Path("/r"), base_branch="main"),
+        "o/r",
+    )
+    assert result == ""
+    assert state["published"] == []
+    assert state["edits"][-1] == ["ai-blocked", "ai-release"]
+    body = [k["body"] for n, k in state["comments"]
+            if n == 99 and "ai-blocked" in k["body"]][0]
+    assert "PR #42 has malformed closing-Issue evidence" in body
+
+
+def test_release_path_stops_before_publication_on_failed_closing_lookup(
+        monkeypatch):
+    state = make_release_process_env(monkeypatch, range_prs={42})
+    base = seam.run_command
+
+    def transport(command, **kwargs):
+        if (command[0] == "gh" and command[1] == "api" and
+                command[2] == "graphql") and any(
+                "closingIssuesReferences" in a for a in command):
+            raise subprocess.CalledProcessError(
+                1, command, stderr="HTTP 502: closing reference read failed",
+            )
+        return base(command, **kwargs)
+
+    stub_release_command(monkeypatch, transport)
+    issue = {"number": 99, "title": "Release v0.3.0",
+             "body": RELEASE_DECLARATION_BODY,
+             "labels": [{"name": "ai-ready"}, {"name": "ai-release"}]}
+    result = release_run.process_release(
+        issue,
+        config_domain.RunnerConfig(repo_dir=Path("/r"), base_branch="main"),
+        "o/r",
+    )
+    assert result == ""
+    assert state["published"] == []
+    assert state["edits"][-1] == ["ai-blocked", "ai-release"]
+    body = [k["body"] for n, k in state["comments"]
+            if n == 99 and "ai-blocked" in k["body"]][0]
+    assert "number=42" in body
 
 
 def test_publish_release_creates_when_missing_and_returns_url(monkeypatch):

@@ -257,7 +257,9 @@ class FakeGh:
             # --json commits`): the insights delivery read asks for both
             # (Issue #2608).
             "closingIssuesReferences": [
-                {"number": issue} for issue in closing_issues
+                {"number": issue,
+                 "repository": {"owner": {"login": owner}, "name": name}}
+                for issue in closing_issues
             ],
             "commits": [{"oid": sha} for sha in commits],
             "_created": self._next_clock(),
