@@ -25,18 +25,21 @@ direction, because host-only keys can never be reached through it.
 """
 from __future__ import annotations
 
-import base64
 import dataclasses
-import json
 import logging
 import math
 import tomllib
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Callable, cast
 
-from orbi import __version__, gh_response, language, tick_reads
+from orbi import __version__, language, tick_reads
 from orbi import delivery_labels
 from orbi.journal import event, run_command
+from orbi.repo_config_read import (
+    RepoConfigRead,
+    read_repo_config_at as _read_repo_config_at,
+    read_repo_config_state,
+)
 
 if TYPE_CHECKING:
     # Annotation-only: `orbi.runner` imports this module at runtime, so a
@@ -467,14 +470,19 @@ def repo_config_audit(sha: str | None, policy: RepoPolicy, *,
     return fields
 
 
-def _command_output_detail(exc: Exception) -> str:
-    """One-line stdout/stderr detail of a failed read (empty when absent)."""
-    parts = []
-    for name in ("stdout", "stderr"):
-        text = (getattr(exc, name, "") or "").strip().replace("\n", "\\n")
-        if text:
-            parts.append(f"{name}={text}")
-    return (" " + " ".join(parts)) if parts else ""
+def _policy_from_read(read: RepoConfigRead, *,
+                       strict: bool = False) -> RepoPolicy | None:
+    """The Runner's fail-open view of one structured policy read."""
+    if read.state == "file":
+        return read.policy
+    if read.state == "absent":
+        return None
+    if (
+        read.state == "invalid" or read.raises
+        or (strict and read.strict_raises)
+    ):
+        raise RepoConfigError(read.reason)
+    return None
 
 
 def read_repo_config(repo: str, *, path: str = REPO_CONFIG_PATH,
@@ -494,61 +502,11 @@ def read_repo_config(repo: str, *, path: str = REPO_CONFIG_PATH,
     handler owns the real outcome — silent for the 404, an ERROR carrying
     the command output for any other failure.
     """
-    endpoint = f"repos/{repo}/contents/{path}"
-    try:
-        raw = run_command(
-            ["gh", "api", endpoint], timeout=30,
-            failure_log_level=logging.DEBUG,
-        )
-    except Exception as exc:
-        if not gh_response.not_found(exc):
-            event(
-                "repo_config_read_failed", level=logging.ERROR,
-                repo=repo, path=path, error=exc,
-                detail=_command_output_detail(exc),
-                reason=("policy read failed" if strict
-                        else "falling back to the host config"),
-            )
-            if strict:
-                raise RepoConfigError(f"{path}: read failed: {exc}") from exc
-        return None
-    try:
-        data = json.loads(raw)
-    except ValueError as exc:
-        event(
-            "repo_config_read_failed", level=logging.WARNING,
-            repo=repo, path=path, error=exc,
-            reason=("policy read failed" if strict
-                    else "falling back to the host config"),
-        )
-        if strict:
-            raise RepoConfigError(f"{path}: invalid JSON: {exc}") from exc
-        return None
-    if not isinstance(data, dict) or "sha" not in data or "content" not in data:
-        # Not a file object (e.g. a directory listing or an empty answer):
-        # the repository has no readable policy file.
-        return None
-    size = data.get("size")
-    if isinstance(size, int) and size > MAX_REPO_CONFIG_BYTES:
-        raise RepoConfigError(
-            f"{path}: file is too large ({size} bytes > "
-            f"{MAX_REPO_CONFIG_BYTES})"
-        )
-    try:
-        content = base64.b64decode(data["content"])
-    except (ValueError, TypeError) as exc:
-        raise RepoConfigError(
-            f"{path}: contents API returned undecodable content: {exc}"
-        ) from exc
-    if len(content) > MAX_REPO_CONFIG_BYTES:
-        raise RepoConfigError(
-            f"{path}: file is too large ({len(content)} bytes > "
-            f"{MAX_REPO_CONFIG_BYTES})"
-        )
-    text = content.decode("utf-8")
-    return dataclasses.replace(
-        parse_repo_config(text, source=path),
-        sha=str(data["sha"]),
+    return _policy_from_read(
+        read_repo_config_state(
+            repo, path=path, run_command=run_command, strict=strict,
+        ),
+        strict=strict,
     )
 
 
@@ -561,24 +519,9 @@ def read_repo_config_at(repo: str, sha: str, *, path: str = REPO_CONFIG_PATH,
     or parse failure returns `None` so the change is still reported, just
     without the diff summary.
     """
-    try:
-        raw = run_command(
-            ["gh", "api", f"repos/{repo}/git/blobs/{sha}"], timeout=30,
-        )
-        data = json.loads(raw)
-    except Exception:
-        event(
-            "repo_config_previous_read_failed", level=logging.WARNING,
-            repo=repo, path=path, sha=sha,
-        )
-        return None
-    if not isinstance(data, dict) or not isinstance(data.get("content"), str):
-        return None
-    try:
-        text = base64.b64decode(data["content"]).decode("utf-8")
-        return dataclasses.replace(parse_repo_config(text), sha=sha)
-    except (ValueError, TypeError):
-        return None
+    return _read_repo_config_at(
+        repo, sha, path=path, run_command=run_command,
+    )
 
 
 def validate_context_file(worktree, relative: str, *,
@@ -646,7 +589,20 @@ def load_repo_policy(config: RunnerConfig,
     fails the claim fast. A tick reads the file once
     (:func:`orbi.tick_reads.once`, Issue #2218).
     """
+    return _policy_from_read(
+        load_repo_policy_state(config, source_repo), strict=strict,
+    )
+
+
+def load_repo_policy_state(config: RunnerConfig,
+                           source_repo: str) -> RepoConfigRead:
+    """The structured policy read of one source repo (Issue #2692).
+
+    `orbi config` reports the read's state (file / absent / read_failed /
+    invalid) while the Runner reads the same cached outcome through
+    `load_repo_policy`; one tick (or one status cycle) pays one read.
+    """
     key = (source_repo, repository_config_path(config, source_repo))
-    return tick_reads.once(key, lambda: read_repo_config(
-        source_repo, path=key[1], run_command=run_command, strict=strict,
+    return tick_reads.once(key, lambda: read_repo_config_state(
+        source_repo, path=key[1], run_command=run_command,
     ))

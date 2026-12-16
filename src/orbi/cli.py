@@ -145,7 +145,7 @@ def load_command_config(args, candidates: tuple[tuple[Path, str], ...],
             ),
         )
         validate_config(config)
-        if args.command not in ("status", "explain"):
+        if args.command not in ("status", "config", "explain"):
             validate_execution_source_repos(config.source_repos)
     except (ValueError, pilot_setup.SetupError) as exc:
         if args.command == "setup":

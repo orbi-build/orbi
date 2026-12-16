@@ -29,7 +29,6 @@ store, the JSONL files are read in place and nothing is persisted.
 """
 from __future__ import annotations
 
-import os
 import re
 import subprocess
 import threading
@@ -39,12 +38,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from orbi.delivery_labels import label_names
-from orbi import delivery_labels
+from orbi import delivery_labels, tick_reads
 from orbi.github import issue_view, parse_paginated_issue_array, run_gh_read_command
 from orbi.activity_contract import content_activity
 from orbi.pi_activity import read_new_events
 from orbi.pilot_slots import slot_states
-from orbi.progress_summary import safe_target as shared_safe_target
+from orbi.status_target import safe_target
 
 # The two read cycles of the contract (seconds).
 LOCAL_CYCLE_SECONDS = 0.5
@@ -61,12 +60,10 @@ STATUS_READ_TIMEOUT_SECONDS = 30
 ISSUE_FIELDS = "number,title,state,labels,url"
 
 # Delivery states that count as an active delivery in the scope view.
-def active_delivery_labels() -> tuple[str, ...]:
-    """Delivery states that count as an active delivery in the scope view."""
-    return (
-        delivery_labels.IN_PROGRESS_LABEL, delivery_labels.PR_OPENED_LABEL,
-        delivery_labels.FIX_NEEDED_LABEL, delivery_labels.AWAITING_MERGE_LABEL,
-    )
+ACTIVE_DELIVERY_LABELS = (
+    delivery_labels.IN_PROGRESS_LABEL, delivery_labels.PR_OPENED_LABEL,
+    delivery_labels.FIX_NEEDED_LABEL, delivery_labels.AWAITING_MERGE_LABEL,
+)
 
 # The run id carried by a task worktree name is the legal eight-hex id.
 RUN_ID_PATTERN = re.compile(r"^[0-9a-f]{8}$")
@@ -175,7 +172,7 @@ def is_active(delivery: Delivery) -> bool:
     """
     if delivery_labels.BLOCKED_LABEL in delivery.labels:
         return False
-    return any(label in active_delivery_labels() for label in delivery.labels)
+    return any(label in ACTIVE_DELIVERY_LABELS for label in delivery.labels)
 
 
 def open_issues_complete(repo: str) -> list[dict]:
@@ -286,29 +283,6 @@ def session_files(worktree: Path) -> list[Path]:
         (path for path in directory.glob("*.jsonl") if path.is_file()),
         key=lambda path: path.name,
     )
-
-
-def safe_target(worktree: Path, raw: object, *,
-                exclude_paths: frozenset[str] = frozenset()) -> str | None:
-    """Return a repository-relative safe activity target, or null.
-
-    The shared path policy, not a second copy of it: the containment
-    rule, the internal `RUNNER_RUNTIME_EXCLUDES` paths, `.git`
-    metadata, the `<`/`>` and control characters and the length cap
-    all come from `progress_summary.safe_target`, the single
-    implementation the published activity uses. This function keeps the
-    stricter rule that `.git` metadata nested in a subdirectory is
-    null as well, and adds the configured credential/provider file; the
-    known activity kind and time are kept by the caller.
-    """
-    if isinstance(raw, str):
-        raw = raw.strip()
-    target = shared_safe_target(worktree, raw)
-    if target is None or ".git" in Path(target).parts:
-        return None
-    if os.path.abspath(os.path.join(str(worktree), target)) in exclude_paths:
-        return None
-    return target
 
 
 def activity_of(
@@ -477,6 +451,7 @@ class ReadCycle:
 
     def __init__(self) -> None:
         self.base: dict[str, str] = {}
+        self.base_branch: dict[str, str] = {}
         self.ready: dict[str, dict | None] = {}
         self.result: dict[str, dict | None] = {}
         self.deliveries: dict[str, list[Delivery]] = {}
@@ -501,6 +476,7 @@ class StatusObserver:
                  read_ready: Callable[[str], dict | None] | None = None,
                  read_result: Callable[[str], dict | None] | None = None,
                  read_base: Callable[[Path, str], str] | None = None,
+                 base_branch_for: Callable[[str], str] | None = None,
                  exclude_paths: Iterable[str] = (),
                  now: Callable[[], float] = time.monotonic) -> None:
         self.config = config
@@ -510,6 +486,7 @@ class StatusObserver:
         self._read_ready = read_ready
         self._read_result = read_result
         self._read_base = read_base
+        self._base_branch_for = base_branch_for
         self._now = now
         # The credential/provider file the existing configuration
         # already resolved is excluded from activity targets like the
@@ -545,33 +522,42 @@ class StatusObserver:
         self.held = frozenset(
             (slot.repo, slot.issue) for slot in cycle.slots
             if slot.held and slot.repo is not None and slot.issue is not None)
-        for repo in self.scope.repos:
-            if self._read_base is not None:
-                cycle.base[repo] = self._read_base(
-                    self.config.repo_dir, self.config.base_branch,
-                )
-            if self._read_ready is not None:
-                cycle.ready[repo] = self._read_ready(repo)
-            if self._read_result is not None:
-                cycle.result[repo] = self._read_result(repo)
-            if self.scope.issue is not None:
-                cycle.confirmed[repo] = self._read_confirmed(
-                    repo, self.scope.issue,
-                )
-                continue
-            active = read_active_deliveries(repo, read_issues=self._read_issues)
-            numbers = {delivery.number for delivery in active}
-            published = {
-                delivery.number
-                for delivery in self.cycle.deliveries.get(repo, [])
-            }
-            for number in sorted(published - numbers):
-                cycle.ended.append(
-                    "  ended: " + format_delivery(
-                        self._read_confirmed(repo, number)
+        tick_reads.begin()
+        try:
+            for repo in self.scope.repos:
+                branch = self.config.base_branch
+                if self._base_branch_for is not None:
+                    branch = self._base_branch_for(repo)
+                cycle.base_branch[repo] = branch
+                if self._read_base is not None:
+                    cycle.base[repo] = self._read_base(
+                        self.config.repo_dir, branch,
                     )
-                )
-            cycle.deliveries[repo] = active
+                if self._read_ready is not None:
+                    cycle.ready[repo] = self._read_ready(repo)
+                if self._read_result is not None:
+                    cycle.result[repo] = self._read_result(repo)
+                if self.scope.issue is not None:
+                    cycle.confirmed[repo] = self._read_confirmed(
+                        repo, self.scope.issue,
+                    )
+                    continue
+                active = read_active_deliveries(
+                    repo, read_issues=self._read_issues)
+                numbers = {delivery.number for delivery in active}
+                published = {
+                    delivery.number
+                    for delivery in self.cycle.deliveries.get(repo, [])
+                }
+                for number in sorted(published - numbers):
+                    cycle.ended.append(
+                        "  ended: " + format_delivery(
+                            self._read_confirmed(repo, number)
+                        )
+                    )
+                cycle.deliveries[repo] = active
+        finally:
+            tick_reads.end()
         self.cycle = cycle
         self._next_github = self._now() + GITHUB_CYCLE_SECONDS
 

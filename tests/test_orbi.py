@@ -3676,6 +3676,14 @@ def _stub_status_github(monkeypatch, issue):
         cli_commands, "freeze_base", lambda repo_dir, base_branch: "abc123",
     )
 
+    def no_policy(command, **kwargs):
+        raise subprocess.CalledProcessError(
+            1, command,
+            output='{"message":"Not Found","status":"404"}',
+        )
+
+    monkeypatch.setattr(seam, "run_command", no_policy)
+
 
 def test_main_status_excludes_a_maintainer_blocked_delivery(
     monkeypatch, tmp_path, capsys,

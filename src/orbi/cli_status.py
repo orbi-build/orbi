@@ -10,6 +10,7 @@ from pathlib import Path
 
 from orbi import claim, delivery_labels, json_output, status_observe
 from orbi import config as config_domain
+from orbi.effective_config import effective_base_branch  # noqa: F401
 from orbi.pilot_slots import SlotState, slot_states
 from orbi.runner import list_issues
 from orbi.slot_display import format_slot_lines
@@ -73,7 +74,9 @@ def status_report(config: config_domain.RunnerConfig,
              *format_slot_lines(view.slots)]
     for repo in scope.repos:
         lines.append(f"source: {repo}")
-        lines.append(f"  base: {config.base_branch} {view.base.get(repo) or '-'}")
+        branch = getattr(view, "base_branch", {}).get(
+            repo, config.base_branch)
+        lines.append(f"  base: {branch} {view.base.get(repo) or '-'}")
         if scope.issue is not None:
             delivery = view.confirmed.get(repo)
             if delivery is not None:
@@ -132,7 +135,11 @@ def status_document(config: config_domain.RunnerConfig,
             confirmed = None
         repositories.append({
             "repo": repo,
-            "base": {"branch": config.base_branch, "sha": view.base.get(repo)},
+            "base": {
+                "branch": getattr(view, "base_branch", {}).get(
+                    repo, config.base_branch),
+                "sha": view.base.get(repo),
+            },
             "active": active, "confirmed": confirmed,
             "ready": _issue_document(view.ready.get(repo), ("number", "title")),
             "result": _issue_document(view.result.get(repo),
