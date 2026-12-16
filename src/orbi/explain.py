@@ -14,13 +14,14 @@ import sys
 from orbi import (
     claim_decision, delivery_history, delivery_labels, effective_config,
     failure, github, json_output, pilot_slots, pi_activity, release,
-    status_observe,
+    resume_decision, status_observe,
 )
 from orbi import config as config_domain
+from orbi import repo_config
 from orbi.delivery_labels import label_name_set
 from orbi.journal import redact_secrets
 
-EXPLAIN_VERSION = 2  # bumped whenever this document's shape changes.
+EXPLAIN_VERSION = 3  # bumped whenever this document's shape changes.
 ISSUE_FIELDS = "number,title,url,state,labels,milestone,blockedBy,body"
 READ_TIMEOUT_SECONDS = 30
 
@@ -125,20 +126,45 @@ def explain_issue(
     config: config_domain.RunnerConfig, repo: str, number: int,
 ) -> dict:
     """Build one Issue's explanation document (the public JSON shape)."""
-    active_milestone, queue_label, _policy = (
-        effective_config.resolve_repo_context(
-            config, repo, config.active_milestone, strict_policy=True,
+    policy_invalid = None
+    try:
+        active_milestone, queue_label, _policy = (
+            effective_config.resolve_repo_context(
+                config, repo, config.active_milestone, strict_policy=True,
+            )
         )
-    )
+    except repo_config.RepoConfigError as exc:
+        # A policy file that was READ and rejected is a delivery answer
+        # (`repo_config_invalid` at dispatch), not a failed read: keep the
+        # host fallback keys and let the resume answer name it.
+        policy_invalid = exc
+        active_milestone = config.active_milestone
+        queue_label = delivery_labels.queue_label()
     issue = github.issue_view(
         number, ISSUE_FIELDS, repo=repo, timeout=READ_TIMEOUT_SECONDS,
     )
     delivery = status_observe.delivery_from_issue(repo, issue)
-    reasons = _claim_reasons(
-        issue, delivery, repo=repo, active_milestone=active_milestone,
-        queue_label=queue_label, config=config,
+    labels = label_name_set(issue)
+    in_delivery = bool(
+        labels & set(status_observe.active_delivery_labels())
     )
-    comments = github.issue_comments(number, repo=repo)
+    claim = None
+    resume = None
+    if in_delivery:
+        comments = github.issue_comments(number, repo=repo)
+        resume = resume_decision.preview_resume(
+            config, repo, delivery.number, issue, comments,
+            policy_invalid=policy_invalid is not None,
+        )
+    else:
+        if policy_invalid is not None:
+            raise policy_invalid
+        reasons = _claim_reasons(
+            issue, delivery, repo=repo, active_milestone=active_milestone,
+            queue_label=queue_label, config=config,
+        )
+        claim = {"claimable": not reasons, "reasons": reasons}
+        comments = github.issue_comments(number, repo=repo)
     attempts = delivery_history.delivery_attempts(comments, repo=repo)
     return {
         "version": EXPLAIN_VERSION,
@@ -150,7 +176,8 @@ def explain_issue(
             "state": delivery.state,
             "labels": list(delivery.labels),
         },
-        "claim": {"claimable": not reasons, "reasons": reasons},
+        "claim": claim,
+        "resume": resume,
         "attempts": attempts,
     }
 
@@ -159,7 +186,7 @@ def _format_value(value: object) -> str:
     return "null" if value is None else str(value)
 
 
-def _format_reason(reason: dict) -> str:
+def _format_reason(reason: dict, indent: str = "  ") -> str:
     code = reason["code"]
     if code == "blocked_by":
         detail = ", ".join(f"#{number}" for number in reason["issues"])
@@ -169,7 +196,7 @@ def _format_reason(reason: dict) -> str:
             for key, value in reason.items()
             if key != "code"
         )
-    return f"  {code}: {detail}" if detail else f"  {code}"
+    return f"{indent}{code}: {detail}" if detail else f"{indent}{code}"
 
 
 def _format_attempt(attempt: dict) -> str:
@@ -199,12 +226,24 @@ def render_text(document: dict) -> str:
         f" state={issue['state']} labels={','.join(issue['labels'])}"
     )
     lines = [line]
-    claim = document["claim"]
-    if claim["claimable"]:
-        lines.append("claim: claimable")
+    resume = document.get("resume")
+    claim = document.get("claim")
+    if resume is not None:
+        lines.append(f"  resume: {resume['state']}")
+        lines.extend(
+            _format_reason(reason, indent="    ")
+            for reason in resume["reasons"]
+        )
+        keep = resume["keep"]
+        worktree = "present" if keep["worktree"] else "absent"
+        pr_url = keep["pr_url"] if keep["pr_url"] is not None else "-"
+        lines.append(f"  keep: worktree={worktree} pr={pr_url}")
     else:
-        lines.append("claim: not claimable")
-        lines.extend(_format_reason(reason) for reason in claim["reasons"])
+        if claim["claimable"]:
+            lines.append("claim: claimable")
+        else:
+            lines.append("claim: not claimable")
+            lines.extend(_format_reason(reason) for reason in claim["reasons"])
     attempts = document.get("attempts") or []
     if attempts:
         lines.append("  attempts:")

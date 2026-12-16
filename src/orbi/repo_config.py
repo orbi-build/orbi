@@ -510,7 +510,7 @@ def read_repo_config(repo: str, *, path: str = REPO_CONFIG_PATH,
                         else "falling back to the host config"),
             )
             if strict:
-                raise RepoConfigError(f"{path}: read failed: {exc}") from exc
+                raise
         return None
     try:
         data = json.loads(raw)
@@ -522,7 +522,7 @@ def read_repo_config(repo: str, *, path: str = REPO_CONFIG_PATH,
                     else "falling back to the host config"),
         )
         if strict:
-            raise RepoConfigError(f"{path}: invalid JSON: {exc}") from exc
+            raise
         return None
     if not isinstance(data, dict) or "sha" not in data or "content" not in data:
         # Not a file object (e.g. a directory listing or an empty answer):

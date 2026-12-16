@@ -37,6 +37,30 @@ from orbi.github import (
 from orbi.gitops import stable_branch_exists
 from orbi.journal import event
 
+def other_executor_live_run(
+    comments: list[dict], *, repo: str, require_trust: bool = True,
+) -> delivery_history.StartedRun | None:
+    """Another executor's still-live started run, or None (Issue #2691).
+
+    The one liveness decision: `other_executor_live_started` returns its
+    comment and `orbi explain` names its account and run id, so neither
+    can disagree about which run is live.
+    """
+    runs = delivery_history.scan_started_runs(
+        comments, repo=repo, require_trust=require_trust,
+    )
+    live = [run for run in runs if run.live]
+    if not live:
+        # Nobody started: there is nothing to compare and no reason to
+        # read the local identity at all (the common, uncontended claim).
+        return None
+    own = normalize_login(authenticated_github_login())
+    return next(
+        (run for run in live if run.account != own),
+        None,
+    )
+
+
 def other_executor_live_started(
     comments: list[dict], *, repo: str, require_trust: bool = True,
 ) -> dict | None:
@@ -77,19 +101,10 @@ def other_executor_live_started(
     The account-paired timeline itself lives in `orbi.delivery_history`,
     shared with `orbi explain`'s attempt history (Issue #2690).
     """
-    runs = delivery_history.scan_started_runs(
+    run = other_executor_live_run(
         comments, repo=repo, require_trust=require_trust,
     )
-    live = [run for run in runs if run.live]
-    if not live:
-        # Nobody started: there is nothing to compare and no reason to
-        # read the local identity at all (the common, uncontended claim).
-        return None
-    own = normalize_login(authenticated_github_login())
-    return next(
-        (run.comment for run in live if run.account != own),
-        None,
-    )
+    return None if run is None else run.comment
 
 
 def claim_window_yield(

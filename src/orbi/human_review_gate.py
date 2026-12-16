@@ -54,7 +54,7 @@ if TYPE_CHECKING:
 def holds(
     config: "RunnerConfig | None", source_repo: str, number: int,
     run_id: str, labels, *, pr_url: str, title: str | None,
-    rollup: list | None,
+    rollup: list | None, publish: bool = True,
 ) -> bool:
     """Whether the human acceptance gate holds this delivery (ONE decision).
 
@@ -84,7 +84,7 @@ def holds(
         return False
     return merge_exec.publish_human_review_checklist(
         worktree, config, run_id=run_id, pr_url=pr_url, repo=source_repo,
-        issue=number, title=title, rollup=rollup,
+        issue=number, title=title, rollup=rollup, publish=publish,
     )
 
 
@@ -109,6 +109,37 @@ def _repository_config(
     )
 
 
+def wait_holds(
+    config: "RunnerConfig | None", source_repo: str, issue: dict, found,
+    *, publish: bool = True,
+) -> bool:
+    """Whether the human acceptance gate holds this opened-PR candidate.
+
+    The ONE decision behind `skip` and the read-only `orbi explain`
+    preview (Issue #2691): `publish=False` decides the wait without
+    posting the checklist.
+    """
+    if config is None or not config.human_review_gate:
+        return False
+    config = _repository_config(config, source_repo)
+    if config is None:
+        return False
+    number = int(issue["number"])
+    try:
+        pr_state, _head, rollup = review_wait.pr_delivery_head_rollup(
+            found.parsed.pr_url, source_repo,
+        )
+    except Exception:
+        return False
+    if pr_state != "OPEN":
+        return False
+    return holds(
+        config, source_repo, number, found.parsed.run_id,
+        label_name_set(issue), pr_url=found.parsed.pr_url,
+        title=issue.get("title"), rollup=rollup, publish=publish,
+    )
+
+
 def skip(
     config: "RunnerConfig | None", source_repo: str, issue: dict, found,
 ) -> bool:
@@ -127,25 +158,8 @@ def skip(
     would use (see `_repository_config`). An unreadable policy is not a
     known wait either — the candidate proceeds and the dispatch blocks it.
     """
-    if config is None or not config.human_review_gate:
+    if not wait_holds(config, source_repo, issue, found):
         return False
-    config = _repository_config(config, source_repo)
-    if config is None:
-        return False
-    number = int(issue["number"])
-    try:
-        pr_state, _head, rollup = review_wait.pr_delivery_head_rollup(
-            found.parsed.pr_url, source_repo,
-        )
-    except Exception:
-        return False
-    if pr_state != "OPEN":
-        return False
-    if not holds(
-        config, source_repo, number, found.parsed.run_id,
-        label_name_set(issue), pr_url=found.parsed.pr_url,
-        title=issue.get("title"), rollup=rollup,
-    ):
-        return False
-    event("claim_yield", issue=number, reason="scene_human_review_wait")
+    event("claim_yield", issue=int(issue["number"]),
+          reason="scene_human_review_wait")
     return True

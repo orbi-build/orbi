@@ -973,15 +973,25 @@ orbi status --repo OWNER/REPO --config orbi.toml
 orbi status --repo OWNER/REPO --issue 42 --follow --config orbi.toml
 
 # Read-only: say whether a fresh claim could take one Issue and every
-# reason it cannot, each with the fact behind it, and list every delivery
-# attempt reconstructed from the Issue's trusted comments (who ran it, run
-# id, start, ending and PR); --repo selects the repository when several are
-# configured, and --json prints the versioned Explain document including
-# the "attempts" list. A fresh claim of the example below would print:
+# reason it cannot, each with the fact behind it, or for an Issue still in
+# a delivery state (ai-in-progress / ai-pr-opened / ai-fix-needed /
+# ai-awaiting-merge) what this deployment's resume scans would do with it
+# (running / not_resumable / waiting / to_dispatch_blocked / resumable,
+# every reason with its fact, and keep: worktree and open PR), without
+# changing anything; list every delivery attempt reconstructed from the
+# Issue's trusted comments (who ran it, run id, start, ending and PR);
+# --repo selects the repository when several are configured, and --json
+# prints the versioned Explain document including "resume" and "attempts".
+# A fresh-claim example prints:
 #   issue: acme/shop#47 Restore checkout https://github.com/acme/shop/issues/47 state=open labels=ai-ready
 #   claim: not claimable
 #     outside_active_milestone: milestone=v0.7.90 active=v0.7.91
 #     blocked_by: #2669
+# A delivery-state example (implementation stage, another slot busy) prints:
+#   issue: acme/shop#42 Restore checkout https://github.com/acme/shop/issues/42 state=open labels=ai-in-progress
+#     resume: waiting
+#       waiting_for_idle_runner: slot=2
+#     keep: worktree=present pr=-
 # When the Issue has delivery attempts, the text view adds the attempts
 # section (one indented line per attempt, oldest first):
 #   attempts:

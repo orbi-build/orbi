@@ -601,8 +601,7 @@ def _delivery_checklist(
 
 def publish_human_review_checklist(
     worktree: Path, config: config_domain.RunnerConfig, *, run_id: str,
-    pr_url: str, repo: str, issue: int, rollup: list | None,
-    title: str | None = None,
+    pr_url: str, repo: str, issue: int, rollup: list | None, title: str | None = None, publish: bool = True,
 ) -> bool:
     """Put this run's acceptance checklist on the Issue, exactly once.
 
@@ -613,9 +612,10 @@ def publish_human_review_checklist(
     body), present appends nothing, a failed read journals
     `human_review_checklist_failed` and posts nothing (never a duplicate
     on an unknown outcome, #2338; the #2336 repair). Returns whether a
-    person must confirm, unchanged by a failed write.
+    person must confirm, unchanged by a failed write. `publish=False` is the read-only preview (`orbi explain`, Issue #2691).
     """
     checklist = _delivery_checklist(worktree, config, rollup=rollup, pr_url=pr_url)
+    if not publish: return bool(checklist["column2"])
     body = human_review.render_checklist_comment(
         run_id=run_id, pr_url=pr_url, language_code=language.of(config),
         checklist=checklist, status_url=config.status_url, issue=issue,

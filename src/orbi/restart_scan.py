@@ -109,6 +109,26 @@ def _local_resume_scene(
     return (str(state["run_id"]), newest), retained_seen
 
 
+def worktree_resume_status(
+    repo_dir: Path, source_repo: str, number: int,
+) -> tuple[str, tuple[str, Path] | None]:
+    """Classify this deployment's local worktree lookup (Issue #2691).
+
+    The one lookup `_local_resume_scene` answers, reduced to the facts
+    `orbi explain` shows: `present` (a valid resume scene), `invalid`
+    (a matching worktree whose run state is missing or corrupt — the
+    dispatch's #219 terminal block), `retained` (only a terminally
+    retained failed attempt) or `absent` (no local worktree).
+    """
+    try:
+        scene, retained = _local_resume_scene(repo_dir, source_repo, number)
+    except RuntimeError:
+        return "invalid", None
+    if scene is not None:
+        return "present", scene
+    return ("retained" if retained else "absent"), None
+
+
 def worktree_resume_scene(
     repo_dir: Path, source_repo: str, number: int,
 ) -> tuple[str, Path] | None:

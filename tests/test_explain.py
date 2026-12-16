@@ -88,6 +88,46 @@ if args[0] == "issue" and args[1] == "view":
     print(json.dumps(out))
     sys.exit(0)
 
+if args[0] == "pr" and args[1] == "view":
+    number = int(args[2])
+    pr = state.get("prs", {{}}).get(str(number))
+    if pr is None:
+        fail(f"gh: Could not resolve to a PullRequest with the number of {{number}}.")
+    fields = args[args.index("--json") + 1].split(",")
+    defaults = {{
+        "state": "OPEN", "url": f"https://github.com/{{state['repo']}}/pull/{{number}}",
+        "headRefOid": "a" * 40, "statusCheckRollup": [],
+        "baseRefName": "main", "baseRefOid": "b" * 40,
+        "headRefName": "orbi/branch", "isCrossRepository": False,
+        "number": number,
+    }}
+    out = {{}}
+    for field in fields:
+        out[field] = pr.get(field, defaults.get(field))
+    print(json.dumps(out))
+    sys.exit(0)
+
+if args[0] == "pr" and args[1] == "list":
+    fields = args[args.index("--json") + 1].split(",")
+    head = None
+    if "--head" in args:
+        head = args[args.index("--head") + 1]
+    rows = []
+    for key, pr in state.get("prs", {{}}).items():
+        number = int(pr.get("number", key))
+        row = {{
+            "state": "OPEN", "url": f"https://github.com/{{state['repo']}}/pull/{{number}}",
+            "headRefOid": "a" * 40, "baseRefName": "main",
+            "baseRefOid": "b" * 40, "headRefName": "orbi/branch",
+            "isCrossRepository": False, "number": number,
+        }}
+        row.update(pr)
+        if head is not None and row.get("headRefName") != head:
+            continue
+        rows.append({{field: row.get(field) for field in fields}})
+    print(json.dumps(rows))
+    sys.exit(0)
+
 if args[0] == "auth" and args[1] == "status":
     login = state.get("login", "orbi-bot")
     print(
@@ -407,9 +447,23 @@ def test_explain_agrees_with_the_claim_scan(
     )
     assert result.returncode == 0, result.stderr
     document = json.loads(result.stdout)
-    assert document["claim"]["claimable"] is claimed, (
-        f"{name}: explain={document['claim']} claim={picked}"
-    )
+    delivery_labels_present = {
+        delivery_labels.IN_PROGRESS_LABEL,
+        delivery_labels.PR_OPENED_LABEL,
+        delivery_labels.FIX_NEEDED_LABEL,
+        delivery_labels.AWAITING_MERGE_LABEL,
+    } & set(labels)
+    if delivery_labels_present:
+        assert document["claim"] is None
+        assert document["resume"]["state"] in {
+            "not_resumable", "to_dispatch_blocked",
+        }
+        assert document["resume"]["reasons"]
+    else:
+        assert document["claim"]["claimable"] is claimed, (
+            f"{name}: explain={document['claim']} claim={picked}"
+        )
+        assert document["resume"] is None
 
 
 # --- multiple reasons in table order ---------------------------------------
@@ -442,7 +496,7 @@ def test_explain_lists_every_reason_with_its_facts_in_text_and_json(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     document = json.loads(result.stdout)
-    assert document["version"] == 2
+    assert document["version"] == 3
     assert document["repo"] == REPO
     assert document["issue"]["number"] == 47
     assert document["issue"]["title"] == "Restore checkout"
@@ -744,20 +798,24 @@ def test_explain_in_process_in_delivery_epic_and_external_candidate(
     assert cli.main(
         ["explain", "48", "--config", str(config), "--json"],
     ) == 0
-    assert json.loads(capsys.readouterr().out)["claim"] == {
-        "claimable": False,
+    document = json.loads(capsys.readouterr().out)
+    assert document["claim"] is None
+    assert document["resume"] == {
+        "state": "not_resumable",
         "reasons": [
-            {"code": "in_delivery",
-             "label": delivery_labels.IN_PROGRESS_LABEL},
-            {"code": "epic_not_claimed"},
+            {"code": "no_local_run_state"},
+            {"code": "scene_not_claimable"},
         ],
+        "keep": {"pr_url": None, "worktree": False},
     }
     assert cli.main(
         ["explain", "49", "--config", str(config), "--json"],
     ) == 0
-    assert json.loads(capsys.readouterr().out)["claim"] == {
+    document = json.loads(capsys.readouterr().out)
+    assert document["claim"] == {
         "claimable": True, "reasons": [],
     }
+    assert document["resume"] is None
 
 
 def test_explain_in_process_reports_held_slot(tmp_path, monkeypatch, capsys):
@@ -1008,7 +1066,7 @@ def test_explain_lists_failed_attempt_then_merged_retry(tmp_path):
     ])
     result, document = _run_attempts(tmp_path, state)
     assert result.returncode == 0, result.stderr
-    assert document["version"] == 2
+    assert document["version"] == 3
     assert document["attempts"] == [
         {
             "by": "orbi-bot", "run_id": "86b57234",
