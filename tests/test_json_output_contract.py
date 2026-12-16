@@ -151,8 +151,16 @@ if command == "setup":
         fake_run_factory, make_config, make_run_state,
     )
     import orbi.pilot_setup as pilot_setup
+    import orbi.scheduler as scheduler
     from orbi import setup_checks
 
+    # The setup fixture world is systemd-shaped (test_pilot_setup pins
+    # the same seam in tests/conftest.py), so a macOS host must dispatch
+    # to the systemd fixtures here instead of its own launchd session.
+    real_detect = scheduler.detect
+    mp.setattr(
+        scheduler, "detect", lambda system=None: real_detect("Linux"),
+    )
     repo, installed, state = make_run_state(root)
     prompts = root / "prompts"
     prompts.mkdir(exist_ok=True)
