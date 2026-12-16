@@ -60,10 +60,45 @@ def _isolate_provider_key_env(monkeypatch):
 # --- orbi check ---------------------------------------------------------------
 
 
-def test_check_success_report_is_byte_identical(tmp_path, monkeypatch, capsys):
-    """Every `check=<step> ok ...` line, in order, byte for byte."""
-    make_world(tmp_path)
+CHECK_MODEL_PROVIDER_CASES = [
+    # A `pi_providers` file (Path B): the selection and the key name.
+    (
+        True, "",
+        "check=model_provider ok provider=openai model=your-model "
+        "key=PROVIDER_API_KEY=set",
+    ),
+    # No `pi_providers` (Path A, Issue #2686): Pi's own providers,
+    # whose credentials Orbi cannot verify; the selection stays optional.
+    (
+        False, "",
+        "check=model_provider ok source=pi provider=- model=- "
+        "auth=unverified",
+    ),
+    (
+        False, 'pi_provider = "openai"\npi_model = "gpt"\n',
+        "check=model_provider ok source=pi provider=openai model=gpt "
+        "auth=unverified",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("with_provider_file", "selection", "model_line"),
+    CHECK_MODEL_PROVIDER_CASES,
+)
+def test_check_success_report_is_byte_identical(
+    tmp_path, monkeypatch, capsys, with_provider_file, selection, model_line,
+):
+    """Every `check=<step> ok ...` line, in order, byte for byte — for a
+    `pi_providers` deployment (Path B) and for Pi's own providers."""
+    home = make_world(tmp_path)
     config_path = tmp_path / "run" / "orbi.toml"
+    if not with_provider_file:
+        config_path.write_text(
+            f'source_repos = ["{REPO}"]\n'
+            f'deploy_home = "{home}"\n' + selection,
+            encoding="utf-8",
+        )
     run_command = check_run_factory({})
     lines = pilot_setup.run_checks(config_path, run_command=run_command)
     assert lines == [
@@ -80,8 +115,7 @@ def test_check_success_report_is_byte_identical(tmp_path, monkeypatch, capsys):
         f"check=repo ok repo={REPO}",
         "check=transport ok protocol=ssh "
         f"url=git@github.com:{REPO}.git",
-        "check=model_provider ok provider=openai model=your-model "
-        "key=PROVIDER_API_KEY=set",
+        model_line,
         "prerequisites=ok checks=12",
     ]
 
@@ -127,33 +161,6 @@ CHECK_FAILURES = [
         "connecting-to-github-with-ssh\n",
     ),
 ]
-
-
-@pytest.mark.parametrize(("selection", "expected"), [
-        ("", "provider=- model=-"),
-        ('pi_provider = "openai"\npi_model = "gpt"\n',
-         "provider=openai model=gpt"),
-    ])
-def test_check_path_a_provider_line_is_byte_identical(
-    tmp_path, monkeypatch, capsys, selection, expected,
-):
-    home = make_world(tmp_path)
-    config_path = tmp_path / "run" / "orbi.toml"
-    config_path.write_text(
-        f'source_repos = ["{REPO}"]\n'
-        f'deploy_home = "{home}"\n' + selection,
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(cli_commands, "run_command", check_run_factory({}))
-    assert cli.main(["check", "--config", str(config_path)]) == 0
-    captured = capsys.readouterr()
-    assert captured.err == ""
-    lines = captured.out.splitlines()
-    assert lines[-2] == (
-        f"check=model_provider ok source=pi {expected} auth=unverified"
-    )
-    assert lines[-1] == "prerequisites=ok checks=12"
-    assert "NOT CONFIGURED" not in captured.out
 
 
 @pytest.mark.parametrize(("state", "expected"), CHECK_FAILURES)
