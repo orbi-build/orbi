@@ -1,35 +1,29 @@
 """Cross-process concurrency slots for Orbi.
 
-The local machine can only serve a limited number of concurrent Pilot
-tasks, so the configured ``max_concurrency`` is enforced with one slot
-file per allowed task under ``<repo_dir>/.orbi/slots/``.
-
-Each slot file is a plain file whose exclusive ``flock(2)`` lock is the
-ownership token:
+The configured ``max_concurrency`` is enforced with one slot file per allowed
+task under ``<repo_dir>/.orbi/slots/``. Each slot file is a plain file whose
+exclusive ``flock(2)`` lock is the ownership token:
 
 - Take: open the slot file (created if missing), try
-  ``flock(fd, LOCK_EX | LOCK_NB)``, and only once the lock is held write
-  the holder PID as observational metadata. The
-  kernel grants the lock to at most one process at a time, so at most one
-  Runner ever owns a given slot. No in-process counter, no GitHub label,
-  no distributed lock, no stale-PID or age heuristic.
-- Holder: the lock is owned by the open file descriptor, not by the PID.
-  A live holder can never lose its slot based on elapsed time or a
-  missing write — even if it pauses arbitrarily long before or after
-  taking the lock.
-- Delivery identity: after selecting a delivery the holder
-  rewrites its slot file to ``<pid>\\n<repo>#<issue>`` — line 1 stays the
-  holder PID, line 2 names the (repo, issue) the holder is working on.
-  Like the PID, the identity is observational metadata; the flock stays
-  the only ownership token. It lets another runner's resume scan skip
-  exactly the deliveries that are in flight instead of abandoning the
-  whole scan (the pre-#809 whole-slot-dir guard starved every review
-  while any delivery was in flight).
-- Release: closing the descriptor releases the lock, and the kernel
-  releases it when the process exits for ANY reason (normal exit,
-  SIGTERM, SIGKILL). There is no atexit hook, no signal handler and no
-  unlink protocol: a dead holder can never keep a slot, so an abnormal
-  exit never deadlocks the machine.
+  ``flock(fd, LOCK_EX | LOCK_NB)``, and only once the lock is held write the
+  holder PID as observational metadata. The kernel grants the lock to at most
+  one process at a time, so at most one Runner ever owns a given slot. No
+  in-process counter, no GitHub label, no distributed lock, no stale-PID or
+  age heuristic.
+- Holder: the lock belongs to the open descriptor, not the PID. A live holder
+  can never lose its slot based on elapsed time or a missing write — even if
+  it pauses arbitrarily long before or after taking the lock.
+- Delivery identity: after selecting a delivery the holder rewrites its slot
+  file to ``<pid>\\n<repo>#<issue>`` (line 1 PID, line 2 repo#issue). Like
+  the PID it is observational metadata; the flock stays the only ownership
+  token. It lets another runner's resume scan skip exactly the in-flight
+  deliveries (the pre-#809 whole-slot-dir guard starved every review).
+- Release: closing the descriptor releases the lock (the kernel also releases
+  it on any process exit). No atexit hook, signal handler or unlink protocol:
+  a dead holder can never keep a slot, so an abnormal exit never deadlocks.
+- Above the limit: a slot locked by a live process above the configured
+  ``max_concurrency`` (after a reduction) still occupies capacity and
+  protects its delivery from resume; only locked slots count.
 
 No database, queue, daemon, or fallback.
 """
@@ -148,12 +142,11 @@ def slot_path(state_dir: Path, index: int) -> Path:
 def acquire_slot(state_dir: Path, capacity: int, pid: int) -> Slot | None:
     """Take one free slot, or return None when all are already held.
 
-    ``capacity`` is the configured ``max_concurrency``. Each slot index
-    is tried in order: the slot file is created if missing and the
-    exclusive ``flock`` is attempted non-blocking. The kernel makes the
-    take mutually exclusive across processes — a slot whose lock is held
-    by another live process is skipped, and no heuristic can ever grant
-    the same slot to two live holders.
+    ``capacity`` is the configured ``max_concurrency``. Each slot index is
+    tried in order: the slot file is created if missing and the exclusive
+    ``flock`` is attempted non-blocking. The kernel makes the take mutually
+    exclusive across processes — a held slot is skipped, and a live holder
+    in a slot above ``capacity`` (after a reduction) still counts.
     """
     state_dir = Path(state_dir)
     state_dir.mkdir(parents=True, exist_ok=True)
@@ -173,6 +166,13 @@ def acquire_slot(state_dir: Path, capacity: int, pid: int) -> Slot | None:
             os.close(fd)
             continue  # held by another live process: try the next index
         except OSError:
+            os.close(fd)
+            return None
+        # Every OTHER live holder counts against capacity, including a slot
+        # above capacity left by a higher previous limit (slot_states
+        # reports only locked slots, never a leftover file).
+        states = slot_states(state_dir, capacity)
+        if sum(r.held and r.index != index for r in states) >= capacity:
             os.close(fd)
             return None
         return Slot(path, fd)
@@ -213,13 +213,18 @@ def _read_content(path: Path) -> str | None:
 def slot_states(state_dir: Path, capacity: int) -> list[SlotState]:
     """Observe every slot: lock ownership plus its metadata snapshot.
 
-    The flock probe is the ownership truth: a free slot reports no
-    pid/delivery even when a stale file is left behind; a held slot
-    reports ``pid=None`` when the pid is unreadable (fail closed).
+    Indices 1..``capacity`` appear, plus any live-held slot above it. The
+    flock probe is the ownership truth: a free slot reports no pid/delivery
+    even when a stale file is left behind; a held slot reports ``pid=None``
+    when the pid is unreadable (fail closed).
     """
     state_dir = Path(state_dir)
+    indices = set(range(1, capacity + 1))
+    if state_dir.is_dir():
+        indices |= {int(p.name[5:]) for p in state_dir.iterdir()
+                    if p.name.startswith("slot-") and p.name[5:].isdigit()}
     rows: list[SlotState] = []
-    for index in range(1, capacity + 1):
+    for index in sorted(indices):
         path = slot_path(state_dir, index)
         if not path.is_file():
             rows.append(SlotState(index, False, None, None, None))
@@ -241,7 +246,7 @@ def slot_states(state_dir: Path, capacity: int) -> list[SlotState]:
             rows.append(SlotState(index, False, None, None, None))
         finally:
             os.close(fd)
-    return rows
+    return [row for row in rows if row.held or row.index <= capacity]
 
 
 def slot_occupancy(state_dir: Path, capacity: int) -> list[tuple[int, int | None]]:
