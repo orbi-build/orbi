@@ -9,8 +9,8 @@ from pathlib import Path
 import pytest
 
 from fakes.insights import (
-    BASE_TIME, REPO, commit_file, delivery_pr, git, install_gh,
-    install_judgment, init_repo,
+    BASE_TIME, REPO, closing_reference, commit_file, delivery_pr, git,
+    install_gh, install_judgment, init_repo,
 )
 from orbi import insights, insights_cache
 from orbi.insights_diff import (
@@ -198,7 +198,7 @@ def test_a_later_change_reaches_the_judge_with_its_own_issue(
             "body": "Fixes #2426 ... Built by Orbi from Issue #2426",
         }]},
         pr_views={2428: {
-            "closingIssuesReferences": [{"number": 2426}],
+            "closingIssuesReferences": [closing_reference(2426)],
         }},
         issues={2426: {
             "number": 2426,
@@ -247,7 +247,7 @@ def test_an_unreadable_later_change_issue_keeps_the_pr_text(
         monkeypatch,
         commit_prs={sha: [{"number": 9, "title": "PR title"}]},
         pr_views={9: {
-            "closingIssuesReferences": [{"number": 12}],
+            "closingIssuesReferences": [closing_reference(12)],
         }},
         # The Issue read fails: gh answers no Issue #12.
         issues={},
@@ -256,6 +256,53 @@ def test_an_unreadable_later_change_issue_keeps_the_pr_text(
     change = insights._change_text(repo, REPO, item)
 
     assert change["text"] == "Pull request #9: PR title"
+
+
+def test_a_foreign_later_change_issue_is_not_read_locally(
+        monkeypatch, tmp_path):
+    """Issue #2696: another repository's Issue number never resolves to a
+    colliding local item, and no local Issue read is issued."""
+    repo = init_repo(tmp_path / "repo")
+    sha = commit_file(repo, "a.txt", "a\n", "later change", BASE_TIME)
+    item = {"commit": sha, "diff": "", "touched_diff": ""}
+    fake = install_gh(
+        monkeypatch,
+        commit_prs={sha: [{"number": 9, "title": "PR title",
+                           "body": "PR body"}]},
+        pr_views={9: {"closingIssuesReferences": [
+            closing_reference(12, "other/repo"),
+        ]}},
+        issues={12: {"number": 12, "title": "Colliding local issue",
+                     "body": "Wrong text."}},
+    )
+
+    change = insights._change_text(repo, REPO, item)
+
+    assert change["text"] == "Pull request #9: PR title\n\nPR body"
+    assert not [c for c in fake.commands
+                if c[:3] == ["gh", "issue", "view"]]
+
+
+def test_a_foreign_reference_before_a_local_one_keeps_the_local_issue(
+        monkeypatch, tmp_path):
+    repo = init_repo(tmp_path / "repo")
+    sha = commit_file(repo, "a.txt", "a\n", "later change", BASE_TIME)
+    item = {"commit": sha, "diff": "", "touched_diff": ""}
+    install_gh(
+        monkeypatch,
+        commit_prs={sha: [{"number": 9, "title": "PR title"}]},
+        pr_views={9: {"closingIssuesReferences": [
+            closing_reference(12, "other/repo"),
+            closing_reference(13),
+        ]}},
+        issues={13: {"number": 13, "title": "Local motivating issue",
+                     "body": "The local reason."}},
+    )
+
+    change = insights._change_text(repo, REPO, item)
+
+    assert "Issue #13: Local motivating issue" in change["text"]
+    assert "The local reason." in change["text"]
 
 
 def test_a_malformed_later_change_issue_keeps_the_pr_text(
@@ -267,7 +314,7 @@ def test_a_malformed_later_change_issue_keeps_the_pr_text(
     install_gh(
         monkeypatch,
         commit_prs={sha: [{"number": 9, "title": "PR title"}]},
-        pr_views={9: {"closingIssuesReferences": [{"number": 12}]}},
+        pr_views={9: {"closingIssuesReferences": [closing_reference(12)]}},
         issues={12: {"number": 13, "title": "A different Issue"}},
     )
 
@@ -471,7 +518,9 @@ def test_parse_verdicts_rejects_a_non_object_item():
 
 
 def test_closing_issue_skips_a_malformed_reference():
-    pr = dict(PR, closingIssuesReferences=[None, {"number": 6}])
+    pr = dict(PR, closingIssuesReferences=[
+        None, {"number": 7}, closing_reference(6),
+    ])
     assert insights.delivery_from_pr(pr, REPO).issue_number == 6
 
 

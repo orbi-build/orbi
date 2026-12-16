@@ -100,6 +100,14 @@ def scenario_repo(path: Path, delivered: str, later: str, *,
     return repo, delivery, merged_at
 
 
+def closing_reference(number: int, repo: str = REPO) -> dict:
+    owner, name = repo.split("/", 1)
+    return {
+        "number": number,
+        "repository": {"owner": {"login": owner}, "name": name},
+    }
+
+
 def delivery_pr(number: int, issue: int, merge_commit: str,
                 merged_at: datetime, *,
                 title: str = "Delivery", body: str = "body",
@@ -111,7 +119,7 @@ def delivery_pr(number: int, issue: int, merge_commit: str,
         "baseRefName": "main",
         "mergedAt": merged_at.isoformat(),
         "mergeCommit": {"oid": merge_commit},
-        "closingIssuesReferences": [{"number": issue}],
+        "closingIssuesReferences": [closing_reference(issue)],
         "commits": [{"oid": sha} for sha in (commits or (merge_commit,))],
     }
 

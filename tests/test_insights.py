@@ -12,8 +12,8 @@ import subprocess
 from datetime import timedelta
 
 from fakes.insights import (
-    BASE_TIME, REPO, clone, commit_file, delivery_pr, git, init_repo,
-    install_gh, install_judgment, remote_path,
+    BASE_TIME, REPO, clone, closing_reference, commit_file, delivery_pr,
+    git, init_repo, install_gh, install_judgment, remote_path,
 )
 from orbi import config as config_domain
 from orbi import insights, insights_cache, insights_proposal
@@ -253,7 +253,7 @@ def test_the_evidence_carries_the_issue_the_later_change_was_made_for(
             },
         },
         commit_prs=commit_prs,
-        pr_views={11: {"closingIssuesReferences": [{"number": 12}]}},
+        pr_views={11: {"closingIssuesReferences": [closing_reference(12)]}},
     )
     calls = []
     install_judgment(monkeypatch, {10: {"verdicts": [{

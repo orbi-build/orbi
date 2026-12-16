@@ -38,6 +38,7 @@ from pathlib import Path
 from orbi import (
     github, insights_cache, insights_proposal, issue_material, timestamps,
 )
+from orbi.closing_references import local_closing_issue
 from orbi.gitops import fetch_base_ref, is_delivery_branch
 from orbi.insights_diff import delivery_diff, find_rework
 from orbi.insights_judge import (
@@ -109,15 +110,18 @@ def list_pull_requests(repo: str) -> list[dict]:
     return items
 
 
-def _closing_issue(pr: dict) -> int:
+def _closing_issue(pr: dict, repo: str) -> int:
     references = pr.get("closingIssuesReferences")
     if references is None:
         return int(pr["number"])
     if not isinstance(references, list):
         raise ValueError("delivery closingIssuesReferences is malformed")
     for reference in references:
-        number = reference.get("number") if isinstance(reference, dict) else None
-        if isinstance(number, int):
+        try:
+            number = local_closing_issue(repo, reference)
+        except ValueError:
+            continue
+        if number is not None:
             return number
     return int(pr["number"])
 
@@ -152,7 +156,7 @@ def delivery_from_pr(pr: dict, repo: str) -> Delivery:
     url = pr.get("url")
     return Delivery(
         number=number,
-        issue_number=_closing_issue(pr),
+        issue_number=_closing_issue(pr, repo),
         title=title if isinstance(title, str) else "",
         body=body if isinstance(body, str) else "",
         url=url if isinstance(url, str) else
@@ -247,7 +251,7 @@ def _later_change_issue_text(repo: str, number: int) -> str:
         closing = github.pr_view(
             number, "closingIssuesReferences", repo=repo,
         )
-        issue_number = _closing_issue({"number": number, **closing})
+        issue_number = _closing_issue({"number": number, **closing}, repo)
         if issue_number == number:
             return ""
         issue = github.issue_view(
