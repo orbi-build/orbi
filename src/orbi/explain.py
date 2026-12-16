@@ -12,14 +12,15 @@ import argparse
 import sys
 
 from orbi import (
-    claim_decision, delivery_labels, effective_config, failure, github,
-    json_output, pilot_slots, pi_activity, release, status_observe,
+    claim_decision, delivery_history, delivery_labels, effective_config,
+    failure, github, json_output, pilot_slots, pi_activity, release,
+    status_observe,
 )
 from orbi import config as config_domain
 from orbi.delivery_labels import label_name_set
 from orbi.journal import redact_secrets
 
-EXPLAIN_VERSION = 1  # bumped whenever this document's shape changes.
+EXPLAIN_VERSION = 2  # bumped whenever this document's shape changes.
 ISSUE_FIELDS = "number,title,url,state,labels,milestone,blockedBy,body"
 READ_TIMEOUT_SECONDS = 30
 
@@ -137,6 +138,8 @@ def explain_issue(
         issue, delivery, repo=repo, active_milestone=active_milestone,
         queue_label=queue_label, config=config,
     )
+    comments = github.issue_comments(number, repo=repo)
+    attempts = delivery_history.delivery_attempts(comments, repo=repo)
     return {
         "version": EXPLAIN_VERSION,
         "repo": repo,
@@ -148,6 +151,7 @@ def explain_issue(
             "labels": list(delivery.labels),
         },
         "claim": {"claimable": not reasons, "reasons": reasons},
+        "attempts": attempts,
     }
 
 
@@ -168,6 +172,21 @@ def _format_reason(reason: dict) -> str:
     return f"  {code}: {detail}" if detail else f"  {code}"
 
 
+def _format_attempt(attempt: dict) -> str:
+    line = (
+        f"    by={attempt['by']} run={attempt['run_id'] or '-'} "
+        f"started={attempt['started_at'] or '-'} "
+        f"ended={attempt['ended'] or '-'}"
+    )
+    if attempt["reason_code"] is not None:
+        line += f" reason={attempt['reason_code']}"
+    if attempt["pr_url"] is not None:
+        line += f" pr={attempt['pr_url']}"
+    if attempt["review_rounds"] is not None:
+        line += f" review_rounds={attempt['review_rounds']}"
+    return line
+
+
 def render_text(document: dict) -> str:
     """Render the text view from the same explanation document."""
     issue = document["issue"]
@@ -183,9 +202,13 @@ def render_text(document: dict) -> str:
     claim = document["claim"]
     if claim["claimable"]:
         lines.append("claim: claimable")
-        return "\n".join(lines)
-    lines.append("claim: not claimable")
-    lines.extend(_format_reason(reason) for reason in claim["reasons"])
+    else:
+        lines.append("claim: not claimable")
+        lines.extend(_format_reason(reason) for reason in claim["reasons"])
+    attempts = document.get("attempts") or []
+    if attempts:
+        lines.append("  attempts:")
+        lines.extend(_format_attempt(attempt) for attempt in attempts)
     return "\n".join(lines)
 
 
