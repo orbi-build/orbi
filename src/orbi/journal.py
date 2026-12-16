@@ -192,7 +192,7 @@ JOURNAL_EVENTS: dict[str, str] = {
     "foreign_pr_ignored": "a cross-repository PR was ignored in a branch lookup",
     "claim_yield": "the claim was yielded to a concurrent claimant",
     "claim_read_failed": "a claim-time GitHub read could not complete (fail open, the next tick retries)",
-    "restart_scan_skipped": "an in-flight Issue was skipped: this deployment holds no worktree for it (Issue #2256)",
+    "restart_scan_skipped": "an in-flight Issue was skipped: this deployment holds no resumable worktree for it (Issue #2256, #2694)",
     "clarify_needs_detail": "the thin-ticket gate stopped the claim: the missing pieces are on the Issue",
     "clarify_already_stopped": "the thin-ticket gate saw an unchanged, already-stopped body: no model call, comment or notification",
     "clarify_stop_untrusted": "a comment carried a stop marker this runner did not write: ignored, the gate judges normally",

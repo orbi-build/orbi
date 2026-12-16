@@ -26,6 +26,7 @@ domain, imports the `journal` seam and never imports `runner`.
 import math
 from pathlib import Path
 
+from orbi import run_state
 from orbi.delivery_scene import RunContext
 from orbi.gitops import remove_worktree
 from orbi.journal import LOGGER, event, run_command
@@ -136,6 +137,9 @@ def retain_worktree(*, worktree: Path, issue: int, run_id: str,
     """Keep a terminally failed scene on disk and log it."""
     run_command(["git", "checkout", "--detach"], cwd=worktree)
     head = run_command(["git", "rev-parse", "HEAD"], cwd=worktree)
+    # The retained scene is inspection evidence, never resumable (Issue
+    # #2694): mark its run state so the shared restart lookup skips it.
+    run_state.mark_terminal_retained(worktree)
     event(
         "worktree_retained", issue=issue, run_id=run_id,
         worktree=worktree, branch=branch, head=head,

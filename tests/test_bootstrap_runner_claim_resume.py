@@ -27,7 +27,9 @@ from tests.fakes.gitops import remote_head_answer
 from tests.test_progress_wiring import make_fake_gh
 
 from seam import seam
+from tests.fakes import bootstrap_delivery as bootstrap_fakes
 from tests.fakes.bootstrap_delivery import make_session_jsonl
+from tests.fakes.github import FakeGh
 from tests.test_bootstrap_runner_outcome import _gh_api
 
 
@@ -1027,3 +1029,59 @@ def test_process_issue_claim_yield_guard_honors_custom_dispatch_label(
     config = config_domain.RunnerConfig(repo_dir=tmp_path, prompt=tmp_path / "prompt.md", base_branch="main", dispatch_label="repo-ready")
     result = runner.process_issue(issue, config, "owner/repo")
     assert result == runner.IssueResult("claim-yielded", None)
+
+
+# --- Issue #2694: a retained terminal scene never authorizes a restart -----
+
+
+def test_process_issue_resumes_unmarked_run_beside_retained_terminal_scene(
+    monkeypatch, tmp_path, caplog,
+):
+    """Issue #2694: the dispatch's shared lookup ignores A's retained
+    failed attempt even though its start stamp is newer, and resumes the
+    local interrupted run's own run id and worktree."""
+    branch = "orbi/owner.invalid-repo-backlog-issue-4"
+    fake = FakeGh("owner.invalid/repo-backlog", login="selfhosted")
+    fake.add_issue(4, labels=("ai-in-progress",))
+
+    worktrees = tmp_path / ".worktrees"
+    old = worktrees / "orbi-owner.invalid-repo-backlog-issue-4-ffffffff"
+    old.mkdir(parents=True)
+    run_state.write_run_state_file(old, {
+        "run_id": "ffffffff", "issue": 4,
+        "repo": "owner.invalid/repo-backlog", "branch": branch,
+        "worktree": str(old), "created_at": "2099-01-01T00:00:00Z",
+    })
+    run_state.mark_terminal_retained(old)
+    (old / "old-change.txt").write_text("retained\n", encoding="utf-8")
+    new = worktrees / "orbi-owner.invalid-repo-backlog-issue-4-bbbb2222"
+    new.mkdir(parents=True)
+    run_state.write_run_state(runner.RunContext(
+        run_id="bbbb2222", issue=4, branch=branch,
+        worktree=new, source_repo="owner.invalid/repo-backlog",
+    ))
+    (new / "new-change.txt").write_text("interrupted\n", encoding="utf-8")
+
+    seen = bootstrap_fakes.install_restart_resume_seam(
+        monkeypatch, fake, worktree=new, branch=branch,
+        git_status="?? new-change.txt\n",
+    )
+    with caplog.at_level("INFO"):
+        runner.process_issue(
+            {"number": 4, "title": "Fix", "body": "Body"},
+            config_domain.RunnerConfig(
+                repo_dir=tmp_path, prompt=tmp_path / "prompt.md",
+                base_branch="main",
+            ),
+            "owner.invalid/repo-backlog",
+        )
+    assert "resuming_run" in caplog.text
+    assert "run_id=bbbb2222" in caplog.text
+    assert "run_id=ffffffff" not in caplog.text
+    comment_bodies = [c["body"] for c in fake.issues[4]["comments"]]
+    assert comment_bodies
+    assert all("ffffffff" not in body for body in comment_bodies)
+    assert len(seen["resume_contexts"]) == 1
+    assert "new-change.txt" in seen["resume_contexts"][0]
+    assert "old-change.txt" not in seen["resume_contexts"][0]
+    assert (old / "old-change.txt").read_text() == "retained\n"

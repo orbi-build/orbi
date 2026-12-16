@@ -26,7 +26,9 @@ from pathlib import Path
 import pytest
 import dataclasses
 
-from orbi import gitops, runner
+from orbi import claim, gitops, runner, run_state, worktree_retention
+from orbi.delivery_scene import RunContext
+from tests.fakes.github import FakeGh
 import orbi.journal as journal
 from orbi.delivery_labels import (
     BLOCKED_LABEL,
@@ -959,3 +961,141 @@ def test_creation_reclaim_and_status_share_the_one_worktree_parser(
     assert {entry.path for entry in gitops.list_worktrees(repo)} == {
         repo, kept,
     }
+
+
+# --- Issue #2694: a retained terminal scene never authorizes a restart ------
+
+
+def _run_state_scene(
+    repo: Path, issue: int, run_id: str, *, branch_create: bool = True,
+) -> tuple[Path, RunContext]:
+    branch = gitops.task_branch("owner/repo", issue)
+    worktree = _delivery_worktree(
+        repo, f"orbi-owner-repo-issue-{issue}-{run_id}", branch,
+        create_branch=branch_create,
+    )
+    ctx = RunContext(
+        run_id=run_id, issue=issue, branch=branch,
+        worktree=worktree, source_repo="owner/repo",
+    )
+    run_state.write_run_state(ctx)
+    return worktree, ctx
+
+
+def _started(run_id: str) -> str:
+    return (
+        f"<!-- orbi:run={run_id} -->\n"
+        "<!-- orbi:comment=started -->\n"
+        "**Orbi started Pi:** run details"
+    )
+
+
+def _ended(run_id: str, kind: str) -> str:
+    return (
+        f"<!-- orbi:run={run_id} -->\n"
+        f"<!-- orbi:comment={kind} -->\ndetail"
+    )
+
+
+def test_restart_scan_skips_retained_scene_with_another_deployments_retry(
+    tmp_path, monkeypatch, caplog,
+):
+    """Issue #2694: with only A's retained failed attempt on disk and B's
+    live retry on GitHub, A skips the Issue before any write, comment,
+    model call or push, and the retained evidence is unchanged."""
+    repo = _git_repo(tmp_path / "repo")
+    worktree, ctx = _run_state_scene(repo, 5, "aaaa1111")
+    (worktree / "unfinished-change.txt").write_text("local edit")
+
+    worktree_retention.cleanup_task_worktree(ctx, repo, keep=True)
+    fake = FakeGh("owner/repo", login="selfhosted")
+    fake.add_issue(5, labels=("ai-in-progress",))
+    fake.comment(5, _started("aaaa1111"), login="selfhosted")
+    fake.comment(5, _ended("aaaa1111", "failure"), login="selfhosted")
+    monkeypatch.setattr(seam, "run_command", fake)
+    fake.comment(5, _started("bbbb2222"), login="cloud")
+    state_before = (worktree / ".orbi" / "run-state.json").read_text()
+    before_commands = len(fake.commands)
+
+    with caplog.at_level(logging.INFO):
+        picked = claim.pick_in_progress_issue(
+            "owner/repo", repo / "slots", 1, repo_dir=repo,
+        )
+
+    assert picked is None
+    assert "restart_scan_skipped" in caplog.text
+    assert "issue=5" in caplog.text
+    assert "terminally_retained" in caplog.text
+    writes = [
+        command for command in fake.commands[before_commands:]
+        if command[:3] in (["gh", "issue", "edit"], ["gh", "issue", "comment"])
+    ]
+    assert writes == []
+    assert (worktree / "unfinished-change.txt").read_text() == "local edit"
+    assert (worktree / ".orbi" / "run-state.json").read_text() == state_before
+    # The dispatch-side shared lookup agrees: this is not a resumable scene.
+    assert runner.worktree_resume_scene(repo, "owner/repo", 5) is None
+
+
+def test_restart_scan_keeps_looking_past_a_retained_scene(
+    tmp_path, monkeypatch,
+):
+    """Issue #2694: the retained skip must not hide another eligible local
+    interruption later in the same scan page."""
+    repo = _git_repo(tmp_path / "repo")
+    worktree, ctx = _run_state_scene(repo, 5, "aaaa1111")
+    worktree_retention.cleanup_task_worktree(ctx, repo, keep=True)
+    other, _ = _run_state_scene(repo, 6, "cccc3333")
+
+    fake = FakeGh("owner/repo", login="selfhosted")
+    fake.add_issue(6, labels=("ai-in-progress",))
+    fake.add_issue(5, labels=("ai-in-progress",))
+    monkeypatch.setattr(seam, "run_command", fake)
+
+    picked = claim.pick_in_progress_issue(
+        "owner/repo", repo / "slots", 1, repo_dir=repo,
+    )
+
+    assert picked is not None and picked["number"] == 6
+    assert runner.worktree_resume_scene(repo, "owner/repo", 6) == (
+        "cccc3333", other,
+    )
+    assert runner.worktree_resume_scene(repo, "owner/repo", 5) is None
+
+
+def test_restart_lookup_resumes_a_local_interruption_beside_a_retained_scene(
+    tmp_path,
+):
+    """Issue #2694: an older retained failed attempt never outranks the
+    untouched interrupted run; the original run id and worktree resume."""
+    repo = _git_repo(tmp_path / "repo")
+    old, old_ctx = _run_state_scene(repo, 5, "aaaa1111")
+    worktree_retention.cleanup_task_worktree(old_ctx, repo, keep=True)
+    current, _ = _run_state_scene(repo, 5, "bbbb2222", branch_create=False)
+    (current / "unfinished-change.txt").write_text("keep me")
+    old_before = sorted(p.name for p in old.iterdir())
+
+    scene = runner.worktree_resume_scene(repo, "owner/repo", 5)
+
+    assert scene == ("bbbb2222", current)
+    assert sorted(p.name for p in old.iterdir()) == old_before
+    assert (current / "unfinished-change.txt").read_text() == "keep me"
+
+
+@pytest.mark.parametrize("damage", ["missing", "corrupt"])
+def test_restart_lookup_keeps_the_missing_or_corrupt_state_diagnostic(
+    tmp_path, damage,
+):
+    """Issue #2694: a genuine local interruption with missing or corrupt
+    run state still fails fast with the concrete worktree path."""
+    repo = _git_repo(tmp_path / "repo")
+    worktree, _ = _run_state_scene(repo, 7, "dddd7777")
+    state_path = run_state.run_state_path(worktree)
+    if damage == "missing":
+        state_path.unlink()
+    else:
+        state_path.write_text("{not json", encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="run state") as excinfo:
+        runner.worktree_resume_scene(repo, "owner/repo", 7)
+    assert str(worktree) in str(excinfo.value)

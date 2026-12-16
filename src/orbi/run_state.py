@@ -382,6 +382,29 @@ def read_pushed_base(worktree: Path) -> str | None:
     return _read_pushed(worktree, "pushed_base")
 
 
+TERMINAL_RETAINED_FIELD = "terminal_retained"
+
+
+def mark_terminal_retained(worktree: Path) -> None:
+    """Mark a worktree's run state as a terminally retained attempt.
+
+    Written by terminal retention (Issue #2175, #2694): the kept failed
+    scene is inspection evidence, never a run this deployment may resume.
+    A scene without a state file is left untouched — there is nothing to
+    annotate, and retention itself must still keep the evidence.
+    """
+    state = read_run_state(worktree)
+    if state is None:
+        return
+    state[TERMINAL_RETAINED_FIELD] = True
+    write_run_state_file(worktree, state)
+
+
+def is_terminal_retained(state: dict) -> bool:
+    """Whether this run state belongs to a terminally retained attempt."""
+    return state.get(TERMINAL_RETAINED_FIELD) is True
+
+
 def read_run_state(worktree: Path) -> dict | None:
     """Read the run state file; None when absent, fail fast when corrupt.
 
