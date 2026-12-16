@@ -302,6 +302,13 @@ def check_checkout(repo_dir: Path, base_branch: str,
     }
 
 
+def format_repo_check(repo: str, info: dict) -> str:
+    """One ``check=repo ok`` line, naming an unverified capability."""
+    capability = info.get("label_capability")
+    return (f"check=repo ok repo={repo}"
+            + (f" label_capability={capability}" if capability else ""))
+
+
 def run_checks(config_path: Path, *, run_command) -> list[str]:
     """The `orbi check` gate: every prerequisite, fail fast.
 
@@ -360,7 +367,7 @@ def run_checks(config_path: Path, *, run_command) -> list[str]:
 
     for repo in config.source_repos:
         try:
-            check_repo(repo, run_command)
+            info = check_repo(repo, run_command, probe_labels=False)
         except SetupError as exc:
             raise CheckError(
                 "repo_access", str(exc),
@@ -368,7 +375,7 @@ def run_checks(config_path: Path, *, run_command) -> list[str]:
                 "on it (label management needs WRITE or more)",
                 DOCS_LINKS["gh"],
             ) from exc
-        lines.append(f"check=repo ok repo={repo}")
+        lines.append(format_repo_check(repo, info))
     try:
         transport = git_transport.check_transport(
             config.repo_dir, config.source_repos,

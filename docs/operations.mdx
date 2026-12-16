@@ -970,7 +970,10 @@ orbi doctor --config orbi.toml
 # never migrated) and the model provider (value-free status). Fail
 # fast on the FIRST missing prerequisite with one structured line:
 # check_failed check=<step> reason=... fix=... docs=<official link>
-# (`orbi check` never creates the config and never mutates anything)
+# (`orbi check` never creates the config and never mutates anything).
+# Under a GitHub App installation token (empty viewerPermission) the repo
+# line reports `label_capability=unverified` without any GitHub write;
+# `orbi setup` verifies the label capability with its create+delete probe
 orbi check --config orbi.toml
 
 # One-time, idempotent initialization (new machine / new repo): gh
