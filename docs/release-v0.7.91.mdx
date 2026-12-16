@@ -1,0 +1,64 @@
+---
+title: "v0.7.91 release (latest)"
+description: "Orbi v0.7.91 release notes: `orbi status --json --read-only` shows which issue each worker holds and which issue is next for a fresh and 15 more changes."
+---
+
+`v0.7.91` was published 2026-12-16T17:17:21Z as the GitHub Release [v0.7.91](https://github.com/orbi-build/orbi/releases/tag/v0.7.91) (release task: Issue #2681).
+
+## Tag state (verified against origin)
+
+| Ref | Object | Points at |
+|---|---|---|
+| `v0.7.91` | annotated tag `eb56ee9d2ac8e4a11781ab70b72337f16684dc62` | commit `554369e13a96a7f80d655fea4afbcdf8d6eacc22` |
+
+## Release notes
+
+## Changelog
+
+### Features
+
+- `orbi status --json --read-only` shows which issue each worker holds and which issue is next for a fresh claim ([Issue #2669](https://github.com/orbi-build/orbi/issues/2669); [PR #2693](https://github.com/orbi-build/orbi/pull/2693))
+- orbi explain &lt;issue> says whether a fresh claim could take the Issue and every reason it cannot ([Issue #2672](https://github.com/orbi-build/orbi/issues/2672); [PR #2702](https://github.com/orbi-build/orbi/pull/2702))
+- orbi explain lists every delivery attempt with its ending and PR ([Issue #2690](https://github.com/orbi-build/orbi/issues/2690); [PR #2713](https://github.com/orbi-build/orbi/pull/2713))
+- orbi config shows every setting's effective value and source ([Issue #2692](https://github.com/orbi-build/orbi/issues/2692); [PR #2714](https://github.com/orbi-build/orbi/pull/2714))
+- Every --json command prints, versions and fails its document through one shared entry point ([Issue #2701](https://github.com/orbi-build/orbi/issues/2701); [PR #2712](https://github.com/orbi-build/orbi/pull/2712))
+
+### Reliability and recovery
+
+- Lowering max_concurrency from 2 to 1 can start a second worker in the same live worktree ([Issue #2699](https://github.com/orbi-build/orbi/issues/2699); [PR #2707](https://github.com/orbi-build/orbi/pull/2707))
+
+### Deployment and operations
+
+- orbi check writes nothing to GitHub under an installation token ([Issue #2685](https://github.com/orbi-build/orbi/issues/2685); [PR #2695](https://github.com/orbi-build/orbi/pull/2695))
+- A deployment using Pi's own providers (Path A) is reported as configured by check, doctor and setup ([Issue #2686](https://github.com/orbi-build/orbi/issues/2686); [PR #2698](https://github.com/orbi-build/orbi/pull/2698))
+- orbi doctor ends with one verdict line and a distinct exit code when the deployment needs attention ([Issue #2688](https://github.com/orbi-build/orbi/issues/2688); [PR #2710](https://github.com/orbi-build/orbi/pull/2710))
+- orbi doctor lists every installed deployment with its repositories, capacity and held slots ([Issue #2689](https://github.com/orbi-build/orbi/issues/2689); [PR #2711](https://github.com/orbi-build/orbi/pull/2711))
+- orbi explain says whether this deployment would resume a delivery and why not ([Issue #2691](https://github.com/orbi-build/orbi/issues/2691); [PR #2715](https://github.com/orbi-build/orbi/pull/2715))
+- Restart scan revives a failed attempt from a retained worktree while another deployment runs the retry ([Issue #2694](https://github.com/orbi-build/orbi/issues/2694); [PR #2704](https://github.com/orbi-build/orbi/pull/2704))
+
+### Observability
+
+- Document the stable fields of the delivery lifecycle journal events ([Issue #2684](https://github.com/orbi-build/orbi/issues/2684); [PR #2709](https://github.com/orbi-build/orbi/pull/2709))
+
+### Bug fixes
+
+- check and doctor report a missing implementation key when a distinct review key resolves ([Issue #2687](https://github.com/orbi-build/orbi/issues/2687); [PR #2703](https://github.com/orbi-build/orbi/pull/2703))
+- Release notes replace a shipped PR with an unrelated local PR when a closing reference crosses repositories ([Issue #2696](https://github.com/orbi-build/orbi/issues/2696); [PR #2705](https://github.com/orbi-build/orbi/pull/2705))
+- Insights gives the judge unrelated local issue text when a later PR closes an issue in another repository ([Issue #2697](https://github.com/orbi-build/orbi/issues/2697); [PR #2706](https://github.com/orbi-build/orbi/pull/2706))
+
+## Contributors
+
+<a href="https://github.com/orbi-build"><img src="https://avatars.githubusercontent.com/in/4897724?v=4&s=48" width="32" height="32" alt="orbi-build" /></a>
+
+- tag: `v0.7.91`
+- release commit: `554369e13a96a7f80d655fea4afbcdf8d6eacc22`
+- release task: Issue #2681
+
+## Tests
+
+- release tests gated by GitHub Actions CI on the release commit 554369e13a96a7f80d655fea4afbcdf8d6eacc22 (the #268 CI-wait gate; no local test execution)
+
+
+Released by [Orbi](https://orbi.build/?ref=prfoot-orbi-build)
+
+[![Download Orbi](https://a.fsdn.com/con/app/sf-download-button)](https://sourceforge.net/projects/orbi/files/v0.7.91/v0.7.91%20source%20code.zip/download)
