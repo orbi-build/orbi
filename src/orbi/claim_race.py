@@ -27,14 +27,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from orbi import clarify
-from orbi.comment_kind import (
-    COMMENT_KIND_FAILURE,
-    COMMENT_KIND_MERGED,
-    COMMENT_KIND_REQUEUED,
-    COMMENT_KIND_STARTED,
-    comment_kind,
-)
-from orbi.comment_trust import trusted_comments
+from orbi import delivery_history
 from orbi.config import RunnerConfig
 from orbi.github import (
     authenticated_github_login,
@@ -43,47 +36,6 @@ from orbi.github import (
 )
 from orbi.gitops import stable_branch_exists
 from orbi.journal import event
-
-# The kinds that END an account's own started run. Paired by ACCOUNT, never
-# by run marker: a failure comment does not always carry the marker (the
-# self-hosted failure on paseo-orbi#61 has none), and another account's
-# terminal comment must never end this one's run (Cloud's 05:11 failure on
-# paseo-orbi#62 landed while the self-hosted run was still reviewing).
-_RUN_END_KINDS = frozenset({
-    COMMENT_KIND_FAILURE, COMMENT_KIND_MERGED, COMMENT_KIND_REQUEUED,
-})
-
-
-def _with_comment_author(comment: dict) -> dict:
-    """The comment carrying GraphQL's "author" (Issue #2298).
-
-    GitHub names one comment author twice: "author.login" in the GraphQL
-    read ("gh issue view --json comments") and "user.login" in the REST
-    list the progress publisher reads with complete pagination. Every
-    comment reader in orbi reads "author", so the REST shape is renamed
-    here once and the trust rule and the scan stay shape-agnostic.
-    """
-    if "author" in comment or not isinstance(comment.get("user"), dict):
-        return comment
-    return {**comment, "author": comment["user"]}
-
-
-def _author_login(comment: dict) -> str | None:
-    """The author login of one comment, or None when it carries none."""
-    author = comment.get("author")
-    login = author.get("login") if isinstance(author, dict) else None
-    return login if isinstance(login, str) else None
-
-
-def _comment_account(comment: dict) -> str:
-    """The account that wrote the comment, login normalized.
-
-    Both readers hand this only comments carrying an author login: the
-    trusted mode refuses one without it (comment_is_trusted) and the
-    untrusted mode filters on `_author_login`.
-    """
-    return normalize_login(comment["author"]["login"])
-
 
 def other_executor_live_started(
     comments: list[dict], *, repo: str, require_trust: bool = True,
@@ -122,32 +74,20 @@ def other_executor_live_started(
     nothing to yield to.
 
     A pure scan over an already-fetched comment list (either GitHub shape).
+    The account-paired timeline itself lives in `orbi.delivery_history`,
+    shared with `orbi explain`'s attempt history (Issue #2690).
     """
-    normalized = [_with_comment_author(comment) for comment in comments]
-    accounts = (
-        trusted_comments(normalized, repo=repo) if require_trust
-        else [comment for comment in normalized
-              if _author_login(comment) is not None]
+    runs = delivery_history.scan_started_runs(
+        comments, repo=repo, require_trust=require_trust,
     )
-    live: dict[str, dict] = {}
-    for comment in accounts:
-        kind = comment_kind(comment.get("body"))
-        if kind != COMMENT_KIND_STARTED and kind not in _RUN_END_KINDS:
-            continue
-        account = _comment_account(comment)
-        if kind in _RUN_END_KINDS:
-            live.pop(account, None)
-        elif not any(account != other for other in live):
-            live[account] = comment
-        # else: posted after another account's live start - the yielding
-        # side, never live itself.
+    live = [run for run in runs if run.live]
     if not live:
         # Nobody started: there is nothing to compare and no reason to
         # read the local identity at all (the common, uncontended claim).
         return None
     own = normalize_login(authenticated_github_login())
     return next(
-        (comment for account, comment in live.items() if account != own),
+        (run.comment for run in live if run.account != own),
         None,
     )
 

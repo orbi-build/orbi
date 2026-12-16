@@ -973,13 +973,20 @@ orbi status --repo OWNER/REPO --config orbi.toml
 orbi status --repo OWNER/REPO --issue 42 --follow --config orbi.toml
 
 # Read-only: say whether a fresh claim could take one Issue and every
-# reason it cannot, each with the fact behind it; --repo selects the
-# repository when several are configured, and --json prints the versioned
-# Explain document. A fresh claim of the example below would print:
+# reason it cannot, each with the fact behind it, and list every delivery
+# attempt reconstructed from the Issue's trusted comments (who ran it, run
+# id, start, ending and PR); --repo selects the repository when several are
+# configured, and --json prints the versioned Explain document including
+# the "attempts" list. A fresh claim of the example below would print:
 #   issue: acme/shop#47 Restore checkout https://github.com/acme/shop/issues/47 state=open labels=ai-ready
 #   claim: not claimable
 #     outside_active_milestone: milestone=v0.7.90 active=v0.7.91
 #     blocked_by: #2669
+# When the Issue has delivery attempts, the text view adds the attempts
+# section (one indented line per attempt, oldest first):
+#   attempts:
+#     by=orbi-bot run=86b57234 started=2026-12-01T08:00:00Z ended=failed reason=provider_quota
+#     by=orbi-bot run=1c2d3e4f started=2026-12-01T09:10:00Z ended=merged pr=https://github.com/acme/shop/pull/51 review_rounds=2
 orbi explain 47 --config orbi.toml
 orbi explain 47 --json --config orbi.toml
 

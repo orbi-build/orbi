@@ -311,8 +311,10 @@ def test_explain_json_success_and_failure_through_the_shared_entry_point(
         args=("47", "--json"), config=config,
     )
     document = _assert_document(success)
-    assert document["version"] == 1
-    assert set(document) == {"version", "repo", "issue", "claim"}
+    assert document["version"] == 2
+    assert set(document) == {
+        "version", "repo", "issue", "claim", "attempts",
+    }
 
     failed = _run_explain(
         tmp_path,
