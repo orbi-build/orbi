@@ -938,6 +938,11 @@ orbi suggest --repo OWNER/REPO --json --count 1 --locale en --config orbi.toml
 # (ai-pr-opened / ai-fix-needed / ai-merged / ai-blocked)
 orbi status --config orbi.toml
 
+# The same snapshot as one JSON document (version, capacity, slots with
+# each holder's pid/repo/issue, repositories with base, active deliveries,
+# confirmed, ready and result)
+orbi status --json --config orbi.toml
+
 # Narrow the observation: --repo selects one configured repository and
 # --issue one Issue (with several repositories --issue requires --repo);
 # an invalid selector fails before any read. --follow observes

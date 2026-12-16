@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import fcntl
 import os
+from dataclasses import dataclass
 from pathlib import Path
 
 SLOT_DIRNAME = ".orbi/slots"
@@ -178,48 +179,78 @@ def acquire_slot(state_dir: Path, capacity: int, pid: int) -> Slot | None:
     return None
 
 
-def slot_occupancy(state_dir: Path, capacity: int) -> list[tuple[int, int | None]]:
-    """Return ``(index, holder_pid)`` per slot.
+@dataclass(frozen=True)
+class SlotState:
+    """One slot row: lock, PID and delivery from ONE content snapshot."""
 
-    ``None`` means the slot is provably free (the probe took and
-    immediately released the lock). A positive pid means the lock is
-    held by that process. :data:`HELD_PID_UNKNOWN` means the lock is
-    held — or cannot be probed at all — while the holder PID is not
-    readable: the lock is the source of truth, so such a slot is
-    reported as held, never as free (fail closed, mirroring
-    ``acquire_slot``'s fail-closed on the same open error).
+    index: int
+    held: bool
+    pid: int | None
+    repo: str | None
+    issue: int | None
 
-    Occupancy is probed with a non-blocking ``flock`` on the slot file:
-    the lock itself is the source of truth, so a probe that succeeds
-    proves the slot is free and a probe that fails proves a live
-    process holds it. The PID is read from the file only as
-    observational metadata for `status`.
+
+def _parse_content(raw: str) -> tuple[int | None, tuple[str, int] | None]:
+    """Parse the holder PID and optional ``<repo>#<issue>`` identity."""
+    lines = raw.splitlines()
+    first = lines[0].strip() if lines else ""
+    pid = int(first) if first.isdigit() else None
+    if len(lines) < 2:
+        return pid, None
+    repo, sep, number = lines[1].strip().rpartition("#")
+    if not sep or not repo or not number.isdigit():
+        return pid, None
+    return pid, (repo, int(number))
+
+
+def _read_content(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+
+def slot_states(state_dir: Path, capacity: int) -> list[SlotState]:
+    """Observe every slot: lock ownership plus its metadata snapshot.
+
+    The flock probe is the ownership truth: a free slot reports no
+    pid/delivery even when a stale file is left behind; a held slot
+    reports ``pid=None`` when the pid is unreadable (fail closed).
     """
     state_dir = Path(state_dir)
-    occupancy: list[tuple[int, int | None]] = []
+    rows: list[SlotState] = []
     for index in range(1, capacity + 1):
         path = slot_path(state_dir, index)
         if not path.is_file():
-            occupancy.append((index, None))
+            rows.append(SlotState(index, False, None, None, None))
             continue
         try:
             fd = os.open(path, os.O_RDWR)
         except OSError:
-            occupancy.append((index, HELD_PID_UNKNOWN))
+            rows.append(SlotState(index, True, None, None, None))
             continue
         try:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except (BlockingIOError, PermissionError):
-                pid = _read_pid(path)
-                occupancy.append(
-                    (index, HELD_PID_UNKNOWN if pid is None else pid)
-                )
+                content = _read_content(path) or ""
+                pid, delivery = _parse_content(content)
+                repo, issue = delivery or (None, None)
+                rows.append(SlotState(index, True, pid, repo, issue))
                 continue
-            occupancy.append((index, None))
+            rows.append(SlotState(index, False, None, None, None))
         finally:
             os.close(fd)
-    return occupancy
+    return rows
+
+
+def slot_occupancy(state_dir: Path, capacity: int) -> list[tuple[int, int | None]]:
+    """Return ``(index, holder_pid)`` per slot (projection of slot_states)."""
+    return [
+        (row.index,
+         (HELD_PID_UNKNOWN if row.pid is None else row.pid) if row.held else None)
+        for row in slot_states(state_dir, capacity)
+    ]
 
 
 def mark_slot_delivery(slot: Slot, repo: str, issue: int) -> None:
@@ -242,55 +273,19 @@ def mark_slot_delivery(slot: Slot, repo: str, issue: int) -> None:
 
 
 def slot_held_deliveries(state_dir: Path, capacity: int) -> set[tuple[str, int]]:
-    """Return the (repo, issue) deliveries held by LIVE other runners.
-
-    Only slots whose flock is held by another pid are read —
-    the lock is the truth, so a free slot's leftover identity is stale by
-    definition and a live holder without a readable identity (not yet
-    selected, or an old runner) contributes nothing (fail open: the scan
-    skips only a delivery that is provably held by someone else). The
-    holder's own pid never appears: a runner holds a delivery only after
-    its scan has finished.
-    """
-    state_dir = Path(state_dir)
+    """Return the (repo, issue) deliveries held by LIVE other runners."""
     mine = os.getpid()
-    held: set[tuple[str, int]] = set()
-    for index, holder in slot_occupancy(state_dir, capacity):
-        if holder is None or holder == mine:
-            continue
-        identity = _read_delivery(slot_path(state_dir, index))
-        if identity is not None:
-            held.add(identity)
-    return held
+    return {
+        (row.repo, row.issue)
+        for row in slot_states(state_dir, capacity)
+        if row.held and row.pid != mine and row.repo is not None
+        and row.issue is not None
+    }
 
 
 def _read_delivery(path: Path) -> tuple[str, int] | None:
-    """Parse the ``<repo>#<issue>`` identity line from one slot file.
-
-    Line 1 is the holder pid, line 2 the optional identity; anything
-    else (a missing, empty or malformed line) means no identity.
-    """
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return None
-    if len(lines) < 2:
-        return None
-    repo, sep, number = lines[1].strip().rpartition("#")
-    if not sep or not repo or not number.isdigit():
-        return None
-    return repo, int(number)
+    return _parse_content(_read_content(path) or "")[1]
 
 
 def _read_pid(path: Path) -> int | None:
-    """Return the observational holder PID from one slot file, if present.
-
-    The PID is the file's FIRST line; an identity line or
-    any other trailing content never breaks the parse.
-    """
-    try:
-        raw = path.read_text(encoding="utf-8").strip()
-    except OSError:
-        return None
-    first = raw.split("\n", 1)[0].strip() if raw else ""
-    return int(first) if first.isdigit() else None
+    return _parse_content(_read_content(path) or "")[0]

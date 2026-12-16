@@ -43,6 +43,7 @@ from orbi import delivery_labels
 from orbi.github import issue_view, parse_paginated_issue_array, run_gh_read_command
 from orbi.activity_contract import content_activity
 from orbi.pi_activity import read_new_events
+from orbi.pilot_slots import slot_states
 from orbi.progress_summary import safe_target as shared_safe_target
 
 # The two read cycles of the contract (seconds).
@@ -481,6 +482,7 @@ class ReadCycle:
         self.deliveries: dict[str, list[Delivery]] = {}
         self.confirmed: dict[str, Delivery] = {}
         self.ended: list[str] = []
+        self.slots: list = []
 
 
 class StatusObserver:
@@ -519,6 +521,7 @@ class StatusObserver:
         # The last complete GitHub read cycle, replaced whole after its
         # last read succeeded: nothing of a failed cycle is published.
         self.cycle = ReadCycle()
+        self.held: frozenset = frozenset()
         self._next_github = 0.0
         self._read_thread: threading.Thread | None = None
         self._read_error: BaseException | None = None
@@ -531,19 +534,17 @@ class StatusObserver:
     def refresh(self) -> None:
         """Run one complete GitHub read cycle for the whole scope.
 
-        The active set, the ready queue, the recent results and the
-        frozen base all belong to this cycle: the 0.5-second local cycle
-        renders the last complete reads and never re-reads GitHub. The
-        15-second cycle restarts when this read COMPLETED, so a slow read
-        never shortens the interval to the next one.
-
-        The whole cycle is assembled off to the side — including the
-        previous membership its ended rows come from — and published in
-        one assignment after its last read succeeded (Issue #2327): a
-        failed cycle publishes nothing and the render keeps the last
-        complete scope.
+        Slots, the ready queue, active deliveries, recent results, the
+        frozen base and ended rows belong to this cycle: assembled off to
+        the side and published whole after its last read (Issue #2327),
+        so a failed cycle publishes nothing and keeps the last scope.
         """
         cycle = ReadCycle()
+        cycle.slots = slot_states(
+            self.config.slot_dir, self.config.max_concurrency)
+        self.held = frozenset(
+            (slot.repo, slot.issue) for slot in cycle.slots
+            if slot.held and slot.repo is not None and slot.issue is not None)
         for repo in self.scope.repos:
             if self._read_base is not None:
                 cycle.base[repo] = self._read_base(

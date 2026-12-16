@@ -9,6 +9,7 @@ cycles, bounded termination and the failure path.
 import json
 import os
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -16,7 +17,7 @@ from pathlib import Path
 import pytest
 
 import orbi.status_observe as observe
-from orbi import cli, cli_status, pi_activity, progress_summary
+from orbi import cli, cli_status, pilot_slots, pi_activity, progress_summary
 from orbi.config import RunnerConfig
 from seam import seam
 
@@ -1554,3 +1555,601 @@ def test_local_observation_keeps_the_last_complete_timed_event(tmp_path):
         "2026-10-15T06:21:00Z", "edit", "next.py",
     )
 
+
+def test_status_document_builds_every_scope_from_one_cycle(tmp_path):
+    """The JSON document and its exact fields for a repository scope and an
+    Issue scope, including the shared slot observation and observations."""
+    config = RunnerConfig(
+        source_repos=("acme/shop",), repo_dir=tmp_path,
+        base_branch="main", max_concurrency=2,
+        slot_dir=tmp_path / ".orbi" / "slots",
+    )
+    session = (
+        tmp_path / ".worktrees" / "orbi-acme-shop-issue-42-86b57234"
+        / ".pi-session"
+    )
+    session.mkdir(parents=True)
+    (session / "s.jsonl").write_text(
+        json.dumps({"type": "session", "id": "sess-1"}) + "\n"
+        + json.dumps({
+            "type": "message", "timestamp": "2026-12-16T06:20:00Z",
+            "message": {"role": "assistant", "content": [
+                {"type": "toolCall", "name": "edit",
+                 "arguments": {"path": "src/x.py"}},
+            ]},
+        }) + "\n",
+        encoding="utf-8",
+    )
+    slot = pilot_slots.acquire_slot(config.slot_dir, 2, os.getpid())
+    assert slot is not None
+    try:
+        pilot_slots.mark_slot_delivery(slot, "acme/shop", 42)
+        scope = observe.parse_scope(("acme/shop",))
+        observer = observe.StatusObserver(
+            config, scope,
+            read_issues=lambda repo: [_issue(
+                42, title="Ship", url="u42",
+                labels=("ai-in-progress",),
+            )],
+            read_ready=lambda repo: {"number": 47, "title": "next"},
+            read_result=lambda repo: {
+                "number": 40, "title": "done", "url": "u40",
+            },
+            read_base=lambda repo_dir, branch: "a" * 40,
+        )
+        observer.refresh()
+        document = cli_status.status_document(config, scope, observer)
+        assert set(document) == {
+            "version", "capacity", "slots", "repositories",
+        }
+        assert document["version"] == 1
+        assert document["capacity"] == 2
+        assert document["slots"][0] == {
+            "slot": 1, "held": True, "pid": os.getpid(),
+            "repo": "acme/shop", "issue": 42,
+        }
+        assert document["slots"][1] == {
+            "slot": 2, "held": False, "pid": None,
+            "repo": None, "issue": None,
+        }
+        repo = document["repositories"][0]
+        assert repo["repo"] == "acme/shop"
+        assert repo["base"] == {"branch": "main", "sha": "a" * 40}
+        assert repo["confirmed"] is None
+        assert repo["ready"] == {"number": 47, "title": "next"}
+        assert repo["result"] == {
+            "number": 40, "title": "done", "url": "u40",
+        }
+        delivery = repo["active"][0]
+        assert set(delivery) == {
+            "number", "title", "url", "state", "labels", "observations",
+        }
+        assert delivery["labels"] == ["ai-in-progress"]
+        assert delivery["observations"] == [{
+            "run_id": "86b57234", "session_id": "sess-1",
+            "at": "2026-12-16T06:20:00Z", "kind": "edit",
+            "target": "src/x.py",
+        }]
+        assert json.loads(
+            cli_status.status_json(config, scope, observer),
+        ) == document
+        observer.cycle.slots = [
+            pilot_slots.SlotState(1, True, None, "acme/shop", 42),
+        ]
+        unknown_pid = cli_status.status_document(config, scope, observer)
+        assert unknown_pid["slots"] == [{
+            "slot": 1, "held": True, "pid": None,
+            "repo": "acme/shop", "issue": 42,
+        }]
+
+        issue_scope = observe.parse_scope(("acme/shop",), issue=42)
+        issue_observer = observe.StatusObserver(
+            config, issue_scope,
+            read_issue=lambda number, fields, *, repo, timeout=None: _issue(
+                number, title="Ship", url="u42", state="closed",
+                labels=("ai-merged",),
+            ),
+            read_ready=lambda repo: None, read_result=lambda repo: None,
+            read_base=lambda repo_dir, branch: "a" * 40,
+        )
+        issue_observer.refresh()
+        scoped = cli_status.status_document(
+            config, issue_scope, issue_observer,
+        )["repositories"][0]
+        assert scoped["active"] == []
+        assert scoped["ready"] is None
+        assert scoped["result"] is None
+        assert set(scoped["confirmed"]) == {
+            "number", "title", "url", "state", "labels", "observations",
+        }
+        assert scoped["confirmed"]["observations"][0]["run_id"] == "86b57234"
+
+        empty_scope_observer = observe.StatusObserver(config, issue_scope)
+        empty = cli_status.status_document(
+            config, issue_scope, empty_scope_observer,
+        )["repositories"][0]
+        assert empty["confirmed"] is None
+        assert empty["ready"] is None
+    finally:
+        slot.release()
+
+
+# --- Issue #2669: status slot deliveries and --json document ---------------
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _write_holder_script(root: Path) -> Path:
+    """A real process holding a slot and recording its delivery."""
+    holder = root / "holder.py"
+    holder.write_text(
+        "import os, sys, time\n"
+        "from orbi import pilot_slots\n"
+        "state, repo, number, ready = sys.argv[1:5]\n"
+        "capacity = int(sys.argv[5]) if len(sys.argv) > 5 else 1\n"
+        "watch = int(sys.argv[6]) if len(sys.argv) > 6 else 0\n"
+        "slot = pilot_slots.acquire_slot(state, capacity, os.getpid())\n"
+        "if slot is None:\n"
+        "    sys.exit(2)\n"
+        "if number != '-':\n"
+        "    pilot_slots.mark_slot_delivery(slot, repo, int(number))\n"
+        "staged = ready + '.tmp'\n"
+        "with open(staged, 'w', encoding='utf-8') as handle:\n"
+        "    handle.write(str(os.getpid()))\n"
+        "os.replace(staged, ready)\n"
+        "if watch:\n"
+        "    while True:\n"
+        "        try:\n"
+        "            os.kill(watch, 0)\n"
+        "        except ProcessLookupError:\n"
+        "            break\n"
+        "        except PermissionError:\n"
+        "            pass\n"
+        "        time.sleep(0.05)\n"
+        "else:\n"
+        "    while True:\n"
+        "        time.sleep(1)\n",
+        encoding="utf-8",
+    )
+    return holder
+
+
+_FAKE_GH_SCRIPT = r'''#!{{PYTHON}}
+import json, os, subprocess, sys, time
+
+state = json.load(open(os.environ["FAKE_GH_STATE"], encoding="utf-8"))
+with open(os.environ["FAKE_GH_LOG"], "a", encoding="utf-8") as log:
+    log.write(json.dumps(sys.argv[1:]) + "\n")
+args = sys.argv[1:]
+fail = state.get("fail_contains")
+if fail and any(fail in arg for arg in args):
+    sys.stderr.write("error: HTTP 422: Validation Failed\n")
+    sys.exit(1)
+if args[:2] == ["issue", "view"]:
+    number = args[2]
+    record = state.get("issue_views", {}).get(number)
+    if record is None:
+        record = next(
+            (item for item in state.get("issues", [])
+             if str(item["number"]) == number), None,
+        )
+    print(json.dumps(record or {}))
+    sys.exit(0)
+if args[:2] == ["issue", "list"]:
+    search = args[args.index("--search") + 1] if "--search" in args else ""
+    wanted = args[args.index("--state") + 1] if "--state" in args else "open"
+    trigger = state.get("ready_trigger")
+    plain = (
+        "label:ai-ready" in search
+        and all(word not in search for word in (
+            "label:p0", "label:bug", "label:ai-release", '"orbi:external-pr"',
+        ))
+    )
+    if trigger and plain and not os.path.exists(trigger["marker"]):
+        open(trigger["marker"], "w", encoding="utf-8").write("1")
+        subprocess.Popen(
+            [sys.executable, trigger["holder"], trigger["slot_dir"],
+             trigger["repo"], str(trigger["issue"]), trigger["ready_file"],
+             str(trigger.get("capacity", 1)), str(os.getppid())],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        deadline = time.time() + 5
+        while not os.path.exists(trigger["ready_file"]) and time.time() < deadline:
+            time.sleep(0.02)
+    tokens = search.split()
+    issues = []
+    for issue in state.get("issues", []):
+        names = [
+            label["name"] for label in issue.get("labels", [])
+            if isinstance(label, dict)
+        ]
+        if wanted == "open" and issue.get("state", "open") != "open":
+            continue
+        if any(
+            token.startswith("label:") and token[6:] not in names
+            for token in tokens
+        ):
+            continue
+        if any(
+            token.startswith("-label:") and token[7:] in names
+            for token in tokens
+        ):
+            continue
+        issues.append(issue)
+    issues.sort(key=lambda item: item["number"])
+    print(json.dumps(issues))
+    sys.exit(0)
+if args[:1] == ["api"]:
+    endpoint = args[1] if len(args) > 1 else ""
+    if "/issues?" in endpoint or endpoint.endswith("/issues"):
+        active = state.get("active", [])
+        print(json.dumps([active] if active else []))
+    elif "/contents/" in endpoint:
+        print("{}")
+    else:
+        print("[]")
+    sys.exit(0)
+print("[]")
+'''
+
+
+def _status_world(tmp_path, state, *, capacity=1, repo="acme/shop"):
+    """A real local checkout, config, fake `gh` on PATH and env."""
+    checkout = _local_checkout(tmp_path)
+    prompts = tmp_path / "prompts"
+    prompts.mkdir(exist_ok=True)
+    for name in ("prompt.md", "prompt_review.md"):
+        (prompts / name).write_text("prompt", encoding="utf-8")
+    config = tmp_path / "orbi.toml"
+    config.write_text(
+        f'source_repos = ["{repo}"]\n'
+        f'repo_dir = "{checkout}"\n'
+        f'max_concurrency = {capacity}\n',
+        encoding="utf-8",
+    )
+    gh_bin = tmp_path / "gh-bin"
+    gh_bin.mkdir()
+    state_file = tmp_path / "gh-state.json"
+    state_file.write_text(json.dumps(state), encoding="utf-8")
+    log_file = tmp_path / "gh-calls.log"
+    gh = gh_bin / "gh"
+    gh.write_text(
+        _FAKE_GH_SCRIPT.replace("{{PYTHON}}", sys.executable),
+        encoding="utf-8",
+    )
+    gh.chmod(0o755)
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(_REPO_ROOT / "src")
+    env["PATH"] = f"{gh_bin}{os.pathsep}{env['PATH']}"
+    env["FAKE_GH_STATE"] = str(state_file)
+    env["FAKE_GH_LOG"] = str(log_file)
+    env.pop("ORBI_CONFIG", None)
+    return checkout, config, env, state_file, log_file
+
+
+def _run_cli_status(config, env, *argv):
+    return subprocess.run(
+        [sys.executable, "-m", "orbi.cli", "status",
+         "--config", str(config), *argv],
+        cwd=config.parent, env=env, capture_output=True, text=True,
+        timeout=30,
+    )
+
+
+def _start_slot_holder(holder, env, slot_dir, repo, issue, ready,
+                       capacity=1):
+    process = subprocess.Popen(
+        [sys.executable, str(holder), str(slot_dir), repo, str(issue),
+         str(ready), str(capacity)],
+        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+        text=True,
+    )
+    _wait_until(ready.exists)
+    return process, int(ready.read_text(encoding="utf-8"))
+
+
+def _stop_process(process):
+    if process.poll() is None:
+        process.terminate()
+        process.wait(timeout=5)
+
+
+def _pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_status_text_and_json_show_slot_deliveries_and_free_leftover(
+    tmp_path, allow_external_commands,
+):
+    holder = _write_holder_script(tmp_path)
+    checkout, config, env, _, _ = _status_world(
+        tmp_path, {"issues": [], "active": []}, capacity=2,
+    )
+    slot_dir = checkout / ".orbi" / "slots"
+    p1, pid1 = _start_slot_holder(
+        holder, env, slot_dir, "acme/shop", 1, tmp_path / "ready1",
+        capacity=2,
+    )
+    processes = [p1]
+    try:
+        p2, pid2 = _start_slot_holder(
+            holder, env, slot_dir, "acme/shop", 2, tmp_path / "ready2",
+            capacity=2,
+        )
+        processes.append(p2)
+        text = _run_cli_status(config, env)
+        assert text.returncode == 0, text.stderr
+        assert f"  slot-1: pid={pid1} issue=acme/shop#1" in text.stdout
+        assert f"  slot-2: pid={pid2} issue=acme/shop#2" in text.stdout
+        as_json = _run_cli_status(config, env, "--json")
+        assert as_json.returncode == 0, as_json.stderr
+        doc = json.loads(as_json.stdout)
+        assert doc["version"] == 1
+        assert doc["capacity"] == 2
+        assert doc["slots"] == [
+            {"slot": 1, "held": True, "pid": pid1,
+             "repo": "acme/shop", "issue": 1},
+            {"slot": 2, "held": True, "pid": pid2,
+             "repo": "acme/shop", "issue": 2},
+        ]
+        _stop_process(p1)
+        assert (slot_dir / "slot-1").is_file()  # leftover file, lock gone
+        text_after = _run_cli_status(config, env)
+        assert text_after.returncode == 0, text_after.stderr
+        assert "slot-1:" not in text_after.stdout
+        assert f"  slot-2: pid={pid2} issue=acme/shop#2" in text_after.stdout
+        json_after = _run_cli_status(config, env, "--json")
+        assert json_after.returncode == 0, json_after.stderr
+        doc_after = json.loads(json_after.stdout)
+        assert doc_after["slots"][0] == {
+            "slot": 1, "held": False, "pid": None,
+            "repo": None, "issue": None,
+        }
+        assert doc_after["slots"][1]["issue"] == 2
+    finally:
+        for process in processes:
+            _stop_process(process)
+
+
+def test_status_held_slot_without_delivery_reports_issue_dash(
+    tmp_path, allow_external_commands,
+):
+    holder = _write_holder_script(tmp_path)
+    checkout, config, env, _, _ = _status_world(
+        tmp_path, {"issues": [], "active": []}, capacity=1,
+    )
+    slot_dir = checkout / ".orbi" / "slots"
+    process, pid = _start_slot_holder(
+        holder, env, slot_dir, "acme/shop", "-", tmp_path / "ready",
+        capacity=1,
+    )
+    try:
+        text = _run_cli_status(config, env)
+        assert text.returncode == 0, text.stderr
+        assert f"  slot-1: pid={pid} issue=-" in text.stdout
+        as_json = _run_cli_status(config, env, "--json")
+        assert as_json.returncode == 0, as_json.stderr
+        assert json.loads(as_json.stdout)["slots"] == [{
+            "slot": 1, "held": True, "pid": pid,
+            "repo": None, "issue": None,
+        }]
+    finally:
+        _stop_process(process)
+
+
+def test_status_ready_excludes_held_and_blocked_issue(
+    tmp_path, allow_external_commands,
+):
+    holder = _write_holder_script(tmp_path)
+    issues = [
+        {
+            "number": 1, "title": "blocked p0", "state": "open",
+            "url": "https://x/1",
+            "labels": [{"name": "ai-ready"}, {"name": "p0"}],
+            "blockedBy": {"nodes": [{"number": 99, "state": "OPEN"}],
+                          "totalCount": 1},
+        },
+        {
+            "number": 2, "title": "held ready", "state": "open",
+            "url": "https://x/2", "labels": [{"name": "ai-ready"}],
+        },
+        {
+            "number": 3, "title": "eligible", "state": "open",
+            "url": "https://x/3", "labels": [{"name": "ai-ready"}],
+        },
+    ]
+    checkout, config, env, _, _ = _status_world(
+        tmp_path, {"issues": issues, "active": []}, capacity=1,
+    )
+    slot_dir = checkout / ".orbi" / "slots"
+    process, _ = _start_slot_holder(
+        holder, env, slot_dir, "acme/shop", 2, tmp_path / "ready",
+        capacity=1,
+    )
+    try:
+        result = _run_cli_status(config, env, "--json")
+        assert result.returncode == 0, result.stderr
+        doc = json.loads(result.stdout)
+        repo = doc["repositories"][0]
+        assert repo["ready"] == {"number": 3, "title": "eligible"}
+        held = [slot for slot in doc["slots"] if slot["held"]]
+        assert len(held) == 1
+        assert (held[0]["repo"], held[0]["issue"]) == ("acme/shop", 2)
+    finally:
+        _stop_process(process)
+
+
+def test_status_slots_and_ready_share_the_slot_observation(
+    tmp_path, allow_external_commands,
+):
+    holder = _write_holder_script(tmp_path)
+    issues = [{
+        "number": 47, "title": "ready task", "state": "open",
+        "url": "https://x/47", "labels": [{"name": "ai-ready"}],
+    }]
+    trigger = {
+        "marker": str(tmp_path / "trigger.marker"),
+        "ready_file": str(tmp_path / "trigger.ready"),
+        "holder": str(holder),
+        "slot_dir": str(tmp_path / "checkout" / ".orbi" / "slots"),
+        "repo": "acme/shop", "issue": 47, "capacity": 1,
+    }
+    checkout, config, env, _, _ = _status_world(
+        tmp_path, {"issues": issues, "active": [], "ready_trigger": trigger},
+        capacity=1,
+    )
+    result = _run_cli_status(config, env, "--json")
+    assert result.returncode == 0, result.stderr
+    doc = json.loads(result.stdout)
+    assert doc["repositories"][0]["ready"]["number"] == 47
+    assert all(slot["issue"] != 47 for slot in doc["slots"])
+    assert Path(trigger["marker"]).is_file()
+    assert Path(trigger["ready_file"]).is_file()
+    holder_pid = int(Path(trigger["ready_file"]).read_text(encoding="utf-8"))
+    assert _pid_alive(os.getpid())
+    _wait_until(lambda: not _pid_alive(holder_pid), timeout=4.0)
+    assert not _pid_alive(holder_pid)
+
+
+def test_status_json_matches_text_numbers_and_has_the_exact_shape(
+    tmp_path, allow_external_commands,
+):
+    active_issue = {
+        "number": 42, "title": "Ship", "state": "open",
+        "url": "https://x/42", "labels": [{"name": "ai-in-progress"}],
+    }
+    ready_issue = {
+        "number": 47, "title": "next", "state": "open",
+        "url": "https://x/47", "labels": [{"name": "ai-ready"}],
+    }
+    result_issue = {
+        "number": 40, "title": "done", "state": "open",
+        "url": "https://x/40", "labels": [{"name": "ai-pr-opened"}],
+    }
+    checkout, config, env, _, _ = _status_world(
+        tmp_path,
+        {"issues": [ready_issue, result_issue], "active": [active_issue],
+         "issue_views": {"42": active_issue}},
+        capacity=1,
+    )
+    session = (
+        checkout / ".worktrees" / "orbi-acme-shop-issue-42-86b57234"
+        / ".pi-session"
+    )
+    session.mkdir(parents=True)
+    (session / "s.jsonl").write_text(
+        json.dumps({
+            "type": "session", "id": "sess-1",
+            "timestamp": "2026-12-16T06:20:00Z",
+        }) + "\n"
+        + json.dumps({
+            "type": "message", "timestamp": "2026-12-16T06:20:00Z",
+            "message": {"role": "assistant", "content": [
+                {"type": "toolCall", "name": "edit",
+                 "arguments": {"path": "src/x.py"}},
+            ]},
+        }) + "\n",
+        encoding="utf-8",
+    )
+    text = _run_cli_status(config, env)
+    assert text.returncode == 0, text.stderr
+    lines = text.stdout.splitlines()
+    ready_line = next(line for line in lines if line.startswith("  ready:"))
+    result_line = next(line for line in lines if line.startswith("  result:"))
+    active_line = next(line for line in lines if line.startswith("  active:"))
+    as_json = _run_cli_status(config, env, "--json")
+    assert as_json.returncode == 0, as_json.stderr
+    doc = json.loads(as_json.stdout)
+    assert set(doc) == {"version", "capacity", "slots", "repositories"}
+    assert doc["version"] == 1
+    assert set(doc["slots"][0]) == {"slot", "held", "pid", "repo", "issue"}
+    repo = doc["repositories"][0]
+    assert set(repo) == {
+        "repo", "base", "active", "confirmed", "ready", "result",
+    }
+    assert set(repo["base"]) == {"branch", "sha"}
+    assert set(repo["ready"]) == {"number", "title"}
+    assert set(repo["result"]) == {"number", "title", "url"}
+    assert repo["confirmed"] is None
+    delivery = repo["active"][0]
+    assert set(delivery) == {
+        "number", "title", "url", "state", "labels", "observations",
+    }
+    observation = delivery["observations"][0]
+    assert set(observation) == {
+        "run_id", "session_id", "at", "kind", "target",
+    }
+    assert observation == {
+        "run_id": "86b57234", "session_id": "sess-1",
+        "at": "2026-12-16T06:20:00Z", "kind": "edit",
+        "target": "src/x.py",
+    }
+    assert repo["ready"]["number"] == int(ready_line.split("#")[1].split()[0])
+    assert repo["result"]["number"] == int(result_line.split("#")[1].split()[0])
+    assert delivery["number"] == int(active_line.split("#")[1].split()[0])
+    assert (
+        "    observation: run=86b57234 session=sess-1 "
+        "at=2026-12-16T06:20:00Z kind=edit target=src/x.py"
+    ) in text.stdout
+    assert ".pi-session" not in as_json.stdout
+    assert str(session) not in as_json.stdout
+
+    issue_scope = _run_cli_status(
+        config, env, "--repo", "acme/shop", "--issue", "42", "--json",
+    )
+    assert issue_scope.returncode == 0, issue_scope.stderr
+    scoped = json.loads(issue_scope.stdout)["repositories"][0]
+    assert scoped["active"] == []
+    assert set(scoped["confirmed"]) == {
+        "number", "title", "url", "state", "labels", "observations",
+    }
+    assert scoped["confirmed"]["number"] == 42
+    assert scoped["confirmed"]["observations"][0]["run_id"] == "86b57234"
+
+
+def test_status_json_empty_queue_failed_read_and_follow_conflict(
+    tmp_path, allow_external_commands,
+):
+    checkout, config, env, state_file, log_file = _status_world(
+        tmp_path, {"issues": [], "active": []}, capacity=1,
+    )
+    empty = _run_cli_status(config, env, "--json")
+    assert empty.returncode == 0, empty.stderr
+    doc = json.loads(empty.stdout)
+    assert doc["repositories"][0]["ready"] is None
+    assert doc["repositories"][0]["result"] is None
+    assert doc["repositories"][0]["active"] == []
+    assert doc["repositories"][0]["confirmed"] is None
+
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    state["fail_contains"] = "-label:ai-in-progress"
+    state_file.write_text(json.dumps(state), encoding="utf-8")
+    failed = _run_cli_status(config, env, "--json")
+    assert failed.returncode != 0
+    assert failed.stdout == ""
+    assert "status_failed scope=acme/shop" in failed.stderr
+
+    conflict = _run_cli_status(config, env, "--json", "--follow")
+    assert conflict.returncode != 0
+    assert conflict.stdout == ""
+    assert "not allowed with argument" in conflict.stderr
+    lines_before = log_file.read_text(encoding="utf-8").splitlines()
+    assert lines_before  # the failed read above ran the fake gh
+    state_file.write_text(
+        json.dumps({"issues": [], "active": []}), encoding="utf-8",
+    )
+    conflict_again = _run_cli_status(config, env, "--json", "--follow")
+    assert conflict_again.returncode != 0
+    assert log_file.read_text(encoding="utf-8").splitlines() == lines_before
+
+    bad_repo = _run_cli_status(
+        config, env, "--json", "--repo", "other/repo",
+    )
+    assert bad_repo.returncode == 1
+    assert bad_repo.stdout == ""
+    assert "status_failed reason=unknown repository" in bad_repo.stderr

@@ -299,20 +299,20 @@ def command_status(config: config_domain.RunnerConfig, args, parser) -> int:
         return 1
     observer = status_observe.StatusObserver(
         config, scope,
-        read_ready=lambda repo: cli_status.ready_issue(repo, config),
+        read_ready=lambda repo: cli_status.ready_issue(
+            repo, config, held=observer.held),
         read_result=cli_status.recent_result,
         read_base=freeze_base,
     )
 
     def render() -> str:
+        if args.json:
+            return cli_status.status_json(config, scope, observer)
         return cli_status.status_report(config, scope, observer)
 
     def fail(exc: BaseException, last_view: str | None = None) -> None:
-        print(
-            f"status_failed scope={status_observe.scope_label(scope)} "
-            f"reason={exc}",
-            file=sys.stderr,
-        )
+        print(f"status_failed scope={status_observe.scope_label(scope)} "
+              f"reason={exc}", file=sys.stderr)
         if last_view:
             print(last_view)
 

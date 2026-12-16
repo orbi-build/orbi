@@ -57,11 +57,11 @@ def build_parser(description: str) -> argparse.ArgumentParser:
         help="observe exactly this Issue (requires --repo when several "
              "repositories are configured)",
     )
-    status_parser.add_argument(
-        "--follow", action="store_true",
-        help="keep observing: local events every 0.5s, GitHub state every "
-             "15s, until Ctrl-C",
-    )
+    status_flags = status_parser.add_mutually_exclusive_group()
+    status_flags.add_argument("--follow", action="store_true",
+        help="keep observing: local events every 0.5s, GitHub state every 15s, until Ctrl-C")
+    status_flags.add_argument("--json", action="store_true",
+        help="print the snapshot as one JSON document")
     session_parser = subparsers.add_parser("session", parents=[common], help="print the live Pi session JSONL path, or follow it like tail -f")
     session_parser.add_argument(
         "--follow", action="store_true",

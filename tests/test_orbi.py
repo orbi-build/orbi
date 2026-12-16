@@ -295,6 +295,10 @@ class _NoopObserver:
     confirmed: dict = {}
     deliveries: dict = {}
     ended: list = []
+    cycle = SimpleNamespace(
+        base={}, ready={}, result={}, deliveries={}, confirmed={},
+        ended=[], slots=[],
+    )
     error: BaseException | None = None
 
     def refresh(self) -> None:
@@ -422,6 +426,10 @@ def test_main_status_prints_report(monkeypatch, tmp_path, capsys):
     out = capsys.readouterr().out
     assert "source: owner.invalid/repo" in out
     assert "active: -" in out
+    assert orbi.main(["status", "--json", "--config", str(config)]) == 0
+    document = json.loads(capsys.readouterr().out)
+    assert document["version"] == 1
+    assert document["repositories"][0]["repo"] == "owner.invalid/repo"
 
 
 class _FlakyObserver(_NoopObserver):
@@ -1723,11 +1731,13 @@ def test_slot_lines_reports_held_unknown_pid(monkeypatch, tmp_path):
     """A slot whose lock is held with an unreadable PID counts as taken
     and renders as `pid=unknown (held)` — never silently free."""
     monkeypatch.setattr(
-        cli_status, "slot_occupancy",
-        lambda state_dir, capacity: [(1, -1)],
+        cli_status, "slot_states",
+        lambda state_dir, capacity: [
+            cli_status.SlotState(1, True, None, None, None),
+        ],
     )
     assert cli_status.slot_lines(tmp_path / "slots", 1) == [
-        "slots: 1/1", "  slot-1: pid=unknown (held)",
+        "slots: 1/1", "  slot-1: pid=unknown (held) issue=-",
     ]
 
 
@@ -3160,7 +3170,10 @@ def _stub_status_github(monkeypatch, issue):
         observe, "run_gh_read_command",
         lambda command, **kwargs: json.dumps([[issue]]),
     )
-    monkeypatch.setattr(cli_status, "ready_issue", lambda repo, config: None)
+    monkeypatch.setattr(
+        cli_status, "ready_issue",
+        lambda repo, config, held=None: None,
+    )
     monkeypatch.setattr(cli_status, "recent_result", lambda repo: None)
     monkeypatch.setattr(
         cli_commands, "freeze_base", lambda repo_dir, base_branch: "abc123",
@@ -3279,3 +3292,48 @@ def test_doctor_report_survives_a_never_installed_insights_timer(
     )
     assert "unit_drift: DRIFT" in lines
     assert f"  fix: {scheduler.FIX_COMMAND}" in lines
+
+
+def test_doctor_report_prints_the_same_slot_lines_as_status(
+    tmp_path, monkeypatch,
+):
+    """Issue #2669: doctor and status share the slot lines, including
+    the delivery each held slot is working on."""
+    from orbi import pilot_slots
+
+    config, installed = _deploy_world(tmp_path)
+    held = pilot_slots.acquire_slot(
+        config.slot_dir, config.max_concurrency, os.getpid(),
+    )
+    assert held is not None
+    try:
+        pilot_slots.mark_slot_delivery(held, "owner.invalid/repo", 42)
+        _fake_doctor_commands(monkeypatch)
+        _quiet_issue_read(monkeypatch)
+        doctor_lines = cli_doctor.doctor_report(
+            config, installed,
+        ).splitlines()
+        scope = observe.parse_scope(config.source_repos)
+        observer = observe.StatusObserver(
+            config, scope, read_issues=lambda repo: [],
+            read_ready=lambda repo: None, read_result=lambda repo: None,
+            read_base=lambda repo_dir, branch: "0" * 40,
+        )
+        observer.refresh()
+        status_lines = cli_status.status_report(
+            config, scope, observer,
+        ).splitlines()
+        prefix = ("slots:", "  slot-")
+        doctor_slots = [
+            line for line in doctor_lines if line.startswith(prefix)
+        ]
+        status_slots = [
+            line for line in status_lines if line.startswith(prefix)
+        ]
+        assert doctor_slots == status_slots
+        assert (
+            f"  slot-1: pid={os.getpid()} "
+            "issue=owner.invalid/repo#42"
+        ) in doctor_slots
+    finally:
+        held.release()

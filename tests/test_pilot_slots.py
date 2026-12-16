@@ -725,3 +725,51 @@ def test_claim_lock_serializes_concurrent_claim_and_mark_delivery(tmp_path):
         proc1.terminate()
         proc1.wait(timeout=10)
 
+
+# --- slot observations for status (Issue #2669) -----------------------------
+
+
+def test_slot_states_reports_holder_pid_and_delivery(tmp_path):
+    state = tmp_path / "slots"
+    slot = pilot_slots.acquire_slot(state, 2, os.getpid())
+    assert slot is not None
+    pilot_slots.mark_slot_delivery(slot, "owner/repo", 807)
+    assert pilot_slots.slot_states(state, 2) == [
+        pilot_slots.SlotState(1, True, os.getpid(), "owner/repo", 807),
+        pilot_slots.SlotState(2, False, None, None, None),
+    ]
+    slot.release()
+
+
+def test_slot_states_reports_held_without_delivery(tmp_path):
+    state = tmp_path / "slots"
+    slot = pilot_slots.acquire_slot(state, 1, os.getpid())
+    assert slot is not None
+    assert pilot_slots.slot_states(state, 1) == [
+        pilot_slots.SlotState(1, True, os.getpid(), None, None),
+    ]
+    slot.release()
+
+
+def test_slot_states_reports_free_slot_with_stale_delivery(tmp_path):
+    state = tmp_path / "slots"
+    state.mkdir()
+    (state / "slot-1").write_text("4242\nowner/repo#807\n", encoding="utf-8")
+    assert pilot_slots.slot_states(state, 1) == [
+        pilot_slots.SlotState(1, False, None, None, None),
+    ]
+
+
+def test_slot_states_reports_held_unknown_pid_with_delivery(tmp_path):
+    state = tmp_path / "slots"
+    state.mkdir()
+    path = state / "slot-1"
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.write(fd, b"garbage\nowner/repo#807\n")
+        assert pilot_slots.slot_states(state, 1) == [
+            pilot_slots.SlotState(1, True, None, "owner/repo", 807),
+        ]
+    finally:
+        os.close(fd)
