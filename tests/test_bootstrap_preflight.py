@@ -743,6 +743,77 @@ def _review_key_config(tmp_path):
     )
 
 
+IMPLEMENT_PROVIDER_KEY = "ORBI_IMPLEMENT_KEY"
+REVIEW_PROVIDER_KEY = "ORBI_REVIEW_KEY"
+DISTINCT_KEY_PROVIDERS = {"providers": {
+    "implement": {
+        "baseUrl": "https://implement.example.test/v1",
+        "api": "openai-completions",
+        "apiKey": "$" + IMPLEMENT_PROVIDER_KEY,
+        "models": [{"id": "m"}],
+    },
+    "review": {
+        "baseUrl": "https://review.example.test/v1",
+        "api": "openai-completions",
+        "apiKey": "$" + REVIEW_PROVIDER_KEY,
+        "models": [{"id": "m"}],
+    },
+}}
+
+
+def _distinct_key_config(tmp_path):
+    return _providers_config(
+        tmp_path, DISTINCT_KEY_PROVIDERS,
+        pi_provider='"implement"', pi_model='"m"',
+        review_pi_provider='"review"', review_pi_model='"m"',
+    )
+
+
+@pytest.mark.parametrize(("environment", "expected"), [
+    ("unset", "is not set"), ("empty", "is set but empty"),
+])
+def test_load_config_keeps_implementation_key_finding_when_review_resolves(
+    tmp_path, monkeypatch, environment, expected,
+):
+    """Issue #2687: a resolved review key must not hide a missing
+    implementation key from the diagnostic load."""
+    monkeypatch.setenv(REVIEW_PROVIDER_KEY, "review-secret")
+    if environment == "unset":
+        monkeypatch.delenv(IMPLEMENT_PROVIDER_KEY, raising=False)
+    else:
+        monkeypatch.setenv(IMPLEMENT_PROVIDER_KEY, "")
+    config = config_domain.load_config(
+        _distinct_key_config(tmp_path), check_provider_api_keys=False,
+    )
+    finding = config.pi_provider_key_finding
+    assert (finding["provider"], finding["variable"]) == (
+        "implement", IMPLEMENT_PROVIDER_KEY,
+    )
+    assert finding["state"] == expected
+    status = setup_config.model_provider_status(config)
+    assert status["state"] == "NOT CONFIGURED"
+    assert status["env_variable"] == IMPLEMENT_PROVIDER_KEY
+
+
+def test_load_config_keeps_both_missing_distinct_key_findings(
+    tmp_path, monkeypatch,
+):
+    """Issue #2687: when both selections lack their key, the diagnostic
+    load reports both, implementation first."""
+    monkeypatch.delenv(IMPLEMENT_PROVIDER_KEY, raising=False)
+    monkeypatch.delenv(REVIEW_PROVIDER_KEY, raising=False)
+    config = config_domain.load_config(
+        _distinct_key_config(tmp_path), check_provider_api_keys=False,
+    )
+    findings = config_domain.pi_provider_key_findings(config)
+    assert [(finding["provider"], finding["variable"]) for finding in findings] == [
+        ("implement", IMPLEMENT_PROVIDER_KEY),
+        ("review", REVIEW_PROVIDER_KEY),
+    ]
+    status = setup_config.model_provider_status(config)
+    assert status["state"] == "NOT CONFIGURED"
+
+
 @pytest.mark.parametrize(("environment", "expected"), [
     ("unset", "is not set"), ("empty", "is set but empty"),
 ])
