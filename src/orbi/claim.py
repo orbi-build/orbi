@@ -60,9 +60,9 @@ from orbi.repo_config import merged_repo_language
 # `sort:created-asc` (Issue #1914) is GitHub's documented
 # advanced-search order qualifier — `gh issue list --help` ships it,
 # the opened-PR scans already use it (#1734, #1792). A search without
-# it returns the NEWEST-created Issue first, and `_pick_from_scan`
-# claims the first claimable one: newer tickets then overtook Issues
-# that had waited hours in a busy queue.
+# it returns the NEWEST-created Issue first, and
+# `claim_decision.pick_from_scan` claims the first claimable one: newer
+# tickets then overtook Issues that had waited hours in a busy queue.
 def ready_scan_qualifiers() -> str:
     """The one shared qualifier string: the delivery-state exclusions."""
     return (
@@ -128,7 +128,8 @@ def release_fallback_search(active_milestone: str | None = None,
     #1914). With a configured `active_milestone` it
     carries the same `milestone:"<title>"` scope (the quoted form is the
     contract, same as `ready_searches`). `ai-epic` is excluded by the
-    code-layer Epic guard in `_pick_from_scan`, not the query.
+    code-layer Epic guard in `claim_decision.pick_from_scan`, not the
+    query.
     """
     dispatch_label = delivery_labels.queue_label(dispatch_label)
     scope = (
@@ -157,9 +158,9 @@ def external_takeover_search(dispatch_label: str | None = None) -> str:
     (a body-text term — GitHub's search tokenizes the marker loosely,
     verified against the live API, so the term is a candidate PREFILTER
     only); the exact `EXTERNAL_PR_RE` marker check is the code-layer
-    guard in `_pick_from_scan` (`external_only=True`). `ai-epic` and
-    `ai-release` stay excluded by the same code-layer guards as every
-    other scan. The candidate order is the ready queue's own: oldest
+    guard in `claim_decision.pick_from_scan` (`external_only=True`).
+    `ai-epic` and `ai-release` stay excluded by the same code-layer
+    guards as every other scan. The candidate order is the ready queue's own: oldest
     Issue first (`READY_SCAN_QUALIFIERS`, Issue #1914).
     """
     dispatch_label = delivery_labels.queue_label(dispatch_label)
@@ -377,9 +378,9 @@ def _pick_from_search(
     """Claim from ONE scan query, reading a further window only when needed.
 
     The first window is the single `--limit 200` read this scan always made;
-    `_pick_from_scan` asks for the next one only after a window held nothing
-    claimable (Issue #2488), so a queue its first window answers costs exactly
-    the one read it always cost. A failed read of ANY window raises to
+    `claim_decision.pick_from_scan` asks for the next one only after a
+    window held nothing claimable (Issue #2488), so a queue its first
+    window answers costs exactly the one read it always cost. A failed read of ANY window raises to
     `pick_issue`'s single fail-open, never a silent empty scan.
     """
     windows = issue_scan_windows(
@@ -461,9 +462,9 @@ def _scan_searches(
     # Release fallback: only when no ordinary delivery
     # (p0/bug/plain) is claimable. The query keeps `label:ai-ready` +
     # `label:ai-release` and the same delivery-state exclusions; the Epic
-    # and blockedBy guards still apply via `_pick_from_scan`. Issue
-    # #663: the release candidate also passes the Milestone completeness
-    # gate inside `_pick_from_scan`, so the query fetches `milestone`.
+    # and blockedBy guards still apply via `claim_decision.pick_from_scan`.
+    # Issue #663: the release candidate also passes the Milestone
+    # completeness gate there, so the query fetches `milestone`.
     picked = _pick_from_search(
         repo,
         search=release_fallback_search(active_milestone, dispatch_label),

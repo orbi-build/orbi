@@ -109,8 +109,13 @@ def resolve_repo_context(
     if config is None:
         return active_milestone, delivery_labels.queue_label(), None
     try:
-        policy = load_repo_policy(
-            config, source_repo, strict=strict_policy,
+        # The strict read is the explain path's own flag: the default
+        # claim path calls the loader exactly as before, so the fail-open
+        # read (and the seam every existing caller/test stubs) is unchanged.
+        policy = (
+            load_repo_policy(config, source_repo, strict=True)
+            if strict_policy
+            else load_repo_policy(config, source_repo)
         )
     except RepoConfigError as exc:
         if strict_policy:

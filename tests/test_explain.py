@@ -10,6 +10,8 @@ import base64
 import json
 import logging
 import os
+import plistlib
+import platform
 import subprocess
 import sys
 from pathlib import Path
@@ -148,6 +150,27 @@ def _subprocess_env(bin_dir: Path, state: Path, log: Path,
     return env
 
 
+def _write_installed_unit(unit_dir: Path, config_path: Path) -> None:
+    """One installed unit naming `config_path`, in this platform's form.
+
+    The config resolution reads the installed units through the detected
+    scheduler (systemd on Linux, launchd on macOS), so the fixture must be
+    the shape that scheduler parses: a systemd service's
+    `Environment=ORBI_CONFIG=...` line on Linux, a launchd plist's
+    `EnvironmentVariables` on macOS.
+    """
+    if platform.system() == "Darwin":
+        (unit_dir / "org.orbi.example.plist").write_bytes(plistlib.dumps({
+            "Label": "org.orbi.example",
+            "EnvironmentVariables": {"ORBI_CONFIG": str(config_path)},
+        }))
+        return
+    (unit_dir / "orbi@1.service").write_text(
+        f"[Service]\nEnvironment=ORBI_CONFIG={config_path}\n",
+        encoding="utf-8",
+    )
+
+
 def _run_explain(tmp_path: Path, state: dict, *, args: tuple[str, ...],
                  installed: bool = False, cwd: Path | None = None,
                  config: Path | None = None) -> subprocess.CompletedProcess:
@@ -159,10 +182,7 @@ def _run_explain(tmp_path: Path, state: dict, *, args: tuple[str, ...],
         unit_dir = tmp_path / "units"
         unit_dir.mkdir(exist_ok=True)
         config_path = config or _write_config(tmp_path)
-        (unit_dir / "orbi@1.service").write_text(
-            f"[Service]\nEnvironment=ORBI_CONFIG={config_path}\n",
-            encoding="utf-8",
-        )
+        _write_installed_unit(unit_dir, config_path)
     run_cwd = cwd or tmp_path
     run_cwd.mkdir(parents=True, exist_ok=True)
     argv = [sys.executable, "-m", "orbi.cli", "explain", *args]

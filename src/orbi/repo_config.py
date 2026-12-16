@@ -506,7 +506,8 @@ def read_repo_config(repo: str, *, path: str = REPO_CONFIG_PATH,
                 "repo_config_read_failed", level=logging.ERROR,
                 repo=repo, path=path, error=exc,
                 detail=_command_output_detail(exc),
-                reason="falling back to the host config",
+                reason=("policy read failed" if strict
+                        else "falling back to the host config"),
             )
             if strict:
                 raise RepoConfigError(f"{path}: read failed: {exc}") from exc
@@ -517,7 +518,8 @@ def read_repo_config(repo: str, *, path: str = REPO_CONFIG_PATH,
         event(
             "repo_config_read_failed", level=logging.WARNING,
             repo=repo, path=path, error=exc,
-            reason="falling back to the host config",
+            reason=("policy read failed" if strict
+                    else "falling back to the host config"),
         )
         if strict:
             raise RepoConfigError(f"{path}: invalid JSON: {exc}") from exc
