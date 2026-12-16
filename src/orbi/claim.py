@@ -870,7 +870,7 @@ def _live_held_deliveries(
 def observe_ready_issue(
     repo: str, active_milestone: str | None = None,
     config: RunnerConfig | None = None, *, timeout: int | None = None,
-    raise_on_read_failure: bool = False,
+    raise_on_read_failure: bool = False, held: frozenset | None = None,
 ) -> dict | None:
     """The ready decision as an OBSERVER reads it: no claim log lines.
 
@@ -888,7 +888,7 @@ def observe_ready_issue(
     LOGGER.setLevel(max(level, logging.WARNING))
     try:
         return pick_ready_issue(
-            repo, active_milestone, config, timeout=timeout,
+            repo, active_milestone, config, held, timeout=timeout,
             raise_on_read_failure=raise_on_read_failure,
         )
     finally:

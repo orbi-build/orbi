@@ -119,7 +119,7 @@ options:
                         created numbers
 $ orbi status --help
 usage: python3 -m orbi.cli status [-h] [--config CONFIG] [--repo REPO]
-                                  [--issue ISSUE] [--follow]
+                                  [--issue ISSUE] [--follow | --json]
 
 options:
   -h, --help       show this help message and exit
@@ -129,6 +129,7 @@ options:
                    repositories are configured)
   --follow         keep observing: local events every 0.5s, GitHub state every
                    15s, until Ctrl-C
+  --json           print the snapshot as one JSON document
 $ orbi session --help
 usage: python3 -m orbi.cli session [-h] [--config CONFIG] [--follow]
                                    [--pretty]
