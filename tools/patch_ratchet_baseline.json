@@ -1,5 +1,5 @@
 {
-  "boundary_total": 1303,
+  "boundary_total": 1304,
   "command_shape_asserts": 432,
   "internal_total": 1597,
   "monkeypatch_setattr_runner": 104,
@@ -8,7 +8,7 @@
     "HTTPServer": 1,
     "Path": 14,
     "claim": 95,
-    "cli_commands": 26,
+    "cli_commands": 27,
     "cli_doctor": 4,
     "cli_source": 8,
     "cli_status": 65,

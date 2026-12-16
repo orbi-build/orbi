@@ -12,11 +12,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from orbi import engine_source, language, user_summary
+# The provider file's loading and selected-key findings live in
+# `orbi.pi_providers` (this module sits at its recorded size-ratchet
+# ceiling); the names stay re-exported here for the callers and tests
+# that reach them through `orbi.config`.
 from orbi.pi_providers import (
     _load_pi_providers,
-    _pi_provider_api_key_finding,
-    _read_pi_providers,
-    _select_pi_provider,
     load_provider_selections,
     pi_provider_key_findings,
 )
