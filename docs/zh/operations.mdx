@@ -339,7 +339,11 @@ commit）。不再出现“每 5 分钟重复同一个 `unit_drift` 错误直到
 ## 日志（journal）
 
 journal 是本地记录。一个 run 的每行都以 run id 前缀 `[<run_id>]` 开头，
-一条 grep 还原完整时间线：
+一条 grep 还原完整时间线：`LEVEL [<run_id>] <event> key=value …`。
+`[<run_id>]` 前缀由已绑定的 run filter 加上。含空格或双引号的值用双引号
+包起来，值内的 `"` 写作 `\"`；值里的换行（`\r\n`、`\n` 或
+`\r`）显示为两个字符 `\n`，因此一个事件始终只占一行 journal。
+其余值是不带引号的 `key=value` token。
 
 ```bash
 journalctl --user -u orbi@1.service -u orbi@2.service -f
@@ -348,10 +352,17 @@ journalctl --user -u orbi@1.service -u orbi@2.service | grep e07383c2
 
 你会看到的稳定 `key=value` 行：
 
-- `run_start` / `run_end` — 开始时的完整现场（branch、worktree、
-  session 文件），结束时的结果（PR URL、commit）；
+- `picked` / `resuming_run` / `run_start` / `run_end` / `run_failed` —
+  六个交付生命周期事件（包括 `heartbeat`）的字段契约就是
+  [事件参考](#事件参考) 的 `字段` 列。`picked` 是领取 tick 的行
+  （用 `repo` + `issue` 关联到交付）；`resuming_run` 重新绑定被恢复的
+  run id；`run_start` / `run_failed` 带完整现场（branch、worktree、
+  session 文件）加失败原因；`run_end` 在 delivery、ticket-only 与
+  release 三种形状下带结果（PR URL、commit）；
 - `activity` / `heartbeat` / `model_wait` / `resumed` — session 运行
-  期间的实时 Pi 活动（phase、最近动作、elapsed、idle）。首个响应到达
+  期间的实时 Pi 活动（phase、最近动作、elapsed、idle）；`heartbeat` 的
+  字段在同一 `字段` 列（`[run_id]` 前缀是它唯一的 run id 载体）。
+  首个响应到达
   前 `phase` 是启动子阶段：`session_pending`（Pi 已启动但还没创建
   session 文件）和 `request_pending`（session 已存在、首个响应还没
   到）；首个响应到达后按原规则用工具 phase（`pr`、`bash`…）；
@@ -472,303 +483,307 @@ journalctl --user -u orbi@1.service -u orbi@2.service | grep e07383c2
 `journal.event()` 发出；事件名即该文件中的 `JOURNAL_EVENTS` 注册表。
 本表与注册表完全一致——双向强制（名字只出现在代码或只出现在文档都会
 让 `tests/test_journal_events.py` 变红），Prometheus exporter 的
-`KNOWN_KINDS` 是它的子集：
+`KNOWN_KINDS` 是它的子集。`字段` 列记录六个交付生命周期事件
+（`picked`、`resuming_run`、`run_start`、`heartbeat`、`run_failed`、
+`run_end`）的稳定字段契约：包含哪些字段、每个值的格式、该行是否带
+`[run_id]` 前缀，以及哪些值是 host-local（runner 主机上的路径，或消费者
+不应转发的自由动作文本）。`—` 单元表示该事件没有记录字段契约：
 
-| 事件 | 含义 |
-| --- | --- |
-| `run_start` | 一个 Pi run 已启动（完整现场） |
-| `run_end` | 一次交付结束（结果、PR、commit） |
-| `run_failed` | 一次 Pi run 失败（完整现场 + 原因） |
-| `run_stopping` | SIGTERM 到达时仍有交付在途 |
-| `run_stopped` | Runner 已停止（空闲，或上面的中断现场） |
-| `picked` | 一个 Issue 已被领取给本 run |
-| `fresh_claim_route` | 产出本次领取的就绪扫描路线 |
-| `foreign_pr_ignored` | 分支查询忽略了一个跨仓库 PR |
-| `claim_yield` | 领取让位给并发的领取者 |
-| `claim_read_failed` | 领取阶段的 GitHub 读取失败（fail open，下一个 tick 重试） |
-| `restart_scan_skipped` | 跳过了一个在途的 `ai-in-progress` Issue：本部署没有它的 worktree + run state 文件——该 run 由另一个部署启动（Issue #2256），或本部署在认领后、建出 worktree 前被中断（#2332） |
-| `clarify_needs_detail` | 薄 ticket 闸门中止领取：缺失项已写在 Issue 上 |
-| `clarify_already_stopped` | 薄 ticket 闸门遇到未改动、已中止过的正文：不再调用模型、不发评论、不发通知 |
-| `clarify_stop_untrusted` | 某条评论带有并非本 runner 写入的中止标记：忽略，闸门照常判定 |
-| `clarify_suggestion_dropped` | 闸门丢掉了答案里的建议（`reason=misplaced`：`kind`/`items` 写在了顶层而不是 `suggestion` 之下；`reason=unusable`：`suggestion` 值未通过校验）：中止评论中不含建议 |
-| `clarify_check_skipped` | 薄 ticket 闸门无法判定或写入失败（fail open） |
-| `clarify_split_applied` | 闸门自行应用了工单上的拆分提案：子工单已进入队列，父工单成为 Epic，父工单本身不再交付 |
-| `clarify_split_failed` | 闸门无法应用拆分提案（`reason`）：回退到 `ai-needs-detail` 的常规中止，由 `/orbi split` 继续完成 |
-| `clarify_draft_skipped` | 前置检查跳过了 `orbi draft` 创建后未被编辑的 Issue：起草时已由同一个检查判定过 |
-| `clarify_draft_untrusted` | 某个 Issue 带有并非本 runner 创建的草稿标记：忽略，闸门照常判定 |
-| `clarify_criteria_appended` | 闸门把判定附带的、可用的验收条件提案追加到工单的验收标题之下，发一条列出这些条件的评论，本次领取继续交付 |
-| `clarify_criteria_apply_failed` | 闸门无法写入验收条件提案（`step=append` 或 `step=comment`）：工单改走中止路径，可由 `/orbi amend` 补完 |
-| `blocked_by` | 跳过该 Issue：存在未关闭的 blockedBy 依赖 |
-| `blocked_by_check_failed` | blockedBy 查询失败（fail open） |
-| `capacity_full` | 所有 slot 均被占用；本 tick 不领取 |
-| `resuming_run` | 被中断的交付以同一 run 恢复 |
-| `resume_continue` | 恢复的 run 继续既有工作 |
-| `resume_continue_failed` | 恢复现场无法验证（fail fast） |
-| `activity` | Pi 实时活动快照（高频） |
-| `heartbeat` | 周期性的 Pi 实时进度行 |
-| `model_wait` | 模型请求在途（无完整 session 事件） |
-| `resumed` | model_wait 之后模型已回复 |
-| `process_spawned` | Pi 进程已拉起（启动里程碑） |
-| `provider_config_loaded` | provider 配置已物化（启动里程碑） |
-| `session_created` | Pi 已创建 session 文件（启动里程碑） |
-| `first_request_started` | 首个模型请求已发出（启动里程碑） |
-| `first_response_received` | 首个模型响应已到达（启动里程碑） |
-| `startup_failed` | run 在首个响应之前失败（已分类原因） |
-| `pi_resumed` | 恢复的 session 重新绑定到其 run |
-| `pi_drain_abandoned` | 输出排空提前放弃：管道写端比 Pi 活得更久 |
-| `pi_idle` | session 空闲超过告警窗口（模型本不应回复） |
-| `pi_idle_wait` | 空闲升级暂停：有界 timeout 包装器仍在自己的期限内 |
-| `pi_idle_term` | 向挂起的空闲后代进程发送 SIGTERM |
-| `pi_idle_kill` | 向 TERM 后仍存活的进程发送 SIGKILL |
-| `model_wait_dead` | 冻结的 model_wait 越过死亡阈值；已杀死 Pi session |
-| `model_wait_swallowed` | /slots 探针证实模型请求被吞；已杀死 Pi session |
-| `delivery_steered` | 活跃交付因可信 Issue 修正而重启 |
-| `steering_limit_reached` | 活跃交付达到 steering 轮数上限 |
-| `steering_body_untrusted` | Issue 正文修改已忽略，编辑者不受信任或身份不明 |
-| `steering_poll_failed` | steering 拉取失败（纯旁路） |
-| `steering_limit_notice_failed` | steering 上限后的修正通知发布失败（纯旁路） |
-| `pi_retry_429` | provider 429 触发 run 内退避重试 |
-| `pi_429_attempts_reset` | 持久化的 429 重试计数被重置 |
-| `pi_429_attempts_write_failed` | 持久化 429 重试计数失败 |
-| `pi_429_attempts_clear_failed` | 清除 429 重试计数失败 |
-| `provider_quota` | Pi 因 provider 用量上限停止而退出（journal errorMessage） |
-| `progress_publish_failed` | 进度评论发布失败（纯旁路） |
-| `notify_failed` | Telegram 通知发送失败（纯旁路）`reason=token_invalid\|rate_limited\|platform_error\|rejected\|timeout\|network_error\|not_configured\|merged_check_failed` |
-| `progress_comment_failed` | 交付后通知评论发布失败（纯旁路） |
-| `progress_finish_missing_next_step` | 终态进度场景缺少下一步 |
-| `config_invalid` | runner 配置校验失败（不启动） |
-| `transport` | 启动前 git transport 检查通过 |
-| `transport_check_failed` | 启动前 git transport 检查失败（不启动） |
-| `active_milestone_missing` | 配置的 active Milestone 不存在；记录修复信息并停止启动 |
-| `active_milestone_closed` | 配置的 active Milestone 已关闭；记录 INFO 和该 Milestone 下的 `ai-ready` 数量 |
-| `ready_outside_milestone` | active Milestone 范围外仍有 open 且 ready 的 Issue |
-| `ready_outside_milestone_check_failed` | active Milestone 范围外的 ready 队列诊断失败；idle outcome 回落为 `no_ready_issue` |
-| `runner_source` | runner 源新鲜度门通过 |
-| `runner_source_stale` | runner 源新鲜度门失败（过期或无法验证） |
-| `engine_source_synced` | 部署 checkout 已同步到 engine 源通道 |
-| `deploy_home_dirty` | 本地有跟踪文件改动，阻塞 engine 源同步（fail closed） |
-| `engine_source_unresolved` | engine 源通道无法解析（fail closed） |
-| `engine_source_not_fast_forwardable` | engine 分支本地分叉（fail closed） |
-| `engine_source_unverified` | checkout head 无法对照解析提交验证（fail closed） |
-| `base_sync_lock_timeout` | 共享 base-sync 锁超时 |
-| `check_failed` | `orbi check` 在首个缺失前置条件处停止 |
-| `cli_source_drift` | 已安装 CLI 的导入源非预期 |
-| `unit_drift` | 已安装单元 vs 仓库模板：clean、已自愈或漂移（组可写/其他可写的受管单元视为漂移） |
-| `unit_conflict` | 已安装单元文件与本次部署冲突 |
-| `units_installed` | systemd user 单元已安装或刷新 |
-| `health_check_skipped` | 本 tick 跳过周期健康检查 |
-| `health_check_queue_empty` | 健康检查确认队列实际为空 |
-| `health_check_failed` | 周期健康检查崩溃（旁路；从不使交付失败） |
-| `health_degraded` | 一个服务实例呈现事故模式劣化 |
-| `health_alert_repo_undetermined` | 健康告警无法归属到源仓库 |
-| `health_state_unreadable` | 持久化健康状态不可读 |
-| `health_pickup_record_failed` | 记录健康领取现场失败（旁路） |
-| `health_success_record_failed` | 向健康状态记录交付成功失败（旁路） |
-| `health_failure_record_failed` | 向健康状态记录交付失败失败（旁路） |
-| `delivery_takeover` | 接管既有 PR 交付进行评审 |
-| `delivery_awaiting` | 交付等待其 PR 变为可合并 |
-| `delivery_awaiting_human_merge` | 已交付的评审 PR 等待维护者合并 |
-| `delivery_awaiting_human_merge_unchanged` | awaiting-merge 重试发现同一等待状态已通告；不发评论、不打标签 |
-| `delivery_ci` | 观察到 PR CI 状态 |
-| `delivery_auto_merged` | PR 已自动合并（content-only 或琐碎） |
-| `delivery_merged` | PR 已合并；slot 释放 |
-| `delivery_closed_unmerged` | PR 未合并即关闭；Issue 置为 ai-blocked |
-| `delivery_label_inconsistent` | 交付标签与 PR 状态互相矛盾 |
-| `delivery_label_repaired` | 不一致的交付标签已修复 |
-| `delivery_label_repair_failed` | 交付标签修复失败 |
-| `delivery_behind_base` | 任务分支落后于 base 分支 |
-| `delivery_no_commit` | 任务 worktree 没有可交付的提交 |
-| `delivery_no_file_change` | 任务 worktree 有提交但没有改动任何文件 |
-| `delivery_uncommitted_changes` | 任务 worktree 存在未提交改动 |
-| `delivery_issue_closed` | 源 Issue 在交付中途被关闭 |
-| `delivery_ci_evidence_publish_failed` | CI 证据评论发布失败（旁路） |
-| `delivery_ci_triage_lookup_failed` | CI 失败分诊 Issue 查询失败 |
-| `delivery_review_failed` | 评审 session 失败 |
-| `failure_comment_deduplicated` | 同一失败重复发生，原评论计数器原位+1；不再发新评论 |
-| `failure_comment_update_failed` | 原失败评论无法解析或更新；本轮 tick 继续运行 |
-| `failure_comment_id_unavailable` | 重复失败评论没有可恢复的 REST ID；已发布新评论 |
-| `failure_streak_escalated` | 同一失败达到连续上限；Issue 转为 ai-blocked |
-| `failure_history_read_failed` | 死循环守卫的失败历史读取失败（fail-open） |
-| `question_auto_resumed` | 引擎自行回答了停止问题并只重新排队一次 |
-| `question_history_read_failed` | 停止问题的历史读取失败；停止保持终止状态 |
-| `answer_pr_closed` | 停止问题的回答关闭了对应的 PR |
-| `answer_command_applied` | 停止问题的回答已执行（`answer` 记录型命令） |
-| `answer_command_failed` | 执行回答时某一步失败 |
-| `merge_gate_decision_superseded` | 合并门发现比干净评审更新的受信回答；该 PR 不合并 |
-| `external_takeover` | 外部 PR 被接管评审 |
-| `external_takeover_skipped` | 外部 PR 不满足接管条件 |
-| `external_takeover_closed` | 外部 PR 未合并被关闭；Issue 重新入队 |
-| `external_takeover_close_failed` | 关闭接管分诊 Issue 失败 |
-| `external_takeover_triage` | 外部评审通过；票停在 ai-blocked 等维护者裁定（Issue #842 D2，不自动合并） |
-| `external_pr_already_merged` | 被分诊的外部 PR 已经合并 |
-| `external_pr_routed_takeover` | 分诊 Issue 转投外部 PR 接管评审 |
-| `external_pr_state_probe_failed` | 外部 PR 状态探测失败 |
-| `pr_created` | 交付 PR 已创建 |
-| `pr_base_mismatch` | PR base 分支与配置的 base 不一致 |
-| `pr_head_diverged` | PR head 与本地交付 head 分叉；把 PR head 合并进来（两侧都保留） |
-| `pr_head_fast_forwarded` | 本地分支已快进到 GitHub 上推进后的 PR head |
-| `pr_head_unreachable` | 拉取后 PR head 仍不在 origin 上（分支被重写） |
-| `pr_repo_mismatch` | PR 属于另一个仓库 |
-| `pr_fixes_missing` | PR body 缺少 Fixes #N 关键字 |
-| `pr_run_marker_missing` | PR body 缺少 orbi run 标记 |
-| `pr_url_mismatch` | 记录的 PR URL 与实际 PR 不一致 |
-| `remote_head_mismatch` | 远端任务分支 head 被移动 |
-| `local_head_ahead_of_pr_head` | 本地提交尚未推送到 PR head |
-| `resume_pr_closed` | 被恢复交付的 PR 已关闭 |
-| `resume_pr_handled` | 被恢复交付的 PR 现场已处理 |
-| `resume_pr_missing` | 被恢复交付未找到 PR |
-| `resume_pr_multiple_open` | 同一 Issue 存在多个打开的 PR |
-| `resume_pr_verification_failed` | 被恢复交付未通过 PR 验证 |
-| `resume_scene_pr_state_lookup_failed` | 恢复现场的 PR 状态查询失败 |
-| `review` | 独立评审 session 结束（裁决） |
-| `review_verdict_head_unknown` | 评审裁决指向未知的 Git 对象 |
-| `delivery_ci_pending` | PR head 的 CI 仍在 pending；交付顺延到下一 tick |
-| `review_waiting_delivery` | 已通过 review 的交付只等自己的 checks；最后一个空闲 slot 的 fresh claim 被暂缓（Issue #2305） |
-| `review_head_advanced` | 评审 session 推送了修复后的 head |
-| `pushed_head_recorded` | 回合开始的采纳记录了一个引擎推送 head（Issue #833） |
-| `pushed_head_unrecorded` | 引擎推送历史无法记录；合并账本退化为 unknown（Issue #833） |
-| `review_budget_recovered` | 过期的评审轮次预算已恢复 |
-| `review_rounds_exhausted` | 评审轮次预算耗尽（fail fast） |
-| `base_advance_rounds_exhausted` | base 前进重试预算耗尽（fail fast） |
-| `review_rounds_exhausted_expected_terminal` | 预算耗尽的终止状态已被记录 |
-| `review_human_decision_required` | 评审到达有意设置的人工决策点，而非 Runner 缺陷 |
-| `review_findings_unfixed` | 评审发现未修复；Issue 转入 ai-fix-needed |
-| `review_absorb_abandoned` | 落后 base 的一轮发出 pass 却未合并 base、也未上报放弃合并（Issue #877） |
-| `review_merge_deferred` | 合并门把合并顺延到下一 tick |
-| `review_merge_skipped_issue_blocked` | 因 Issue 处于 ai-blocked，合并门拒绝合并（Issue #1504） |
-| `review_recovery_ci_status` | 观察到用于评审恢复的 CI 状态 |
-| `review_recovery_ci_status_failed` | 评审恢复所需的 CI 状态读取失败 |
-| `review_recovery_read_failed` | 评审恢复重置所需的标签历史读取失败（报告中仍使用场景里的轮次） |
-| `merge_gate_ci_pending` | 合并门发现 CI pending；合并顺延到下一 tick |
-| `merge_gate_mergeable_unknown` | GitHub 可合并状态仍为 UNKNOWN；合并顺延到下一 tick |
-| `pr_head_lagging` | PR head 落后于交付分支的最新提交；Runner 请求 GitHub 重新读取该分支（Issue #2440） |
-| `pr_head_refresh_requested` | 已请求 GitHub 更新该 pull request 的分支（`PUT /pulls/<n>/update-branch`，Issue #2440） |
-| `pr_head_refresh_failed` | 更新 pull request 分支的请求失败；该次尝试已计入，下一 tick 会在预算内重试（Issue #2440） |
-| `pr_head_refresh_unrecorded` | 过期的 PR head 无法计入 run state，因此不会启动刷新循环，合并与之前一样继续等待（Issue #2440） |
-| `pr_head_refresh_unreadable` | 无法读取远程交付分支的最新提交；合并与之前一样继续等待（Issue #2440） |
-| `merge_gate_behind_base` | 合并门发现 PR 落后于 base |
-| `merge_gate_head_moved` | PR head 在评审之后被移动 |
-| `merge_gate_not_mergeable` | PR 不可合并（冲突或检查失败） |
-| `merge_gate_issue_blocked` | 源 Issue 处于 ai-blocked；已跳过合并（Issue #1504） |
-| `merge_gate_rulesets_unavailable` | 规则集 API 在该仓库套餐上不可用（Issue #1361） |
-| `merged` | PR 合并精确落在被评审的 head 上 |
-| `merge_landed_after_error` | 合并调用报错，但被评审的 head 已落在 base 分支上（Issue #1798） |
-| `merge_method_unknown` | 无法读取仓库合并设置；使用 `--merge`（Issue #1480） |
-| `confirm_merged_missing_on_base` | 合并提交不在 base 分支上 |
-| `confirm_merged_not_merged` | PR 未合并，且被评审的 head 不在 base 分支上 |
-| `confirm_merged_landed_on_base` | PR 仍显示未合并，但被评审的 head 已落在 base 分支上（Issue #1798） |
-| `issue_closed_after_landed_merge` | 合并已落地但 PR 仍显示未合并，引擎自行关闭源 Issue（Issue #1801） |
-| `issue_close_failed` | 合并已落地，关闭源 Issue 失败（bypass；合并已是既成事实） |
-| `human_review_waiting` | 交付等待人工评审标签 |
-| `human_review_checklist_failed` | 人工评审清单发布失败（旁路） |
-| `human_review_diff_read_failed` | 人工评审 diff 读取失败 |
-| `base_absorbed_deferred` | 合并门吸收了 base、推送了吸收后的 head 并顺延到下一 tick（Issue #1626） |
-| `review_base_absorbed` | 评审 tick 在评审前把 base 吸收进一个检查为红且仅落后的 head；从第二轮起，完全没有 CI 结果的 head 同样处理。并顺延到下一 tick（Issues #2423、#2480；`failed=none` 表示该 head 没有 CI 结果） |
-| `review_base_checks_pending` | PR 中失败的检查在 head 所含的 base 提交上尚未得出结论；评审 tick 顺延到下一 tick（Issue #2442） |
-| `base_absorbed` | 前进的 base 分支已被合入任务分支 |
-| `base_merge_conflict` | base 合并冲突；已中止且不自动解决 |
-| `base_checkout_synced` | repo_dir base checkout 已快进到远端 base |
-| `base_checkout_sync_skipped` | base checkout 同步被跳过（已最新） |
-| `base_checkout_sync_failed` | base checkout 同步失败 |
-| `base_checkout_not_fast_forwardable` | base checkout 与远端 base 分叉 |
-| `worktree_cleaned` | 一个任务 worktree 已被清理 |
-| `worktree_retained` | 终态失败交付的 worktree 已保留供排查（Issue #2175） |
-| `worktree_cleanup_failed` | 一个任务 worktree 清理失败 |
-| `worktree_recreated` | 恢复交付时缺失的 worktree 已从远端分支重建 |
-| `worktree_reclaimed` | 批量回收了已释放的任务 worktree |
-| `leftover_worktree_reclaimed` | 重新排队的 Issue 遗留的 worktree 与未推送分支已移除，以便从当前 base 重新开始（Issue #2441） |
-| `worktree_reclaim_failed` | worktree 回收的一步失败（旁路；扫描继续） |
-| `branches_reclaimed` | 批量删除了已合并 PR 的远端交付分支 |
-| `branch_reclaim_failed` | 远端分支回收的一步失败（旁路；扫描继续） |
-| `delivery_branch_synced` | 本地交付分支已吸收远端分支已有的提交：推送被拒后，Runner 取回该分支、合并这些提交并重推一次，交付自行继续（Issue #2273、#2530） |
-| `delivery_branch_merge_conflict` | 别人推到交付分支上的提交与本轮工作冲突，合并已回滚，交付停下由人决定保留哪边的改动（Issue #2273、#2530） |
-| `delivery_branch_push_rejected` | 交付分支推送被拒。若分支在 GitHub 上多了提交（有人点了「Update branch」，或在取回与推送之间又被推进），Runner 合并后重推（`delivery_branch_synced`）；同一轮再次被拒则等下一轮。没有可合并的提交时（仓库规则或受保护分支拒绝），交付按该原因停下（Issue #2273、#2530） |
-| `delivery_branch_deleted` | 交付的远端 head 分支已删除（合并清理，或 `cancel` 已确认的清理，Issue #2337） |
-| `delivery_branch_delete_failed` | 已合并交付的远端 head 分支删除失败（旁路；合并已经落地——`cancel` 被拒绝时改为失败的回答步骤，Issue #2337） |
-| `worktrees_exclude_added` | 一个 worktrees 路径已加入本地 git exclude |
-| `orbi_exclude_added` | 一个 `.orbi/` 运行时路径已加入本地 git exclude |
-| `runner_runtime_exclude_skipped` | 运行时 exclude 修复被跳过（已正确） |
-| `runner_runtime_exclude_repaired` | 运行时 exclude 已修复 |
-| `repo_config_invalid` | 仓库配置校验失败 |
-| `repo_config_keys_ignored` | 仓库配置中存在当前引擎版本不认识的键 |
-| `repo_config_read_failed` | 仓库配置读取失败 |
-| `repo_config_previous_read_failed` | 上一版仓库配置快照读取失败 |
-| `repo_config_previous_lookup_failed` | 上一版仓库配置快照查询失败 |
-| `repo_config_failure_report_failed` | 报告仓库配置失败时再次失败 |
-| `epic_not_claimed` | ai-epic Issue 被领取扫描跳过 |
-| `epic_kept_open` | Epic 保持打开：完成条件未满足 |
-| `epic_closed` | 完成条件全部满足；Epic Issue 已关闭 |
-| `epic_reconcile_failed` | Epic 对账扫描崩溃（旁路） |
-| `milestone_kept_open` | 发布 Milestone 保持打开（条件未满足） |
-| `milestone_closed` | 发布 Milestone 已关闭 |
-| `milestone_reconcile_failed` | Milestone 对账扫描崩溃（旁路） |
-| `milestone_reconcile_auth_failed` | Milestone 对账无法通过 GitHub 认证 |
-| `milestone_reconcile_not_found` | GitHub 上找不到 Milestone 对账目标 |
-| `orphan_pr_reported` | 孤儿 PR（源 Issue 已关闭）已上报 |
-| `orphan_pr_reconcile_failed` | 孤儿 PR 对账扫描崩溃（旁路） |
-| `stale_milestone_issue_closed` | 过期的 milestone 确认 Issue 已关闭 |
-| `stale_milestone_issue_close_failed` | 关闭过期 milestone 确认 Issue 失败 |
-| `pending_milestone_issue_failed` | 待确认 milestone Issue 状态未能应用 |
-| `pending_milestone_issue_deduplicated` | 重复的待确认 milestone Issue 已关闭 |
-| `active_milestone_advanced` | active Milestone 已推进到下一个待定版本 |
-| `active_milestone_closed_unscoped` | active Milestone 已关闭且没有更新的开放 Milestone，因此该 tick 不限定 Milestone 范围地认领 |
-| `active_milestone_advance_pending` | 存在待定的 Milestone 候选在等待 |
-| `active_milestone_release_pending` | 已完成的 Milestone 仍在等待确认创建 release 票 |
-| `milestone_command_applied` | 票内 `/orbi milestone` 命令已完成全部三步 |
-| `milestone_command_failed` | 票内 `/orbi milestone` 命令在某一步失败 |
-| `fix_base_command_applied` | 票内 `/orbi fix-base` 命令已创建或复用了修复 Issue |
-| `fix_base_command_failed` | 票内 `/orbi fix-base` 命令在某一步失败 |
-| `split_command_applied` | 票内 `/orbi split` 命令已把提案拆成子工单 |
-| `split_command_failed` | 票内 `/orbi split` 命令在某一步失败 |
-| `amend_command_applied` | 票内 `/orbi amend` 命令已把提案中的验收条件加入工单并让工单进入队列 |
-| `amend_command_failed` | 票内 `/orbi amend` 命令在某一步失败 |
-| `checks_permission_blocked` | check 读取因 App 权限未批准被拒绝；Issue 变为 ai-blocked 并附批准页面 |
-| `checks_permission_recovered` | check 读取恢复正常，被暂停的交付自动恢复 |
-| `base_ci_red_recovered` | 基础分支的 check 变绿，被暂停的交付自动恢复 |
-| `base_ci_red_stale` | 因基础分支已红而暂停的交付在提醒窗口后仍红，停止轮询 |
-| `base_ci_red_merged` | 交付落地后，基础分支已红的评论被更新为 merged |
-| `base_ci_red_triage` | `/orbi fix-base` 命令或场景记录创建了一张 CI triage Issue |
-| `base_ci_red_fix_issues_failed` | 场景记录自己的修复 Issue 运行失败；暂停评论保留命令那种修法 |
-| `active_milestone_advance_failed` | 推进 active Milestone 失败 |
-| `release_not_claimed` | 发布状态机未领取该发布 Issue |
-| `release_task` | 发布状态机推进（步骤报告） |
-| `release_resuming_run` | 发布继续被中断的 run |
-| `release_tag_exists` | 发布 tag 已存在 |
-| `release_tag_pushed` | 发布 tag 已推送 |
-| `release_base_advanced_past_tag` | base 已前进越过发布 tag |
-| `release_waiting_deliveries` | 发布等待打开的交付 PR |
-| `release_waiting_deliveries_returned` | 等待中的交付在预算内返回 |
-| `release_waiting_ci` | 发布等待 tag 提交上的 CI |
-| `release_milestone_open_items` | 发布 Milestone 仍有未关闭条目 |
-| `release_milestone_check_failed` | 发布 Milestone 检查失败 |
-| `release_milestone_incomplete` | 发布 Milestone 未达到发布完备条件 |
-| `release_ticket_armed` | 发布 Issue 进入发布状态机 |
-| `release_ticket_arm_failed` | 发布 Issue 武装失败 |
-| `release_failed` | 发布状态机失败（ai-blocked） |
-| `release_publish_closeout_failed` | 发布收尾失败 |
-| `release_milestone_evidence_failed` | 发布 Milestone 证据发布失败 |
-| `release_success_comment_failed` | 发布成功评论失败（旁路） |
-| `release_changelog_issue_excluded` | 一个 Issue 被排除出发布 changelog |
-| `release_changelog_contributor_skipped` | 一个 changelog 贡献者条目被跳过 |
-| `release_changelog_pr_link_dropped` | 一个 changelog PR 链接被丢弃（PR 不在带 tag 的 release commit 区间内） |
-| `command_failed` | 外部命令以非零退出（fail fast） |
-| `command_timeout` | 外部命令超时（fail fast） |
-| `command_spawn_failed` | 外部命令无法启动 |
-| `git_network_retry` | git fetch/push 瞬时网络失败，退避重试 |
-| `gh_read_retry` | `gh` 只读命令瞬时失败，退避重试 |
-| `github_rate_limited` | GitHub 主速率限制使只读命令停止：不重试，本轮结束 |
-| `gh_write_retry` | `gh` 写命令瞬时失败，退避重试 |
-| `insights_judgment_failed` | 一次 delivery insights 模型会话未产出可用判定（计数并重试） |
-| `insights_grouping_failed` | delivery insights 的分组会话未产出可用答案：本次运行不提任何提案 |
-| `insights_change_issue_unreadable` | 无法读取某个后续改动所对应的 Issue：该改动的判定仍保留 PR 标题与描述（Issue #2649） |
-| `suggest_started` | `orbi suggest` 运行开始（该 run 的第一行） |
-| `suggest_created` | `orbi suggest` 创建或标记了一个 Issue |
-| `suggest_failed` | `orbi suggest` 运行失败（结果无效或 `gh` 调用失败） |
-| `suggest_size_invalid` | `orbi suggest --size` 的某条建议 `size` 不是整数；文档按 `size=null` 输出（只有该参数才会触达本行） |
-| `suggest_understanding_failed` | `orbi suggest` 的并行理解会话失败或超时（旁路：不写 `understanding.md`） |
-| `draft_session_failed` | 起草会话在写出草稿之后失败：仍然返回该草稿（旁路） |
-| `draft_failed` | `orbi draft` 运行失败（输入无效、会话失败或 `gh` 调用失败） |
-| `issue_images_unreadable` | 附件图片无法读取：会话不启动，失败报告以 `attachment_unavailable` 记录并指明（Issue #2364） |
+| 事件 | 含义 | 字段 |
+| --- | --- | --- |
+| `run_start` | 一个 Pi run 已启动（完整现场） | 前缀：`[run_id]` = `run`<br />字段：`run`（8 位小写十六进制字符）、`issue`（`owner/repo#N`）、`role`（角色名，如 `implement` 或 `review`）、`branch`（分支名）、`worktree`（runner 主机上的路径；host-local）、`session`（session id 或 `-`）、`session_file`（runner 主机上的路径或 `-`；host-local）、`phase`（启动子阶段 `session_pending` / `request_pending`、`starting` 或工具 phase）、`last_activity`（ISO-8601 时间戳或 `-`）、`action`（自由动作文本或 `-`；host-local）、`result`（`ok`、`error` 或 `-`） |
+| `run_end` | 一次交付结束（结果、PR、commit） | delivery：前缀 `[run_id]` = `run`；字段：`run`（8 位小写十六进制字符）、`issue`（`owner/repo#N`）、`role`（角色名）、`result`（`pr_opened`、`issue_closed` 或 `ops_delivered`）、`elapsed`（紧凑时长：`XhYm`、`Ym`、`Zs`，不足一秒时为一位小数的 `<s>s`）、`pr`（PR URL 或 `-`）、`commit`（commit SHA）<br />ticket-only：前缀 `[run_id]` = `run`；字段：`run`（8 位小写十六进制字符）、`issue`（`owner/repo#N`）、`role`（`ticket`）、`result`（`ticket_only`）、`elapsed`（紧凑时长）<br />release：前缀 `[run_id]` 是唯一的 run id 载体（没有 `run` 字段）；字段：`issue`（整数 Issue 编号）、`result`（`release_success`）、`tag`（release tag）、`url`（GitHub Release URL，缺失时为空）、`elapsed`（一位小数的秒数加 `s` 后缀，如 `12.3s`） |
+| `run_failed` | 一次 Pi run 失败（完整现场 + 原因） | 前缀：`[run_id]` = `run`<br />字段：`run`（8 位小写十六进制字符）、`issue`（`owner/repo#N`）、`role`（角色名）、`branch`（分支名）、`worktree`（runner 主机上的路径；host-local）、`session`（session id 或 `-`）、`session_file`（runner 主机上的路径或 `-`；host-local）、`phase`（phase 名）、`last_activity`（ISO-8601 时间戳或 `-`）、`action`（自由动作文本或 `-`；host-local）、`result`（`ok`、`error` 或 `-`）、`reason`（失败原因，如 `pi_exit_N`、`timeout_<duration>`、`model_wait_dead_stale_<duration>`） |
+| `run_stopping` | SIGTERM 到达时仍有交付在途 | — |
+| `run_stopped` | Runner 已停止（空闲，或上面的中断现场） | — |
+| `picked` | 一个 Issue 已被领取给本 run | 前缀：`[run_id]` = 领取 tick 自己的 run id（不是交付的 `run`；消费者用 `repo` + `issue` 关联到交付）<br />字段：`issue`（整数 Issue 编号）、`repo`（`owner/repo`）、`priority`（`p0` 或 `normal`） |
+| `fresh_claim_route` | 产出本次领取的就绪扫描路线 | — |
+| `foreign_pr_ignored` | 分支查询忽略了一个跨仓库 PR | — |
+| `claim_yield` | 领取让位给并发的领取者 | — |
+| `claim_read_failed` | 领取阶段的 GitHub 读取失败（fail open，下一个 tick 重试） | — |
+| `restart_scan_skipped` | 跳过了一个在途的 `ai-in-progress` Issue：本部署没有它的 worktree + run state 文件——该 run 由另一个部署启动（Issue #2256），或本部署在认领后、建出 worktree 前被中断（#2332） | — |
+| `clarify_needs_detail` | 薄 ticket 闸门中止领取：缺失项已写在 Issue 上 | — |
+| `clarify_already_stopped` | 薄 ticket 闸门遇到未改动、已中止过的正文：不再调用模型、不发评论、不发通知 | — |
+| `clarify_stop_untrusted` | 某条评论带有并非本 runner 写入的中止标记：忽略，闸门照常判定 | — |
+| `clarify_suggestion_dropped` | 闸门丢掉了答案里的建议（`reason=misplaced`：`kind`/`items` 写在了顶层而不是 `suggestion` 之下；`reason=unusable`：`suggestion` 值未通过校验）：中止评论中不含建议 | — |
+| `clarify_check_skipped` | 薄 ticket 闸门无法判定或写入失败（fail open） | — |
+| `clarify_split_applied` | 闸门自行应用了工单上的拆分提案：子工单已进入队列，父工单成为 Epic，父工单本身不再交付 | — |
+| `clarify_split_failed` | 闸门无法应用拆分提案（`reason`）：回退到 `ai-needs-detail` 的常规中止，由 `/orbi split` 继续完成 | — |
+| `clarify_draft_skipped` | 前置检查跳过了 `orbi draft` 创建后未被编辑的 Issue：起草时已由同一个检查判定过 | — |
+| `clarify_draft_untrusted` | 某个 Issue 带有并非本 runner 创建的草稿标记：忽略，闸门照常判定 | — |
+| `clarify_criteria_appended` | 闸门把判定附带的、可用的验收条件提案追加到工单的验收标题之下，发一条列出这些条件的评论，本次领取继续交付 | — |
+| `clarify_criteria_apply_failed` | 闸门无法写入验收条件提案（`step=append` 或 `step=comment`）：工单改走中止路径，可由 `/orbi amend` 补完 | — |
+| `blocked_by` | 跳过该 Issue：存在未关闭的 blockedBy 依赖 | — |
+| `blocked_by_check_failed` | blockedBy 查询失败（fail open） | — |
+| `capacity_full` | 所有 slot 均被占用；本 tick 不领取 | — |
+| `resuming_run` | 被中断的交付以同一 run 恢复 | 前缀：`[run_id]` = 被恢复的 run id（与 `run_id` 相同）<br />字段：`issue`（整数 Issue 编号）、`run_id`（8 位小写十六进制字符） |
+| `resume_continue` | 恢复的 run 继续既有工作 | — |
+| `resume_continue_failed` | 恢复现场无法验证（fail fast） | — |
+| `activity` | Pi 实时活动快照（高频） | — |
+| `heartbeat` | 周期性的 Pi 实时进度行 | 前缀：`[run_id]` 是唯一的 run id 载体（没有 `run` 字段）<br />字段：`issue`（`owner/repo#N`）、`role`（角色名）、`phase`（phase 名）、`state`（`model_wait`、`model_wait_slow` 或 `-`）、`elapsed`（紧凑时长：`XhYm`、`Ym`、`Zs`，不足一秒时为一位小数的 `<s>s`）、`idle`（同样格式的紧凑时长） |
+| `model_wait` | 模型请求在途（无完整 session 事件） | — |
+| `resumed` | model_wait 之后模型已回复 | — |
+| `process_spawned` | Pi 进程已拉起（启动里程碑） | — |
+| `provider_config_loaded` | provider 配置已物化（启动里程碑） | — |
+| `session_created` | Pi 已创建 session 文件（启动里程碑） | — |
+| `first_request_started` | 首个模型请求已发出（启动里程碑） | — |
+| `first_response_received` | 首个模型响应已到达（启动里程碑） | — |
+| `startup_failed` | run 在首个响应之前失败（已分类原因） | — |
+| `pi_resumed` | 恢复的 session 重新绑定到其 run | — |
+| `pi_drain_abandoned` | 输出排空提前放弃：管道写端比 Pi 活得更久 | — |
+| `pi_idle` | session 空闲超过告警窗口（模型本不应回复） | — |
+| `pi_idle_wait` | 空闲升级暂停：有界 timeout 包装器仍在自己的期限内 | — |
+| `pi_idle_term` | 向挂起的空闲后代进程发送 SIGTERM | — |
+| `pi_idle_kill` | 向 TERM 后仍存活的进程发送 SIGKILL | — |
+| `model_wait_dead` | 冻结的 model_wait 越过死亡阈值；已杀死 Pi session | — |
+| `model_wait_swallowed` | /slots 探针证实模型请求被吞；已杀死 Pi session | — |
+| `delivery_steered` | 活跃交付因可信 Issue 修正而重启 | — |
+| `steering_limit_reached` | 活跃交付达到 steering 轮数上限 | — |
+| `steering_body_untrusted` | Issue 正文修改已忽略，编辑者不受信任或身份不明 | — |
+| `steering_poll_failed` | steering 拉取失败（纯旁路） | — |
+| `steering_limit_notice_failed` | steering 上限后的修正通知发布失败（纯旁路） | — |
+| `pi_retry_429` | provider 429 触发 run 内退避重试 | — |
+| `pi_429_attempts_reset` | 持久化的 429 重试计数被重置 | — |
+| `pi_429_attempts_write_failed` | 持久化 429 重试计数失败 | — |
+| `pi_429_attempts_clear_failed` | 清除 429 重试计数失败 | — |
+| `provider_quota` | Pi 因 provider 用量上限停止而退出（journal errorMessage） | — |
+| `progress_publish_failed` | 进度评论发布失败（纯旁路） | — |
+| `notify_failed` | Telegram 通知发送失败（纯旁路）`reason=token_invalid\|rate_limited\|platform_error\|rejected\|timeout\|network_error\|not_configured\|merged_check_failed` | — |
+| `progress_comment_failed` | 交付后通知评论发布失败（纯旁路） | — |
+| `progress_finish_missing_next_step` | 终态进度场景缺少下一步 | — |
+| `config_invalid` | runner 配置校验失败（不启动） | — |
+| `transport` | 启动前 git transport 检查通过 | — |
+| `transport_check_failed` | 启动前 git transport 检查失败（不启动） | — |
+| `active_milestone_missing` | 配置的 active Milestone 不存在；记录修复信息并停止启动 | — |
+| `active_milestone_closed` | 配置的 active Milestone 已关闭；记录 INFO 和该 Milestone 下的 `ai-ready` 数量 | — |
+| `ready_outside_milestone` | active Milestone 范围外仍有 open 且 ready 的 Issue | — |
+| `ready_outside_milestone_check_failed` | active Milestone 范围外的 ready 队列诊断失败；idle outcome 回落为 `no_ready_issue` | — |
+| `runner_source` | runner 源新鲜度门通过 | — |
+| `runner_source_stale` | runner 源新鲜度门失败（过期或无法验证） | — |
+| `engine_source_synced` | 部署 checkout 已同步到 engine 源通道 | — |
+| `deploy_home_dirty` | 本地有跟踪文件改动，阻塞 engine 源同步（fail closed） | — |
+| `engine_source_unresolved` | engine 源通道无法解析（fail closed） | — |
+| `engine_source_not_fast_forwardable` | engine 分支本地分叉（fail closed） | — |
+| `engine_source_unverified` | checkout head 无法对照解析提交验证（fail closed） | — |
+| `base_sync_lock_timeout` | 共享 base-sync 锁超时 | — |
+| `check_failed` | `orbi check` 在首个缺失前置条件处停止 | — |
+| `cli_source_drift` | 已安装 CLI 的导入源非预期 | — |
+| `unit_drift` | 已安装单元 vs 仓库模板：clean、已自愈或漂移（组可写/其他可写的受管单元视为漂移） | — |
+| `unit_conflict` | 已安装单元文件与本次部署冲突 | — |
+| `units_installed` | systemd user 单元已安装或刷新 | — |
+| `health_check_skipped` | 本 tick 跳过周期健康检查 | — |
+| `health_check_queue_empty` | 健康检查确认队列实际为空 | — |
+| `health_check_failed` | 周期健康检查崩溃（旁路；从不使交付失败） | — |
+| `health_degraded` | 一个服务实例呈现事故模式劣化 | — |
+| `health_alert_repo_undetermined` | 健康告警无法归属到源仓库 | — |
+| `health_state_unreadable` | 持久化健康状态不可读 | — |
+| `health_pickup_record_failed` | 记录健康领取现场失败（旁路） | — |
+| `health_success_record_failed` | 向健康状态记录交付成功失败（旁路） | — |
+| `health_failure_record_failed` | 向健康状态记录交付失败失败（旁路） | — |
+| `delivery_takeover` | 接管既有 PR 交付进行评审 | — |
+| `delivery_awaiting` | 交付等待其 PR 变为可合并 | — |
+| `delivery_awaiting_human_merge` | 已交付的评审 PR 等待维护者合并 | — |
+| `delivery_awaiting_human_merge_unchanged` | awaiting-merge 重试发现同一等待状态已通告；不发评论、不打标签 | — |
+| `delivery_ci` | 观察到 PR CI 状态 | — |
+| `delivery_auto_merged` | PR 已自动合并（content-only 或琐碎） | — |
+| `delivery_merged` | PR 已合并；slot 释放 | — |
+| `delivery_closed_unmerged` | PR 未合并即关闭；Issue 置为 ai-blocked | — |
+| `delivery_label_inconsistent` | 交付标签与 PR 状态互相矛盾 | — |
+| `delivery_label_repaired` | 不一致的交付标签已修复 | — |
+| `delivery_label_repair_failed` | 交付标签修复失败 | — |
+| `delivery_behind_base` | 任务分支落后于 base 分支 | — |
+| `delivery_no_commit` | 任务 worktree 没有可交付的提交 | — |
+| `delivery_no_file_change` | 任务 worktree 有提交但没有改动任何文件 | — |
+| `delivery_uncommitted_changes` | 任务 worktree 存在未提交改动 | — |
+| `delivery_issue_closed` | 源 Issue 在交付中途被关闭 | — |
+| `delivery_ci_evidence_publish_failed` | CI 证据评论发布失败（旁路） | — |
+| `delivery_ci_triage_lookup_failed` | CI 失败分诊 Issue 查询失败 | — |
+| `delivery_review_failed` | 评审 session 失败 | — |
+| `failure_comment_deduplicated` | 同一失败重复发生，原评论计数器原位+1；不再发新评论 | — |
+| `failure_comment_update_failed` | 原失败评论无法解析或更新；本轮 tick 继续运行 | — |
+| `failure_comment_id_unavailable` | 重复失败评论没有可恢复的 REST ID；已发布新评论 | — |
+| `failure_streak_escalated` | 同一失败达到连续上限；Issue 转为 ai-blocked | — |
+| `failure_history_read_failed` | 死循环守卫的失败历史读取失败（fail-open） | — |
+| `question_auto_resumed` | 引擎自行回答了停止问题并只重新排队一次 | — |
+| `question_history_read_failed` | 停止问题的历史读取失败；停止保持终止状态 | — |
+| `answer_pr_closed` | 停止问题的回答关闭了对应的 PR | — |
+| `answer_command_applied` | 停止问题的回答已执行（`answer` 记录型命令） | — |
+| `answer_command_failed` | 执行回答时某一步失败 | — |
+| `merge_gate_decision_superseded` | 合并门发现比干净评审更新的受信回答；该 PR 不合并 | — |
+| `external_takeover` | 外部 PR 被接管评审 | — |
+| `external_takeover_skipped` | 外部 PR 不满足接管条件 | — |
+| `external_takeover_closed` | 外部 PR 未合并被关闭；Issue 重新入队 | — |
+| `external_takeover_close_failed` | 关闭接管分诊 Issue 失败 | — |
+| `external_takeover_triage` | 外部评审通过；票停在 ai-blocked 等维护者裁定（Issue #842 D2，不自动合并） | — |
+| `external_pr_already_merged` | 被分诊的外部 PR 已经合并 | — |
+| `external_pr_routed_takeover` | 分诊 Issue 转投外部 PR 接管评审 | — |
+| `external_pr_state_probe_failed` | 外部 PR 状态探测失败 | — |
+| `pr_created` | 交付 PR 已创建 | — |
+| `pr_base_mismatch` | PR base 分支与配置的 base 不一致 | — |
+| `pr_head_diverged` | PR head 与本地交付 head 分叉；把 PR head 合并进来（两侧都保留） | — |
+| `pr_head_fast_forwarded` | 本地分支已快进到 GitHub 上推进后的 PR head | — |
+| `pr_head_unreachable` | 拉取后 PR head 仍不在 origin 上（分支被重写） | — |
+| `pr_repo_mismatch` | PR 属于另一个仓库 | — |
+| `pr_fixes_missing` | PR body 缺少 Fixes #N 关键字 | — |
+| `pr_run_marker_missing` | PR body 缺少 orbi run 标记 | — |
+| `pr_url_mismatch` | 记录的 PR URL 与实际 PR 不一致 | — |
+| `remote_head_mismatch` | 远端任务分支 head 被移动 | — |
+| `local_head_ahead_of_pr_head` | 本地提交尚未推送到 PR head | — |
+| `resume_pr_closed` | 被恢复交付的 PR 已关闭 | — |
+| `resume_pr_handled` | 被恢复交付的 PR 现场已处理 | — |
+| `resume_pr_missing` | 被恢复交付未找到 PR | — |
+| `resume_pr_multiple_open` | 同一 Issue 存在多个打开的 PR | — |
+| `resume_pr_verification_failed` | 被恢复交付未通过 PR 验证 | — |
+| `resume_scene_pr_state_lookup_failed` | 恢复现场的 PR 状态查询失败 | — |
+| `review` | 独立评审 session 结束（裁决） | — |
+| `review_verdict_head_unknown` | 评审裁决指向未知的 Git 对象 | — |
+| `delivery_ci_pending` | PR head 的 CI 仍在 pending；交付顺延到下一 tick | — |
+| `review_waiting_delivery` | 已通过 review 的交付只等自己的 checks；最后一个空闲 slot 的 fresh claim 被暂缓（Issue #2305） | — |
+| `review_head_advanced` | 评审 session 推送了修复后的 head | — |
+| `pushed_head_recorded` | 回合开始的采纳记录了一个引擎推送 head（Issue #833） | — |
+| `pushed_head_unrecorded` | 引擎推送历史无法记录；合并账本退化为 unknown（Issue #833） | — |
+| `review_budget_recovered` | 过期的评审轮次预算已恢复 | — |
+| `review_rounds_exhausted` | 评审轮次预算耗尽（fail fast） | — |
+| `base_advance_rounds_exhausted` | base 前进重试预算耗尽（fail fast） | — |
+| `review_rounds_exhausted_expected_terminal` | 预算耗尽的终止状态已被记录 | — |
+| `review_human_decision_required` | 评审到达有意设置的人工决策点，而非 Runner 缺陷 | — |
+| `review_findings_unfixed` | 评审发现未修复；Issue 转入 ai-fix-needed | — |
+| `review_absorb_abandoned` | 落后 base 的一轮发出 pass 却未合并 base、也未上报放弃合并（Issue #877） | — |
+| `review_merge_deferred` | 合并门把合并顺延到下一 tick | — |
+| `review_merge_skipped_issue_blocked` | 因 Issue 处于 ai-blocked，合并门拒绝合并（Issue #1504） | — |
+| `review_recovery_ci_status` | 观察到用于评审恢复的 CI 状态 | — |
+| `review_recovery_ci_status_failed` | 评审恢复所需的 CI 状态读取失败 | — |
+| `review_recovery_read_failed` | 评审恢复重置所需的标签历史读取失败（报告中仍使用场景里的轮次） | — |
+| `merge_gate_ci_pending` | 合并门发现 CI pending；合并顺延到下一 tick | — |
+| `merge_gate_mergeable_unknown` | GitHub 可合并状态仍为 UNKNOWN；合并顺延到下一 tick | — |
+| `pr_head_lagging` | PR head 落后于交付分支的最新提交；Runner 请求 GitHub 重新读取该分支（Issue #2440） | — |
+| `pr_head_refresh_requested` | 已请求 GitHub 更新该 pull request 的分支（`PUT /pulls/<n>/update-branch`，Issue #2440） | — |
+| `pr_head_refresh_failed` | 更新 pull request 分支的请求失败；该次尝试已计入，下一 tick 会在预算内重试（Issue #2440） | — |
+| `pr_head_refresh_unrecorded` | 过期的 PR head 无法计入 run state，因此不会启动刷新循环，合并与之前一样继续等待（Issue #2440） | — |
+| `pr_head_refresh_unreadable` | 无法读取远程交付分支的最新提交；合并与之前一样继续等待（Issue #2440） | — |
+| `merge_gate_behind_base` | 合并门发现 PR 落后于 base | — |
+| `merge_gate_head_moved` | PR head 在评审之后被移动 | — |
+| `merge_gate_not_mergeable` | PR 不可合并（冲突或检查失败） | — |
+| `merge_gate_issue_blocked` | 源 Issue 处于 ai-blocked；已跳过合并（Issue #1504） | — |
+| `merge_gate_rulesets_unavailable` | 规则集 API 在该仓库套餐上不可用（Issue #1361） | — |
+| `merged` | PR 合并精确落在被评审的 head 上 | — |
+| `merge_landed_after_error` | 合并调用报错，但被评审的 head 已落在 base 分支上（Issue #1798） | — |
+| `merge_method_unknown` | 无法读取仓库合并设置；使用 `--merge`（Issue #1480） | — |
+| `confirm_merged_missing_on_base` | 合并提交不在 base 分支上 | — |
+| `confirm_merged_not_merged` | PR 未合并，且被评审的 head 不在 base 分支上 | — |
+| `confirm_merged_landed_on_base` | PR 仍显示未合并，但被评审的 head 已落在 base 分支上（Issue #1798） | — |
+| `issue_closed_after_landed_merge` | 合并已落地但 PR 仍显示未合并，引擎自行关闭源 Issue（Issue #1801） | — |
+| `issue_close_failed` | 合并已落地，关闭源 Issue 失败（bypass；合并已是既成事实） | — |
+| `human_review_waiting` | 交付等待人工评审标签 | — |
+| `human_review_checklist_failed` | 人工评审清单发布失败（旁路） | — |
+| `human_review_diff_read_failed` | 人工评审 diff 读取失败 | — |
+| `base_absorbed_deferred` | 合并门吸收了 base、推送了吸收后的 head 并顺延到下一 tick（Issue #1626） | — |
+| `review_base_absorbed` | 评审 tick 在评审前把 base 吸收进一个检查为红且仅落后的 head；从第二轮起，完全没有 CI 结果的 head 同样处理。并顺延到下一 tick（Issues #2423、#2480；`failed=none` 表示该 head 没有 CI 结果） | — |
+| `review_base_checks_pending` | PR 中失败的检查在 head 所含的 base 提交上尚未得出结论；评审 tick 顺延到下一 tick（Issue #2442） | — |
+| `base_absorbed` | 前进的 base 分支已被合入任务分支 | — |
+| `base_merge_conflict` | base 合并冲突；已中止且不自动解决 | — |
+| `base_checkout_synced` | repo_dir base checkout 已快进到远端 base | — |
+| `base_checkout_sync_skipped` | base checkout 同步被跳过（已最新） | — |
+| `base_checkout_sync_failed` | base checkout 同步失败 | — |
+| `base_checkout_not_fast_forwardable` | base checkout 与远端 base 分叉 | — |
+| `worktree_cleaned` | 一个任务 worktree 已被清理 | — |
+| `worktree_retained` | 终态失败交付的 worktree 已保留供排查（Issue #2175） | — |
+| `worktree_cleanup_failed` | 一个任务 worktree 清理失败 | — |
+| `worktree_recreated` | 恢复交付时缺失的 worktree 已从远端分支重建 | — |
+| `worktree_reclaimed` | 批量回收了已释放的任务 worktree | — |
+| `leftover_worktree_reclaimed` | 重新排队的 Issue 遗留的 worktree 与未推送分支已移除，以便从当前 base 重新开始（Issue #2441） | — |
+| `worktree_reclaim_failed` | worktree 回收的一步失败（旁路；扫描继续） | — |
+| `branches_reclaimed` | 批量删除了已合并 PR 的远端交付分支 | — |
+| `branch_reclaim_failed` | 远端分支回收的一步失败（旁路；扫描继续） | — |
+| `delivery_branch_synced` | 本地交付分支已吸收远端分支已有的提交：推送被拒后，Runner 取回该分支、合并这些提交并重推一次，交付自行继续（Issue #2273、#2530） | — |
+| `delivery_branch_merge_conflict` | 别人推到交付分支上的提交与本轮工作冲突，合并已回滚，交付停下由人决定保留哪边的改动（Issue #2273、#2530） | — |
+| `delivery_branch_push_rejected` | 交付分支推送被拒。若分支在 GitHub 上多了提交（有人点了「Update branch」，或在取回与推送之间又被推进），Runner 合并后重推（`delivery_branch_synced`）；同一轮再次被拒则等下一轮。没有可合并的提交时（仓库规则或受保护分支拒绝），交付按该原因停下（Issue #2273、#2530） | — |
+| `delivery_branch_deleted` | 交付的远端 head 分支已删除（合并清理，或 `cancel` 已确认的清理，Issue #2337） | — |
+| `delivery_branch_delete_failed` | 已合并交付的远端 head 分支删除失败（旁路；合并已经落地——`cancel` 被拒绝时改为失败的回答步骤，Issue #2337） | — |
+| `worktrees_exclude_added` | 一个 worktrees 路径已加入本地 git exclude | — |
+| `orbi_exclude_added` | 一个 `.orbi/` 运行时路径已加入本地 git exclude | — |
+| `runner_runtime_exclude_skipped` | 运行时 exclude 修复被跳过（已正确） | — |
+| `runner_runtime_exclude_repaired` | 运行时 exclude 已修复 | — |
+| `repo_config_invalid` | 仓库配置校验失败 | — |
+| `repo_config_keys_ignored` | 仓库配置中存在当前引擎版本不认识的键 | — |
+| `repo_config_read_failed` | 仓库配置读取失败 | — |
+| `repo_config_previous_read_failed` | 上一版仓库配置快照读取失败 | — |
+| `repo_config_previous_lookup_failed` | 上一版仓库配置快照查询失败 | — |
+| `repo_config_failure_report_failed` | 报告仓库配置失败时再次失败 | — |
+| `epic_not_claimed` | ai-epic Issue 被领取扫描跳过 | — |
+| `epic_kept_open` | Epic 保持打开：完成条件未满足 | — |
+| `epic_closed` | 完成条件全部满足；Epic Issue 已关闭 | — |
+| `epic_reconcile_failed` | Epic 对账扫描崩溃（旁路） | — |
+| `milestone_kept_open` | 发布 Milestone 保持打开（条件未满足） | — |
+| `milestone_closed` | 发布 Milestone 已关闭 | — |
+| `milestone_reconcile_failed` | Milestone 对账扫描崩溃（旁路） | — |
+| `milestone_reconcile_auth_failed` | Milestone 对账无法通过 GitHub 认证 | — |
+| `milestone_reconcile_not_found` | GitHub 上找不到 Milestone 对账目标 | — |
+| `orphan_pr_reported` | 孤儿 PR（源 Issue 已关闭）已上报 | — |
+| `orphan_pr_reconcile_failed` | 孤儿 PR 对账扫描崩溃（旁路） | — |
+| `stale_milestone_issue_closed` | 过期的 milestone 确认 Issue 已关闭 | — |
+| `stale_milestone_issue_close_failed` | 关闭过期 milestone 确认 Issue 失败 | — |
+| `pending_milestone_issue_failed` | 待确认 milestone Issue 状态未能应用 | — |
+| `pending_milestone_issue_deduplicated` | 重复的待确认 milestone Issue 已关闭 | — |
+| `active_milestone_advanced` | active Milestone 已推进到下一个待定版本 | — |
+| `active_milestone_closed_unscoped` | active Milestone 已关闭且没有更新的开放 Milestone，因此该 tick 不限定 Milestone 范围地认领 | — |
+| `active_milestone_advance_pending` | 存在待定的 Milestone 候选在等待 | — |
+| `active_milestone_release_pending` | 已完成的 Milestone 仍在等待确认创建 release 票 | — |
+| `milestone_command_applied` | 票内 `/orbi milestone` 命令已完成全部三步 | — |
+| `milestone_command_failed` | 票内 `/orbi milestone` 命令在某一步失败 | — |
+| `fix_base_command_applied` | 票内 `/orbi fix-base` 命令已创建或复用了修复 Issue | — |
+| `fix_base_command_failed` | 票内 `/orbi fix-base` 命令在某一步失败 | — |
+| `split_command_applied` | 票内 `/orbi split` 命令已把提案拆成子工单 | — |
+| `split_command_failed` | 票内 `/orbi split` 命令在某一步失败 | — |
+| `amend_command_applied` | 票内 `/orbi amend` 命令已把提案中的验收条件加入工单并让工单进入队列 | — |
+| `amend_command_failed` | 票内 `/orbi amend` 命令在某一步失败 | — |
+| `checks_permission_blocked` | check 读取因 App 权限未批准被拒绝；Issue 变为 ai-blocked 并附批准页面 | — |
+| `checks_permission_recovered` | check 读取恢复正常，被暂停的交付自动恢复 | — |
+| `base_ci_red_recovered` | 基础分支的 check 变绿，被暂停的交付自动恢复 | — |
+| `base_ci_red_stale` | 因基础分支已红而暂停的交付在提醒窗口后仍红，停止轮询 | — |
+| `base_ci_red_merged` | 交付落地后，基础分支已红的评论被更新为 merged | — |
+| `base_ci_red_triage` | `/orbi fix-base` 命令或场景记录创建了一张 CI triage Issue | — |
+| `base_ci_red_fix_issues_failed` | 场景记录自己的修复 Issue 运行失败；暂停评论保留命令那种修法 | — |
+| `active_milestone_advance_failed` | 推进 active Milestone 失败 | — |
+| `release_not_claimed` | 发布状态机未领取该发布 Issue | — |
+| `release_task` | 发布状态机推进（步骤报告） | — |
+| `release_resuming_run` | 发布继续被中断的 run | — |
+| `release_tag_exists` | 发布 tag 已存在 | — |
+| `release_tag_pushed` | 发布 tag 已推送 | — |
+| `release_base_advanced_past_tag` | base 已前进越过发布 tag | — |
+| `release_waiting_deliveries` | 发布等待打开的交付 PR | — |
+| `release_waiting_deliveries_returned` | 等待中的交付在预算内返回 | — |
+| `release_waiting_ci` | 发布等待 tag 提交上的 CI | — |
+| `release_milestone_open_items` | 发布 Milestone 仍有未关闭条目 | — |
+| `release_milestone_check_failed` | 发布 Milestone 检查失败 | — |
+| `release_milestone_incomplete` | 发布 Milestone 未达到发布完备条件 | — |
+| `release_ticket_armed` | 发布 Issue 进入发布状态机 | — |
+| `release_ticket_arm_failed` | 发布 Issue 武装失败 | — |
+| `release_failed` | 发布状态机失败（ai-blocked） | — |
+| `release_publish_closeout_failed` | 发布收尾失败 | — |
+| `release_milestone_evidence_failed` | 发布 Milestone 证据发布失败 | — |
+| `release_success_comment_failed` | 发布成功评论失败（旁路） | — |
+| `release_changelog_issue_excluded` | 一个 Issue 被排除出发布 changelog | — |
+| `release_changelog_contributor_skipped` | 一个 changelog 贡献者条目被跳过 | — |
+| `release_changelog_pr_link_dropped` | 一个 changelog PR 链接被丢弃（PR 不在带 tag 的 release commit 区间内） | — |
+| `command_failed` | 外部命令以非零退出（fail fast） | — |
+| `command_timeout` | 外部命令超时（fail fast） | — |
+| `command_spawn_failed` | 外部命令无法启动 | — |
+| `git_network_retry` | git fetch/push 瞬时网络失败，退避重试 | — |
+| `gh_read_retry` | `gh` 只读命令瞬时失败，退避重试 | — |
+| `github_rate_limited` | GitHub 主速率限制使只读命令停止：不重试，本轮结束 | — |
+| `gh_write_retry` | `gh` 写命令瞬时失败，退避重试 | — |
+| `insights_judgment_failed` | 一次 delivery insights 模型会话未产出可用判定（计数并重试） | — |
+| `insights_grouping_failed` | delivery insights 的分组会话未产出可用答案：本次运行不提任何提案 | — |
+| `insights_change_issue_unreadable` | 无法读取某个后续改动所对应的 Issue：该改动的判定仍保留 PR 标题与描述（Issue #2649） | — |
+| `suggest_started` | `orbi suggest` 运行开始（该 run 的第一行） | — |
+| `suggest_created` | `orbi suggest` 创建或标记了一个 Issue | — |
+| `suggest_failed` | `orbi suggest` 运行失败（结果无效或 `gh` 调用失败） | — |
+| `suggest_size_invalid` | `orbi suggest --size` 的某条建议 `size` 不是整数；文档按 `size=null` 输出（只有该参数才会触达本行） | — |
+| `suggest_understanding_failed` | `orbi suggest` 的并行理解会话失败或超时（旁路：不写 `understanding.md`） | — |
+| `draft_session_failed` | 起草会话在写出草稿之后失败：仍然返回该草稿（旁路） | — |
+| `draft_failed` | `orbi draft` 运行失败（输入无效、会话失败或 `gh` 调用失败） | — |
+| `issue_images_unreadable` | 附件图片无法读取：会话不启动，失败报告以 `attachment_unavailable` 记录并指明（Issue #2364） | — |
 
 idle 告警和模型请求挂死 kill 是日志/健康阈值——它们不是每 5 分钟
 调度，也不是业务任务 timeout。

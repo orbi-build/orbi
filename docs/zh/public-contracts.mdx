@@ -23,7 +23,7 @@ description: "使用者可以依赖什么，status 与进度文档又如何报�
 | 配置 | [配置](/zh/configuration) 中记录的 `orbi.toml` 字段——包括 Telegram 通知键 [`telegram_chat_id`](/zh/configuration)；作为 systemd `EnvironmentFile` 加载的 `.orbi/env`（其中携带 `ORBI_TELEGRAM_BOT_TOKEN`）；`pi_providers` JSON 文件 |
 | 部署 | Linux：`systemd/orbi@.service` 与 `systemd/orbi@.timer` 模板，以及每周交付复盘用的 `systemd/orbi-insights@.service` 与 `.timer`。macOS：`launchd/org.orbi.runner.plist` 与 `launchd/org.orbi.insights.plist` 模板。`.orbi/` 是 run 产物与锁目录 |
 | Label 状态机 | `labels.toml`（角色 → 名称表、颜色、描述；见[标签定义](#标签定义)）与 `src/orbi/delivery_labels.py`（状态迁移）。dispatch 标签（`ai-ready`，或仓库的 `dispatch_label`）表示**已排队、尚未开始**：领取在同一次写入里移除它并加上 `ai-in-progress`，此后每个非终态阶段事件也会移除它；只有被放回队列的票才会重新加上它（requeue、`ai-needs-detail` 恢复、amend/draft/split 重派发、空闲时的 release 武装、因有未完成交付而等待的 release）。人工验收等待会清掉它，不加回。排队中、正在跑、被中断的交付各怎么停，见[交付流程](/zh/workflow)「停下交付」一节 |
-| Journal | run 的每一行都以 `[run_id]` 开头；事件名与 `key=value` 字段见 [Operations](/zh/operations) |
+| Journal | run 的每一行都以 `[run_id]` 开头；六个交付生命周期事件（`picked`、`resuming_run`、`run_start`、`heartbeat`、`run_failed`，以及 delivery、ticket-only 与 release 三种形状的 `run_end`）在 [Operations](/zh/operations)「事件参考」中记录的字段属于公开契约，其他事件字段不是；事件名与其余字段见 [Operations](/zh/operations) |
 | Session 文件 | `<worktree>/.pi-session/*.jsonl` |
 | 命名 | 分支 `orbi/<owner>-<repo>-issue-<N>`；worktree `.worktrees/orbi-<owner>-<repo>-issue-<N>-<run_id>` |
 | GitHub 标记 | 每个 run 范围内的评论与 PR body 使用 `<!-- orbi:run=<run_id> -->`；PR body 使用 `Fixes #<N>` |

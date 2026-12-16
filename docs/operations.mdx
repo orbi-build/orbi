@@ -403,6 +403,12 @@ and the fail-fast canary are unchanged.
 
 The journal is the local record. Every line of a run starts with the run
 id prefix `[<run_id>]`, so one grep reconstructs the full timeline:
+`LEVEL [<run_id>] <event> key=value …`. The `[<run_id>]` prefix is
+added by the bound run filter. A value containing a space or a double
+quote is double-quoted with an embedded `"` written as `\"`; a line
+break in a value (`\r\n`, `\n` or `\r`) is shown as the two
+characters `\n`, so one event stays on one journal line. Other values
+are unquoted `key=value` tokens.
 
 ```bash
 journalctl --user -u orbi@1.service -u orbi@2.service -f
@@ -411,10 +417,19 @@ journalctl --user -u orbi@1.service -u orbi@2.service | grep e07383c2
 
 Stable `key=value` lines you will see:
 
-- `run_start` / `run_end` — the full scene (branch, worktree, session
-  file) at start, and the result (PR URL, commit) at the end;
+- `picked` / `resuming_run` / `run_start` / `run_end` / `run_failed` —
+  the six delivery lifecycle events' field contract (including
+  `heartbeat`) is the `Fields` column of
+  [Event reference](#event-reference). `picked` is the claim tick's
+  line (link it to the delivery by `repo` + `issue`);
+  `resuming_run` re-binds the reused run id; `run_start` / `run_failed`
+  carry the full scene (branch, worktree, session file) plus the failure
+  reason; `run_end` carries the result (PR URL, commit) in its delivery,
+  ticket-only and release shapes;
 - `activity` / `heartbeat` / `model_wait` / `resumed` — live Pi activity
-  while a session runs (phase, last action, elapsed, idle). The
+  while a session runs (phase, last action, elapsed, idle); the
+  `heartbeat` fields are in the same `Fields` column (the
+  `[run_id]` prefix is its only run id carrier). The
   `phase` is the startup sub-phase while the first response is
   outstanding: `session_pending` (Pi is spawned but has not created its
   session file yet) and `request_pending` (the session exists, the
@@ -569,303 +584,309 @@ point `journal.event()` in `src/orbi/journal.py`; the event names are the
 `JOURNAL_EVENTS` registry defined there. This table carries exactly that
 registry — in both directions (a name only in code or only in docs fails
 `tests/test_journal_events.py`), and the Prometheus exporter's
-`KNOWN_KINDS` are a subset of it:
+`KNOWN_KINDS` are a subset of it. The `Fields` column documents the
+stable field contract of the six delivery lifecycle events (`picked`,
+`resuming_run`, `run_start`, `heartbeat`, `run_failed`, `run_end`):
+the fields, each value's format, whether the line carries the
+`[run_id]` prefix, and which values are host-local (paths on the
+runner's machine or free action text a consumer must not forward). An
+empty `—` cell means no field contract is documented for that event:
 
-| Event | Meaning |
-| --- | --- |
-| `run_start` | a Pi run started (the full invariant scene) |
-| `run_end` | a delivery ended (result, PR, commit) |
-| `run_failed` | a Pi run failed (the full scene plus the reason) |
-| `run_stopping` | SIGTERM arrived while a delivery was in flight |
-| `run_stopped` | the Runner stopped (idle, or the interrupted scene) |
-| `picked` | an Issue was claimed for this run |
-| `fresh_claim_route` | which ready-claim scan produced the pickup |
-| `foreign_pr_ignored` | a cross-repository PR was ignored in a branch lookup |
-| `claim_yield` | the claim was yielded to a concurrent claimant |
-| `claim_read_failed` | a claim-time GitHub read could not complete (fail open, the next tick retries) |
-| `restart_scan_skipped` | an in-flight `ai-in-progress` Issue was skipped: this deployment holds no worktree + run state file for it — another deployment started the run (Issue #2256), or this deployment's claim was interrupted before the worktree existed (#2332) |
-| `clarify_needs_detail` | the thin-ticket gate stopped the claim: the missing pieces are on the Issue |
-| `clarify_already_stopped` | the thin-ticket gate saw an unchanged, already-stopped body: no model call, comment or notification |
-| `clarify_stop_untrusted` | a comment carried a stop marker this runner did not write: ignored, the gate judges normally |
-| `clarify_suggestion_dropped` | the gate dropped the answer's proposal (`reason=misplaced` when `kind`/`items` sat at the top level instead of under `suggestion`, `reason=unusable` when the `suggestion` value failed validation): the stop comment carries no proposal |
-| `clarify_check_skipped` | the thin-ticket gate could not decide or could not write (fail open) |
-| `clarify_split_applied` | the gate applied the ticket's own split proposal: the child tickets are queued and the parent is an Epic, so the ticket itself is not delivered |
-| `clarify_split_failed` | the gate could not apply the split proposal (`reason`): it fell back to the stop with `ai-needs-detail`, so `/orbi split` finishes it |
-| `clarify_draft_skipped` | the pre-work check skipped an untouched Issue `orbi draft` created: the same check judged it when it was drafted |
-| `clarify_draft_untrusted` | a draft marker sat on an Issue this runner did not author: ignored, the gate judges normally |
-| `clarify_criteria_appended` | the gate appended the verdict's usable criteria proposal to the ticket under the acceptance heading, posted one comment listing them, and the same claim continues into delivery |
-| `clarify_criteria_apply_failed` | the gate could not write the criteria proposal (`step=append` or `step=comment`): the ticket takes the stop, so `/orbi amend` can finish it |
-| `blocked_by` | an Issue was skipped: open blockedBy blockers |
-| `blocked_by_check_failed` | the blockedBy query failed (fail open) |
-| `capacity_full` | every slot is taken; no claim this tick |
-| `resuming_run` | an interrupted delivery is resumed under the same run |
-| `resume_continue` | a resumed run continues the interrupted work |
-| `resume_continue_failed` | the resume scene could not be verified (fail fast) |
-| `activity` | live Pi activity snapshot (high frequency) |
-| `heartbeat` | periodic live Pi progress line |
-| `model_wait` | a model request is in flight (no complete session event) |
-| `resumed` | the model replied after a model_wait |
-| `process_spawned` | Pi was spawned (startup milestone) |
-| `provider_config_loaded` | the provider config was materialized (startup milestone) |
-| `session_created` | Pi created its session file (startup milestone) |
-| `first_request_started` | the first model request went out (startup milestone) |
-| `first_response_received` | the first model response arrived (startup milestone) |
-| `startup_failed` | the run failed before the first response (classified reason) |
-| `pi_resumed` | a resumed session re-bound to its run |
-| `pi_drain_abandoned` | output drain stopped early: the pipe write end outlives Pi |
-| `pi_idle` | session idle beyond the warning window (model not expected to reply) |
-| `pi_idle_wait` | idle escalation paused: a bounded timeout wrapper is inside its deadline |
-| `pi_idle_term` | SIGTERM sent to a hung idle descendant |
-| `pi_idle_kill` | SIGKILL sent to a descendant that survived SIGTERM |
-| `model_wait_dead` | frozen model_wait crossed the dead threshold; Pi session killed |
-| `model_wait_swallowed` | /slots probe confirmed a swallowed model request; Pi session killed |
-| `delivery_steered` | an active delivery was restarted with a trusted Issue correction |
-| `steering_limit_reached` | active delivery steering reached its configured round limit |
-| `steering_body_untrusted` | an Issue body edit was ignored because its editor was untrusted or unknown |
-| `steering_poll_failed` | steering polling failed (pure bypass) |
-| `steering_limit_notice_failed` | the post-limit correction notice could not be published (pure bypass) |
-| `pi_retry_429` | a provider 429 triggers an in-run backoff retry |
-| `pi_429_attempts_reset` | the persisted 429 attempt counter was reset |
-| `pi_429_attempts_write_failed` | persisting the 429 attempt counter failed |
-| `pi_429_attempts_clear_failed` | clearing the 429 attempt counter failed |
-| `provider_quota` | Pi exited on a provider usage-limit stop (the journal errorMessage) |
-| `progress_publish_failed` | the progress comment could not be published (pure bypass) |
-| `notify_failed` | a Telegram notification could not be sent (pure bypass) `reason=token_invalid\|rate_limited\|platform_error\|rejected\|timeout\|network_error\|not_configured\|merged_check_failed` |
-| `progress_comment_failed` | a post-delivery notification comment could not be published (pure bypass) |
-| `progress_finish_missing_next_step` | a terminal progress scene had no next step |
-| `config_invalid` | the runner config failed validation (no start) |
-| `transport` | the pre-start git transport check passed |
-| `transport_check_failed` | the pre-start git transport check failed (no start) |
-| `active_milestone_missing` | configured active Milestone title is absent; the start fails with repair details |
-| `active_milestone_closed` | configured active Milestone is closed; informational state with its `ai-ready` count |
-| `ready_outside_milestone` | open ready Issues exist outside the active Milestone |
-| `ready_outside_milestone_check_failed` | the outside-Milestone ready queue diagnostic failed; idle outcome falls back to `no_ready_issue` |
-| `runner_source` | the runner source freshness gate passed |
-| `runner_source_stale` | the runner source freshness gate failed (stale or unverifiable) |
-| `engine_source_synced` | the deployment checkout synced to the engine source channel |
-| `deploy_home_dirty` | tracked local edits block the engine source sync (fail closed) |
-| `engine_source_unresolved` | the engine source channel cannot be resolved (fail closed) |
-| `engine_source_not_fast_forwardable` | the engine branch diverged locally (fail closed) |
-| `engine_source_unverified` | the checkout head could not be verified (fail closed) |
-| `base_sync_lock_timeout` | the shared base-sync lock timed out |
-| `check_failed` | `orbi check` stopped at the first missing prerequisite |
-| `cli_source_drift` | the installed CLI imports from an unexpected source |
-| `unit_drift` | installed units vs repo templates: clean, self-healed, or drifting (a group-/other-writable managed unit counts as drift) |
-| `unit_conflict` | an installed unit file conflicts with the deployment |
-| `units_installed` | the systemd user units were installed or refreshed |
-| `health_check_skipped` | the periodic health check skipped this tick |
-| `health_check_queue_empty` | the health check found a non-empty-but-stale queue claim |
-| `health_check_failed` | the periodic health check crashed (bypass; never fails the delivery) |
-| `health_degraded` | a service instance shows incident-pattern degradation |
-| `health_alert_repo_undetermined` | a health alert could not be attributed to a source repo |
-| `health_state_unreadable` | the persisted health state could not be read |
-| `health_pickup_record_failed` | recording the health pickup scene failed (bypass) |
-| `health_success_record_failed` | recording the delivery success in health state failed (bypass) |
-| `health_failure_record_failed` | recording the delivery failure in health state failed (bypass) |
-| `delivery_takeover` | an existing PR delivery is taken over for review |
-| `delivery_awaiting` | the delivery waits for its PR to become mergeable |
-| `delivery_awaiting_human_merge` | the reviewed PR is delivered and awaits a maintainer merge |
-| `delivery_awaiting_human_merge_unchanged` | the awaiting-merge retry found the same waiting state already announced; no comment, no label patch |
-| `delivery_ci` | the PR CI status observed |
-| `delivery_auto_merged` | the PR was auto-merged (content-only or trivial) |
-| `delivery_merged` | the PR merged; the slot is released |
-| `delivery_closed_unmerged` | the PR closed without merging; the Issue goes ai-blocked |
-| `delivery_label_inconsistent` | the delivery labels contradict the PR state |
-| `delivery_label_repaired` | an inconsistent delivery label was repaired |
-| `delivery_label_repair_failed` | the delivery label repair failed |
-| `delivery_behind_base` | the task branch is behind the base branch |
-| `delivery_no_commit` | the task worktree carries no commit to deliver |
-| `delivery_no_file_change` | the task worktree carries commits but changes no file |
-| `delivery_uncommitted_changes` | the task worktree carries uncommitted changes |
-| `delivery_issue_closed` | the source Issue was closed mid-delivery |
-| `delivery_ci_evidence_publish_failed` | the CI evidence comment could not be published (bypass) |
-| `delivery_ci_triage_lookup_failed` | the CI-failure triage Issue lookup failed |
-| `delivery_review_failed` | the review session failed |
-| `failure_comment_deduplicated` | an identical failure repeat bumped the existing comment's counter; no second comment |
-| `failure_comment_update_failed` | the existing failure comment could not be resolved or updated; the tick continues |
-| `failure_comment_id_unavailable` | a repeated failure comment had no recoverable REST id; a new comment was posted |
-| `failure_streak_escalated` | the same failure reached the consecutive limit; the Issue goes ai-blocked |
-| `failure_history_read_failed` | the failure-history read for the dead-loop guard failed (fail-open) |
-| `question_auto_resumed` | the engine answered a stop question itself and re-queued the delivery once |
-| `question_history_read_failed` | the stop-question history read failed; the stop stays terminal |
-| `answer_pr_closed` | an answer to a stop question closed its pull request |
-| `answer_command_applied` | a person's answer to a stop question was carried out (the `answer` record command) |
-| `answer_command_failed` | carrying an answer out failed at one step |
-| `merge_gate_decision_superseded` | the merge gate found a trusted answer newer than the clean verdict; the pull request is not merged |
-| `external_takeover` | an external PR is taken over for review |
-| `external_takeover_skipped` | the external PR is not takeover-eligible |
-| `external_takeover_closed` | the external PR closed without merging; the Issue requeues |
-| `external_takeover_close_failed` | closing the takeover triage Issue failed |
-| `external_takeover_triage` | the external review passed; the ticket stops at ai-blocked for the maintainer (Issue #842 D2, no auto-merge) |
-| `external_pr_already_merged` | the triaged external PR is already merged |
-| `external_pr_routed_takeover` | the triage Issue routes to the external PR takeover |
-| `external_pr_state_probe_failed` | the external PR state probe failed |
-| `pr_created` | the delivery PR was opened |
-| `pr_base_mismatch` | the PR base branch does not match the configured base |
-| `pr_head_diverged` | the PR head and the local delivery head diverged; the PR head is merged in (both sides kept) |
-| `pr_head_fast_forwarded` | the local branch was fast-forwarded to the PR head advanced on GitHub |
-| `pr_head_unreachable` | the PR head is missing from origin after the fetch (the branch was rewritten) |
-| `pr_repo_mismatch` | the PR belongs to a different repository |
-| `pr_fixes_missing` | the PR body is missing the Fixes #N keyword |
-| `pr_run_marker_missing` | the PR body is missing the orbi run marker |
-| `pr_url_mismatch` | the stored PR URL does not match the live PR |
-| `remote_head_mismatch` | the remote task branch head moved under us |
-| `local_head_ahead_of_pr_head` | local commits are not pushed to the PR head |
-| `resume_pr_closed` | the resumed delivery's PR is closed |
-| `resume_pr_handled` | the resumed delivery's PR scene was processed |
-| `resume_pr_missing` | no PR found for the resumed delivery |
-| `resume_pr_multiple_open` | multiple open PRs claim the same Issue |
-| `resume_pr_verification_failed` | the resumed delivery failed PR verification |
-| `resume_scene_pr_state_lookup_failed` | the resume scene's PR state lookup failed |
-| `review` | an independent review session finished (verdict) |
-| `review_verdict_head_unknown` | the review verdict names an unknown Git object |
-| `delivery_ci_pending` | the PR head's CI is still pending; the delivery defers to the next tick |
-| `review_waiting_delivery` | a passed-review delivery only waits for its checks; the fresh claim of the last free slot is held (Issue #2305) |
-| `review_head_advanced` | the review session pushed a fixed head |
-| `pushed_head_recorded` | a round-start head adoption recorded an engine-pushed head (Issue #833) |
-| `pushed_head_unrecorded` | the engine push history could not be recorded; the merge record degrades to unknown (Issue #833) |
-| `review_budget_recovered` | a stale review round counter was recovered |
-| `review_rounds_exhausted` | the review round budget is exhausted (fail fast) |
-| `base_advance_rounds_exhausted` | the base-advance retry budget is exhausted (fail fast) |
-| `review_rounds_exhausted_expected_terminal` | the exhausted budget terminal was already recorded |
-| `review_human_decision_required` | a review reached an intentional human decision point, not a Runner defect |
-| `review_findings_unfixed` | review findings survive; the Issue goes ai-fix-needed |
-| `review_absorb_abandoned` | a behind-base round emitted pass without absorbing or reporting the abandoned absorb (Issue #877) |
-| `review_merge_deferred` | the merge gate deferred the merge to the next tick |
-| `review_merge_skipped_issue_blocked` | the merge gate refused because the Issue is ai-blocked (Issue #1504) |
-| `review_recovery_ci_status` | CI status for review recovery observed |
-| `review_recovery_ci_status_failed` | the CI status read for review recovery failed |
-| `review_recovery_read_failed` | the label-history read for the review recovery reset failed (the reported round keeps the scene's count) |
-| `merge_gate_ci_pending` | the merge gate found pending CI; the merge defers to the next tick |
-| `merge_gate_mergeable_unknown` | GitHub mergeability is still UNKNOWN; the merge defers to the next tick |
-| `pr_head_lagging` | The PR head lags the delivery branch tip; the runner asks GitHub to re-read the branch (Issue #2440) |
-| `pr_head_refresh_requested` | GitHub was asked to update the pull request branch (`PUT /pulls/<n>/update-branch`, Issue #2440) |
-| `pr_head_refresh_failed` | The request to update the pull request branch failed; the attempt is spent and the next tick retries until the bound (Issue #2440) |
-| `pr_head_refresh_unrecorded` | The stale PR head could not be counted in the run state, so no refresh loop starts and the merge waits as before (Issue #2440) |
-| `pr_head_refresh_unreadable` | The remote delivery branch head could not be read; the merge waits as before (Issue #2440) |
-| `merge_gate_behind_base` | the merge gate found the PR behind the base |
-| `merge_gate_head_moved` | the PR head moved since the review |
-| `merge_gate_not_mergeable` | the PR is not mergeable (conflict or failing checks) |
-| `merge_gate_issue_blocked` | the source Issue is ai-blocked; the merge was skipped (Issue #1504) |
-| `merge_gate_rulesets_unavailable` | the rulesets API is unavailable on the repository plan (Issue #1361) |
-| `merged` | the PR merge landed on the reviewed head |
-| `merge_landed_after_error` | the merge call failed but the reviewed head landed on the base branch (Issue #1798) |
-| `merge_method_unknown` | the repository merge settings could not be read; `--merge` is used (Issue #1480) |
-| `confirm_merged_missing_on_base` | the merged commit is missing from the base branch |
-| `confirm_merged_not_merged` | the PR is not merged and its reviewed head is not on the base branch |
-| `confirm_merged_landed_on_base` | the reviewed head landed on the base branch while the PR still reads unmerged (Issue #1798) |
-| `issue_closed_after_landed_merge` | the engine closed the source Issue itself because the merge landed while the PR still reads unmerged (Issue #1801) |
-| `issue_close_failed` | closing the source Issue of a landed merge failed (bypass; the merge already landed) |
-| `human_review_waiting` | the delivery waits for the human review label |
-| `human_review_checklist_failed` | publishing the human review checklist failed (bypass) |
-| `human_review_diff_read_failed` | the human review diff could not be read |
-| `base_absorbed` | an advanced base branch was merged into the task branch |
-| `base_absorbed_deferred` | the merge gate absorbed the base, pushed the absorbed head and deferred to the next tick (Issue #1626) |
-| `review_base_absorbed` | the review tick absorbed the base into a red, behind-only head, or from the second round on into one with no CI result at all, and deferred to the next tick (Issues #2423, #2480; `failed=none` means the head had no CI result) |
-| `review_base_checks_pending` | a failing PR check has not concluded on the base commit the head contains; the review tick defers to the next tick (Issue #2442) |
-| `base_merge_conflict` | the base merge conflicted; aborted without resolution |
-| `base_checkout_synced` | the repo_dir base checkout fast-forwarded to the remote base |
-| `base_checkout_sync_skipped` | the base checkout sync was skipped (already current) |
-| `base_checkout_sync_failed` | the base checkout sync failed |
-| `base_checkout_not_fast_forwardable` | the base checkout diverged from the remote base |
-| `worktree_cleaned` | a task worktree was cleaned up |
-| `worktree_retained` | a terminally failed delivery's worktree was kept for inspection (Issue #2175) |
-| `worktree_cleanup_failed` | a task worktree cleanup failed |
-| `worktree_recreated` | a resumed delivery's missing worktree was rebuilt from the remote branch |
-| `worktree_reclaimed` | released task worktrees were reclaimed in bulk |
-| `leftover_worktree_reclaimed` | a re-queued Issue's leftover worktree and unpushed branch were removed for a fresh claim (Issue #2441) |
-| `worktree_reclaim_failed` | a worktree reclamation step failed (bypass; the pass continues) |
-| `branches_reclaimed` | merged-PR remote delivery branches were deleted in bulk |
-| `branch_reclaim_failed` | a remote-branch reclamation step failed (bypass; the pass continues) |
-| `delivery_branch_synced` | the local delivery branch absorbed commits the remote branch already carried — after a rejected push, the Runner fetches the branch, merges those commits and pushes again once, so the delivery continues on its own (Issues #2273, #2530) |
-| `delivery_branch_merge_conflict` | the commits someone else pushed to the delivery branch conflict with this session's work; the merge was rolled back and the delivery stops for a person to decide which changes stay (Issues #2273, #2530) |
-| `delivery_branch_push_rejected` | the delivery branch push was rejected. When the branch gained commits on GitHub (someone pressed "Update branch", or it moved between the fetch and the push), the Runner merges them and pushes again (`delivery_branch_synced`); a second rejection in the same attempt waits for the next tick. A rejection with nothing to merge (a repository rule or a protected branch) stops the delivery with that reason (Issues #2273, #2530) |
-| `delivery_branch_deleted` | a delivery's remote head branch was deleted (merge cleanup, or the confirmed cleanup of a `cancel`, Issue #2337) |
-| `delivery_branch_delete_failed` | a merged delivery's remote head branch could not be deleted (bypass; the merge already landed — a `cancel`'s denial is a failed answer step instead, Issue #2337) |
-| `worktrees_exclude_added` | a worktrees path was added to the local git exclude |
-| `orbi_exclude_added` | an `.orbi/` runtime path was added to the local git exclude |
-| `runner_runtime_exclude_skipped` | the runtime exclude repair was skipped (already correct) |
-| `runner_runtime_exclude_repaired` | the runtime exclude was repaired |
-| `repo_config_invalid` | the repository config failed validation |
-| `repo_config_keys_ignored` | the repository config carried key(s) this engine version does not know |
-| `repo_config_read_failed` | the repository config could not be read |
-| `repo_config_previous_read_failed` | the previous repository config snapshot could not be read |
-| `repo_config_previous_lookup_failed` | the previous repository config snapshot lookup failed |
-| `repo_config_failure_report_failed` | reporting the repository config failure failed |
-| `epic_not_claimed` | an ai-epic Issue was skipped by the claim scan |
-| `epic_kept_open` | the Epic stays open: a completion condition is unmet |
-| `epic_closed` | every completion condition is met; the Epic Issue closed |
-| `epic_reconcile_failed` | the Epic reconciliation sweep crashed (bypass) |
-| `milestone_kept_open` | the release Milestone stays open (unmet condition) |
-| `milestone_closed` | the release Milestone closed |
-| `milestone_reconcile_failed` | the Milestone reconciliation sweep crashed (bypass) |
-| `milestone_reconcile_auth_failed` | milestone reconciliation could not authenticate to GitHub |
-| `milestone_reconcile_not_found` | milestone reconciliation target was not found on GitHub |
-| `orphan_pr_reported` | an orphan PR (source Issue closed) was reported |
-| `orphan_pr_reconcile_failed` | the orphan-PR reconciliation sweep crashed (bypass) |
-| `stale_milestone_issue_closed` | a stale milestone-tracking Issue was closed |
-| `stale_milestone_issue_close_failed` | closing a stale milestone-tracking Issue failed |
-| `pending_milestone_issue_failed` | the pending-milestone Issue state could not be applied |
-| `pending_milestone_issue_deduplicated` | duplicate pending-milestone Issues were closed |
-| `active_milestone_advanced` | the active Milestone advanced to the next pending one |
-| `active_milestone_closed_unscoped` | the active Milestone is closed with no newer open one, so the tick claims without a Milestone scope |
-| `active_milestone_advance_pending` | a pending Milestone candidate is waiting |
-| `active_milestone_release_pending` | a finished Milestone still needs its release ticket confirmed |
-| `milestone_command_applied` | an in-ticket `/orbi milestone` command ran all three steps |
-| `milestone_command_failed` | an in-ticket `/orbi milestone` command failed at one step |
-| `fix_base_command_applied` | an in-ticket `/orbi fix-base` command opened or reused the fix Issues |
-| `fix_base_command_failed` | an in-ticket `/orbi fix-base` command failed at one step |
-| `split_command_applied` | an in-ticket `/orbi split` command turned the proposal into child tickets |
-| `split_command_failed` | an in-ticket `/orbi split` command failed at one step |
-| `amend_command_applied` | an in-ticket `/orbi amend` command appended the proposed criteria and queued the ticket |
-| `amend_command_failed` | an in-ticket `/orbi amend` command failed at one step |
-| `checks_permission_blocked` | the check read was refused for a missing App permission; the Issue goes ai-blocked with the approval page |
-| `checks_permission_recovered` | the check read works again and the paused delivery resumed automatically |
-| `base_ci_red_recovered` | the base check turned green and the paused delivery resumed automatically |
-| `base_ci_red_stale` | a base-branch-red delivery was still red after the reminder window and polling stopped |
-| `base_ci_red_merged` | the base-branch-red comment was updated to merged after the delivery landed |
-| `base_ci_red_triage` | a `/orbi fix-base` command or the scene record created a CI triage Issue |
-| `base_ci_red_fix_issues_failed` | the scene record's own fix Issue run failed; the pause comment kept the command repair |
-| `active_milestone_advance_failed` | advancing the active Milestone failed |
-| `release_not_claimed` | the release state machine did not claim the release Issue |
-| `release_task` | the release state machine advanced (step report) |
-| `release_resuming_run` | the release continues an interrupted run |
-| `release_tag_exists` | the release tag already exists |
-| `release_tag_pushed` | the release tag was pushed |
-| `release_base_advanced_past_tag` | the base advanced past the release tag |
-| `release_waiting_deliveries` | the release waits for open delivery PRs |
-| `release_waiting_deliveries_returned` | waiting deliveries returned within the budget |
-| `release_waiting_ci` | the release waits for CI on the tagged commit |
-| `release_milestone_open_items` | the release Milestone still has open items |
-| `release_milestone_check_failed` | the release Milestone check failed |
-| `release_milestone_incomplete` | the release Milestone is incomplete for the release |
-| `release_ticket_armed` | the release Issue entered the release state machine |
-| `release_ticket_arm_failed` | arming the release Issue failed |
-| `release_failed` | the release state machine failed (ai-blocked) |
-| `release_publish_closeout_failed` | the release publish closeout failed |
-| `release_milestone_evidence_failed` | the release Milestone evidence publish failed |
-| `release_success_comment_failed` | the release success comment failed (bypass) |
-| `release_changelog_issue_excluded` | an Issue was excluded from the release changelog |
-| `release_changelog_contributor_skipped` | a changelog contributor entry was skipped |
-| `release_changelog_pr_link_dropped` | a changelog PR link was dropped (PR outside the tagged release commit range) |
-| `command_failed` | an external command exited non-zero (fail fast) |
-| `command_timeout` | an external command timed out (fail fast) |
-| `command_spawn_failed` | an external command could not be spawned |
-| `git_network_retry` | a transient git fetch/push failure is retried with backoff |
-| `gh_read_retry` | a transient `gh` read failure is retried with backoff |
-| `github_rate_limited` | GitHub's primary rate limit stopped a read: no retry, the tick ends |
-| `gh_write_retry` | a transient `gh` write failure is retried with backoff |
-| `insights_judgment_failed` | one delivery-insights model session produced no usable verdict (counted and retried) |
-| `insights_grouping_failed` | the delivery-insights grouping session produced no usable answer: this run files no proposal |
-| `insights_change_issue_unreadable` | the Issue a later change was made for could not be read: the judgment keeps the PR title and description (Issue #2649) |
-| `suggest_started` | an `orbi suggest` run started (first line of its run) |
-| `suggest_created` | `orbi suggest` filed or labeled an Issue |
-| `suggest_failed` | an `orbi suggest` run failed (invalid result or failed `gh` call) |
-| `suggest_size_invalid` | an `orbi suggest --size` suggestion carried a `size` that is not an integer; the document prints `size=null` (the only way to reach this line) |
-| `suggest_understanding_failed` | the parallel understanding session of `orbi suggest` failed or timed out (bypass: no `understanding.md`) |
-| `draft_session_failed` | a drafting session failed after it wrote its draft: the draft is returned (bypass) |
-| `draft_failed` | an `orbi draft` run failed (invalid input, failed session or failed `gh` call) |
-| `issue_images_unreadable` | an attached image could not be read: the session does not start and the failure report names it as `attachment_unavailable` (Issue #2364) |
+| Event | Meaning | Fields |
+| --- | --- | --- |
+| `run_start` | a Pi run started (the full invariant scene) | prefix: `[run_id]` = `run`<br />fields: `run` (8 lowercase hex characters), `issue` (`owner/repo#N`), `role` (role name, e.g. `implement` or `review`), `branch` (branch name), `worktree` (runner-host path; host-local), `session` (session id or `-`), `session_file` (runner-host path or `-`; host-local), `phase` (startup sub-phase `session_pending` / `request_pending`, `starting`, or tool phase), `last_activity` (ISO-8601 timestamp or `-`), `action` (free action text or `-`; host-local), `result` (`ok`, `error`, or `-`) |
+| `run_end` | a delivery ended (result, PR, commit) | delivery: prefix `[run_id]` = `run`; fields: `run` (8 lowercase hex characters), `issue` (`owner/repo#N`), `role` (role name), `result` (`pr_opened`, `issue_closed`, or `ops_delivered`), `elapsed` (compact duration: `XhYm`, `Ym`, `Zs`, or one decimal `<s>s` under one second), `pr` (PR URL or `-`), `commit` (commit SHA)<br />ticket-only: prefix `[run_id]` = `run`; fields: `run` (8 lowercase hex characters), `issue` (`owner/repo#N`), `role` (`ticket`), `result` (`ticket_only`), `elapsed` (compact duration)<br />release: prefix `[run_id]` is the only run id carrier (no `run` field); fields: `issue` (integer Issue number), `result` (`release_success`), `tag` (release tag), `url` (GitHub Release URL, empty when absent), `elapsed` (seconds with one decimal and an `s` suffix, e.g. `12.3s`) |
+| `run_failed` | a Pi run failed (the full scene plus the reason) | prefix: `[run_id]` = `run`<br />fields: `run` (8 lowercase hex characters), `issue` (`owner/repo#N`), `role` (role name), `branch` (branch name), `worktree` (runner-host path; host-local), `session` (session id or `-`), `session_file` (runner-host path or `-`; host-local), `phase` (phase name), `last_activity` (ISO-8601 timestamp or `-`), `action` (free action text or `-`; host-local), `result` (`ok`, `error`, or `-`), `reason` (failure reason, e.g. `pi_exit_N`, `timeout_<duration>`, `model_wait_dead_stale_<duration>`) |
+| `run_stopping` | SIGTERM arrived while a delivery was in flight | — |
+| `run_stopped` | the Runner stopped (idle, or the interrupted scene) | — |
+| `picked` | an Issue was claimed for this run | prefix: `[run_id]` = the claim tick's run id (not the delivery's `run`; link to the delivery by `repo` + `issue`)<br />fields: `issue` (integer Issue number), `repo` (`owner/repo`), `priority` (`p0` or `normal`) |
+| `fresh_claim_route` | which ready-claim scan produced the pickup | — |
+| `foreign_pr_ignored` | a cross-repository PR was ignored in a branch lookup | — |
+| `claim_yield` | the claim was yielded to a concurrent claimant | — |
+| `claim_read_failed` | a claim-time GitHub read could not complete (fail open, the next tick retries) | — |
+| `restart_scan_skipped` | an in-flight `ai-in-progress` Issue was skipped: this deployment holds no worktree + run state file for it — another deployment started the run (Issue #2256), or this deployment's claim was interrupted before the worktree existed (#2332) | — |
+| `clarify_needs_detail` | the thin-ticket gate stopped the claim: the missing pieces are on the Issue | — |
+| `clarify_already_stopped` | the thin-ticket gate saw an unchanged, already-stopped body: no model call, comment or notification | — |
+| `clarify_stop_untrusted` | a comment carried a stop marker this runner did not write: ignored, the gate judges normally | — |
+| `clarify_suggestion_dropped` | the gate dropped the answer's proposal (`reason=misplaced` when `kind`/`items` sat at the top level instead of under `suggestion`, `reason=unusable` when the `suggestion` value failed validation): the stop comment carries no proposal | — |
+| `clarify_check_skipped` | the thin-ticket gate could not decide or could not write (fail open) | — |
+| `clarify_split_applied` | the gate applied the ticket's own split proposal: the child tickets are queued and the parent is an Epic, so the ticket itself is not delivered | — |
+| `clarify_split_failed` | the gate could not apply the split proposal (`reason`): it fell back to the stop with `ai-needs-detail`, so `/orbi split` finishes it | — |
+| `clarify_draft_skipped` | the pre-work check skipped an untouched Issue `orbi draft` created: the same check judged it when it was drafted | — |
+| `clarify_draft_untrusted` | a draft marker sat on an Issue this runner did not author: ignored, the gate judges normally | — |
+| `clarify_criteria_appended` | the gate appended the verdict's usable criteria proposal to the ticket under the acceptance heading, posted one comment listing them, and the same claim continues into delivery | — |
+| `clarify_criteria_apply_failed` | the gate could not write the criteria proposal (`step=append` or `step=comment`): the ticket takes the stop, so `/orbi amend` can finish it | — |
+| `blocked_by` | an Issue was skipped: open blockedBy blockers | — |
+| `blocked_by_check_failed` | the blockedBy query failed (fail open) | — |
+| `capacity_full` | every slot is taken; no claim this tick | — |
+| `resuming_run` | an interrupted delivery is resumed under the same run | prefix: `[run_id]` = the resumed run id (same as `run_id`)<br />fields: `issue` (integer Issue number), `run_id` (8 lowercase hex characters) |
+| `resume_continue` | a resumed run continues the interrupted work | — |
+| `resume_continue_failed` | the resume scene could not be verified (fail fast) | — |
+| `activity` | live Pi activity snapshot (high frequency) | — |
+| `heartbeat` | periodic live Pi progress line | prefix: `[run_id]` is the only run id carrier (no `run` field)<br />fields: `issue` (`owner/repo#N`), `role` (role name), `phase` (phase name), `state` (`model_wait`, `model_wait_slow`, or `-`), `elapsed` (compact duration: `XhYm`, `Ym`, `Zs`, or one decimal `<s>s` under one second), `idle` (compact duration of the same form) |
+| `model_wait` | a model request is in flight (no complete session event) | — |
+| `resumed` | the model replied after a model_wait | — |
+| `process_spawned` | Pi was spawned (startup milestone) | — |
+| `provider_config_loaded` | the provider config was materialized (startup milestone) | — |
+| `session_created` | Pi created its session file (startup milestone) | — |
+| `first_request_started` | the first model request went out (startup milestone) | — |
+| `first_response_received` | the first model response arrived (startup milestone) | — |
+| `startup_failed` | the run failed before the first response (classified reason) | — |
+| `pi_resumed` | a resumed session re-bound to its run | — |
+| `pi_drain_abandoned` | output drain stopped early: the pipe write end outlives Pi | — |
+| `pi_idle` | session idle beyond the warning window (model not expected to reply) | — |
+| `pi_idle_wait` | idle escalation paused: a bounded timeout wrapper is inside its deadline | — |
+| `pi_idle_term` | SIGTERM sent to a hung idle descendant | — |
+| `pi_idle_kill` | SIGKILL sent to a descendant that survived SIGTERM | — |
+| `model_wait_dead` | frozen model_wait crossed the dead threshold; Pi session killed | — |
+| `model_wait_swallowed` | /slots probe confirmed a swallowed model request; Pi session killed | — |
+| `delivery_steered` | an active delivery was restarted with a trusted Issue correction | — |
+| `steering_limit_reached` | active delivery steering reached its configured round limit | — |
+| `steering_body_untrusted` | an Issue body edit was ignored because its editor was untrusted or unknown | — |
+| `steering_poll_failed` | steering polling failed (pure bypass) | — |
+| `steering_limit_notice_failed` | the post-limit correction notice could not be published (pure bypass) | — |
+| `pi_retry_429` | a provider 429 triggers an in-run backoff retry | — |
+| `pi_429_attempts_reset` | the persisted 429 attempt counter was reset | — |
+| `pi_429_attempts_write_failed` | persisting the 429 attempt counter failed | — |
+| `pi_429_attempts_clear_failed` | clearing the 429 attempt counter failed | — |
+| `provider_quota` | Pi exited on a provider usage-limit stop (the journal errorMessage) | — |
+| `progress_publish_failed` | the progress comment could not be published (pure bypass) | — |
+| `notify_failed` | a Telegram notification could not be sent (pure bypass) `reason=token_invalid\|rate_limited\|platform_error\|rejected\|timeout\|network_error\|not_configured\|merged_check_failed` | — |
+| `progress_comment_failed` | a post-delivery notification comment could not be published (pure bypass) | — |
+| `progress_finish_missing_next_step` | a terminal progress scene had no next step | — |
+| `config_invalid` | the runner config failed validation (no start) | — |
+| `transport` | the pre-start git transport check passed | — |
+| `transport_check_failed` | the pre-start git transport check failed (no start) | — |
+| `active_milestone_missing` | configured active Milestone title is absent; the start fails with repair details | — |
+| `active_milestone_closed` | configured active Milestone is closed; informational state with its `ai-ready` count | — |
+| `ready_outside_milestone` | open ready Issues exist outside the active Milestone | — |
+| `ready_outside_milestone_check_failed` | the outside-Milestone ready queue diagnostic failed; idle outcome falls back to `no_ready_issue` | — |
+| `runner_source` | the runner source freshness gate passed | — |
+| `runner_source_stale` | the runner source freshness gate failed (stale or unverifiable) | — |
+| `engine_source_synced` | the deployment checkout synced to the engine source channel | — |
+| `deploy_home_dirty` | tracked local edits block the engine source sync (fail closed) | — |
+| `engine_source_unresolved` | the engine source channel cannot be resolved (fail closed) | — |
+| `engine_source_not_fast_forwardable` | the engine branch diverged locally (fail closed) | — |
+| `engine_source_unverified` | the checkout head could not be verified (fail closed) | — |
+| `base_sync_lock_timeout` | the shared base-sync lock timed out | — |
+| `check_failed` | `orbi check` stopped at the first missing prerequisite | — |
+| `cli_source_drift` | the installed CLI imports from an unexpected source | — |
+| `unit_drift` | installed units vs repo templates: clean, self-healed, or drifting (a group-/other-writable managed unit counts as drift) | — |
+| `unit_conflict` | an installed unit file conflicts with the deployment | — |
+| `units_installed` | the systemd user units were installed or refreshed | — |
+| `health_check_skipped` | the periodic health check skipped this tick | — |
+| `health_check_queue_empty` | the health check found a non-empty-but-stale queue claim | — |
+| `health_check_failed` | the periodic health check crashed (bypass; never fails the delivery) | — |
+| `health_degraded` | a service instance shows incident-pattern degradation | — |
+| `health_alert_repo_undetermined` | a health alert could not be attributed to a source repo | — |
+| `health_state_unreadable` | the persisted health state could not be read | — |
+| `health_pickup_record_failed` | recording the health pickup scene failed (bypass) | — |
+| `health_success_record_failed` | recording the delivery success in health state failed (bypass) | — |
+| `health_failure_record_failed` | recording the delivery failure in health state failed (bypass) | — |
+| `delivery_takeover` | an existing PR delivery is taken over for review | — |
+| `delivery_awaiting` | the delivery waits for its PR to become mergeable | — |
+| `delivery_awaiting_human_merge` | the reviewed PR is delivered and awaits a maintainer merge | — |
+| `delivery_awaiting_human_merge_unchanged` | the awaiting-merge retry found the same waiting state already announced; no comment, no label patch | — |
+| `delivery_ci` | the PR CI status observed | — |
+| `delivery_auto_merged` | the PR was auto-merged (content-only or trivial) | — |
+| `delivery_merged` | the PR merged; the slot is released | — |
+| `delivery_closed_unmerged` | the PR closed without merging; the Issue goes ai-blocked | — |
+| `delivery_label_inconsistent` | the delivery labels contradict the PR state | — |
+| `delivery_label_repaired` | an inconsistent delivery label was repaired | — |
+| `delivery_label_repair_failed` | the delivery label repair failed | — |
+| `delivery_behind_base` | the task branch is behind the base branch | — |
+| `delivery_no_commit` | the task worktree carries no commit to deliver | — |
+| `delivery_no_file_change` | the task worktree carries commits but changes no file | — |
+| `delivery_uncommitted_changes` | the task worktree carries uncommitted changes | — |
+| `delivery_issue_closed` | the source Issue was closed mid-delivery | — |
+| `delivery_ci_evidence_publish_failed` | the CI evidence comment could not be published (bypass) | — |
+| `delivery_ci_triage_lookup_failed` | the CI-failure triage Issue lookup failed | — |
+| `delivery_review_failed` | the review session failed | — |
+| `failure_comment_deduplicated` | an identical failure repeat bumped the existing comment's counter; no second comment | — |
+| `failure_comment_update_failed` | the existing failure comment could not be resolved or updated; the tick continues | — |
+| `failure_comment_id_unavailable` | a repeated failure comment had no recoverable REST id; a new comment was posted | — |
+| `failure_streak_escalated` | the same failure reached the consecutive limit; the Issue goes ai-blocked | — |
+| `failure_history_read_failed` | the failure-history read for the dead-loop guard failed (fail-open) | — |
+| `question_auto_resumed` | the engine answered a stop question itself and re-queued the delivery once | — |
+| `question_history_read_failed` | the stop-question history read failed; the stop stays terminal | — |
+| `answer_pr_closed` | an answer to a stop question closed its pull request | — |
+| `answer_command_applied` | a person's answer to a stop question was carried out (the `answer` record command) | — |
+| `answer_command_failed` | carrying an answer out failed at one step | — |
+| `merge_gate_decision_superseded` | the merge gate found a trusted answer newer than the clean verdict; the pull request is not merged | — |
+| `external_takeover` | an external PR is taken over for review | — |
+| `external_takeover_skipped` | the external PR is not takeover-eligible | — |
+| `external_takeover_closed` | the external PR closed without merging; the Issue requeues | — |
+| `external_takeover_close_failed` | closing the takeover triage Issue failed | — |
+| `external_takeover_triage` | the external review passed; the ticket stops at ai-blocked for the maintainer (Issue #842 D2, no auto-merge) | — |
+| `external_pr_already_merged` | the triaged external PR is already merged | — |
+| `external_pr_routed_takeover` | the triage Issue routes to the external PR takeover | — |
+| `external_pr_state_probe_failed` | the external PR state probe failed | — |
+| `pr_created` | the delivery PR was opened | — |
+| `pr_base_mismatch` | the PR base branch does not match the configured base | — |
+| `pr_head_diverged` | the PR head and the local delivery head diverged; the PR head is merged in (both sides kept) | — |
+| `pr_head_fast_forwarded` | the local branch was fast-forwarded to the PR head advanced on GitHub | — |
+| `pr_head_unreachable` | the PR head is missing from origin after the fetch (the branch was rewritten) | — |
+| `pr_repo_mismatch` | the PR belongs to a different repository | — |
+| `pr_fixes_missing` | the PR body is missing the Fixes #N keyword | — |
+| `pr_run_marker_missing` | the PR body is missing the orbi run marker | — |
+| `pr_url_mismatch` | the stored PR URL does not match the live PR | — |
+| `remote_head_mismatch` | the remote task branch head moved under us | — |
+| `local_head_ahead_of_pr_head` | local commits are not pushed to the PR head | — |
+| `resume_pr_closed` | the resumed delivery's PR is closed | — |
+| `resume_pr_handled` | the resumed delivery's PR scene was processed | — |
+| `resume_pr_missing` | no PR found for the resumed delivery | — |
+| `resume_pr_multiple_open` | multiple open PRs claim the same Issue | — |
+| `resume_pr_verification_failed` | the resumed delivery failed PR verification | — |
+| `resume_scene_pr_state_lookup_failed` | the resume scene's PR state lookup failed | — |
+| `review` | an independent review session finished (verdict) | — |
+| `review_verdict_head_unknown` | the review verdict names an unknown Git object | — |
+| `delivery_ci_pending` | the PR head's CI is still pending; the delivery defers to the next tick | — |
+| `review_waiting_delivery` | a passed-review delivery only waits for its checks; the fresh claim of the last free slot is held (Issue #2305) | — |
+| `review_head_advanced` | the review session pushed a fixed head | — |
+| `pushed_head_recorded` | a round-start head adoption recorded an engine-pushed head (Issue #833) | — |
+| `pushed_head_unrecorded` | the engine push history could not be recorded; the merge record degrades to unknown (Issue #833) | — |
+| `review_budget_recovered` | a stale review round counter was recovered | — |
+| `review_rounds_exhausted` | the review round budget is exhausted (fail fast) | — |
+| `base_advance_rounds_exhausted` | the base-advance retry budget is exhausted (fail fast) | — |
+| `review_rounds_exhausted_expected_terminal` | the exhausted budget terminal was already recorded | — |
+| `review_human_decision_required` | a review reached an intentional human decision point, not a Runner defect | — |
+| `review_findings_unfixed` | review findings survive; the Issue goes ai-fix-needed | — |
+| `review_absorb_abandoned` | a behind-base round emitted pass without absorbing or reporting the abandoned absorb (Issue #877) | — |
+| `review_merge_deferred` | the merge gate deferred the merge to the next tick | — |
+| `review_merge_skipped_issue_blocked` | the merge gate refused because the Issue is ai-blocked (Issue #1504) | — |
+| `review_recovery_ci_status` | CI status for review recovery observed | — |
+| `review_recovery_ci_status_failed` | the CI status read for review recovery failed | — |
+| `review_recovery_read_failed` | the label-history read for the review recovery reset failed (the reported round keeps the scene's count) | — |
+| `merge_gate_ci_pending` | the merge gate found pending CI; the merge defers to the next tick | — |
+| `merge_gate_mergeable_unknown` | GitHub mergeability is still UNKNOWN; the merge defers to the next tick | — |
+| `pr_head_lagging` | The PR head lags the delivery branch tip; the runner asks GitHub to re-read the branch (Issue #2440) | — |
+| `pr_head_refresh_requested` | GitHub was asked to update the pull request branch (`PUT /pulls/<n>/update-branch`, Issue #2440) | — |
+| `pr_head_refresh_failed` | The request to update the pull request branch failed; the attempt is spent and the next tick retries until the bound (Issue #2440) | — |
+| `pr_head_refresh_unrecorded` | The stale PR head could not be counted in the run state, so no refresh loop starts and the merge waits as before (Issue #2440) | — |
+| `pr_head_refresh_unreadable` | The remote delivery branch head could not be read; the merge waits as before (Issue #2440) | — |
+| `merge_gate_behind_base` | the merge gate found the PR behind the base | — |
+| `merge_gate_head_moved` | the PR head moved since the review | — |
+| `merge_gate_not_mergeable` | the PR is not mergeable (conflict or failing checks) | — |
+| `merge_gate_issue_blocked` | the source Issue is ai-blocked; the merge was skipped (Issue #1504) | — |
+| `merge_gate_rulesets_unavailable` | the rulesets API is unavailable on the repository plan (Issue #1361) | — |
+| `merged` | the PR merge landed on the reviewed head | — |
+| `merge_landed_after_error` | the merge call failed but the reviewed head landed on the base branch (Issue #1798) | — |
+| `merge_method_unknown` | the repository merge settings could not be read; `--merge` is used (Issue #1480) | — |
+| `confirm_merged_missing_on_base` | the merged commit is missing from the base branch | — |
+| `confirm_merged_not_merged` | the PR is not merged and its reviewed head is not on the base branch | — |
+| `confirm_merged_landed_on_base` | the reviewed head landed on the base branch while the PR still reads unmerged (Issue #1798) | — |
+| `issue_closed_after_landed_merge` | the engine closed the source Issue itself because the merge landed while the PR still reads unmerged (Issue #1801) | — |
+| `issue_close_failed` | closing the source Issue of a landed merge failed (bypass; the merge already landed) | — |
+| `human_review_waiting` | the delivery waits for the human review label | — |
+| `human_review_checklist_failed` | publishing the human review checklist failed (bypass) | — |
+| `human_review_diff_read_failed` | the human review diff could not be read | — |
+| `base_absorbed` | an advanced base branch was merged into the task branch | — |
+| `base_absorbed_deferred` | the merge gate absorbed the base, pushed the absorbed head and deferred to the next tick (Issue #1626) | — |
+| `review_base_absorbed` | the review tick absorbed the base into a red, behind-only head, or from the second round on into one with no CI result at all, and deferred to the next tick (Issues #2423, #2480; `failed=none` means the head had no CI result) | — |
+| `review_base_checks_pending` | a failing PR check has not concluded on the base commit the head contains; the review tick defers to the next tick (Issue #2442) | — |
+| `base_merge_conflict` | the base merge conflicted; aborted without resolution | — |
+| `base_checkout_synced` | the repo_dir base checkout fast-forwarded to the remote base | — |
+| `base_checkout_sync_skipped` | the base checkout sync was skipped (already current) | — |
+| `base_checkout_sync_failed` | the base checkout sync failed | — |
+| `base_checkout_not_fast_forwardable` | the base checkout diverged from the remote base | — |
+| `worktree_cleaned` | a task worktree was cleaned up | — |
+| `worktree_retained` | a terminally failed delivery's worktree was kept for inspection (Issue #2175) | — |
+| `worktree_cleanup_failed` | a task worktree cleanup failed | — |
+| `worktree_recreated` | a resumed delivery's missing worktree was rebuilt from the remote branch | — |
+| `worktree_reclaimed` | released task worktrees were reclaimed in bulk | — |
+| `leftover_worktree_reclaimed` | a re-queued Issue's leftover worktree and unpushed branch were removed for a fresh claim (Issue #2441) | — |
+| `worktree_reclaim_failed` | a worktree reclamation step failed (bypass; the pass continues) | — |
+| `branches_reclaimed` | merged-PR remote delivery branches were deleted in bulk | — |
+| `branch_reclaim_failed` | a remote-branch reclamation step failed (bypass; the pass continues) | — |
+| `delivery_branch_synced` | the local delivery branch absorbed commits the remote branch already carried — after a rejected push, the Runner fetches the branch, merges those commits and pushes again once, so the delivery continues on its own (Issues #2273, #2530) | — |
+| `delivery_branch_merge_conflict` | the commits someone else pushed to the delivery branch conflict with this session's work; the merge was rolled back and the delivery stops for a person to decide which changes stay (Issues #2273, #2530) | — |
+| `delivery_branch_push_rejected` | the delivery branch push was rejected. When the branch gained commits on GitHub (someone pressed "Update branch", or it moved between the fetch and the push), the Runner merges them and pushes again (`delivery_branch_synced`); a second rejection in the same attempt waits for the next tick. A rejection with nothing to merge (a repository rule or a protected branch) stops the delivery with that reason (Issues #2273, #2530) | — |
+| `delivery_branch_deleted` | a delivery's remote head branch was deleted (merge cleanup, or the confirmed cleanup of a `cancel`, Issue #2337) | — |
+| `delivery_branch_delete_failed` | a merged delivery's remote head branch could not be deleted (bypass; the merge already landed — a `cancel`'s denial is a failed answer step instead, Issue #2337) | — |
+| `worktrees_exclude_added` | a worktrees path was added to the local git exclude | — |
+| `orbi_exclude_added` | an `.orbi/` runtime path was added to the local git exclude | — |
+| `runner_runtime_exclude_skipped` | the runtime exclude repair was skipped (already correct) | — |
+| `runner_runtime_exclude_repaired` | the runtime exclude was repaired | — |
+| `repo_config_invalid` | the repository config failed validation | — |
+| `repo_config_keys_ignored` | the repository config carried key(s) this engine version does not know | — |
+| `repo_config_read_failed` | the repository config could not be read | — |
+| `repo_config_previous_read_failed` | the previous repository config snapshot could not be read | — |
+| `repo_config_previous_lookup_failed` | the previous repository config snapshot lookup failed | — |
+| `repo_config_failure_report_failed` | reporting the repository config failure failed | — |
+| `epic_not_claimed` | an ai-epic Issue was skipped by the claim scan | — |
+| `epic_kept_open` | the Epic stays open: a completion condition is unmet | — |
+| `epic_closed` | every completion condition is met; the Epic Issue closed | — |
+| `epic_reconcile_failed` | the Epic reconciliation sweep crashed (bypass) | — |
+| `milestone_kept_open` | the release Milestone stays open (unmet condition) | — |
+| `milestone_closed` | the release Milestone closed | — |
+| `milestone_reconcile_failed` | the Milestone reconciliation sweep crashed (bypass) | — |
+| `milestone_reconcile_auth_failed` | milestone reconciliation could not authenticate to GitHub | — |
+| `milestone_reconcile_not_found` | milestone reconciliation target was not found on GitHub | — |
+| `orphan_pr_reported` | an orphan PR (source Issue closed) was reported | — |
+| `orphan_pr_reconcile_failed` | the orphan-PR reconciliation sweep crashed (bypass) | — |
+| `stale_milestone_issue_closed` | a stale milestone-tracking Issue was closed | — |
+| `stale_milestone_issue_close_failed` | closing a stale milestone-tracking Issue failed | — |
+| `pending_milestone_issue_failed` | the pending-milestone Issue state could not be applied | — |
+| `pending_milestone_issue_deduplicated` | duplicate pending-milestone Issues were closed | — |
+| `active_milestone_advanced` | the active Milestone advanced to the next pending one | — |
+| `active_milestone_closed_unscoped` | the active Milestone is closed with no newer open one, so the tick claims without a Milestone scope | — |
+| `active_milestone_advance_pending` | a pending Milestone candidate is waiting | — |
+| `active_milestone_release_pending` | a finished Milestone still needs its release ticket confirmed | — |
+| `milestone_command_applied` | an in-ticket `/orbi milestone` command ran all three steps | — |
+| `milestone_command_failed` | an in-ticket `/orbi milestone` command failed at one step | — |
+| `fix_base_command_applied` | an in-ticket `/orbi fix-base` command opened or reused the fix Issues | — |
+| `fix_base_command_failed` | an in-ticket `/orbi fix-base` command failed at one step | — |
+| `split_command_applied` | an in-ticket `/orbi split` command turned the proposal into child tickets | — |
+| `split_command_failed` | an in-ticket `/orbi split` command failed at one step | — |
+| `amend_command_applied` | an in-ticket `/orbi amend` command appended the proposed criteria and queued the ticket | — |
+| `amend_command_failed` | an in-ticket `/orbi amend` command failed at one step | — |
+| `checks_permission_blocked` | the check read was refused for a missing App permission; the Issue goes ai-blocked with the approval page | — |
+| `checks_permission_recovered` | the check read works again and the paused delivery resumed automatically | — |
+| `base_ci_red_recovered` | the base check turned green and the paused delivery resumed automatically | — |
+| `base_ci_red_stale` | a base-branch-red delivery was still red after the reminder window and polling stopped | — |
+| `base_ci_red_merged` | the base-branch-red comment was updated to merged after the delivery landed | — |
+| `base_ci_red_triage` | a `/orbi fix-base` command or the scene record created a CI triage Issue | — |
+| `base_ci_red_fix_issues_failed` | the scene record's own fix Issue run failed; the pause comment kept the command repair | — |
+| `active_milestone_advance_failed` | advancing the active Milestone failed | — |
+| `release_not_claimed` | the release state machine did not claim the release Issue | — |
+| `release_task` | the release state machine advanced (step report) | — |
+| `release_resuming_run` | the release continues an interrupted run | — |
+| `release_tag_exists` | the release tag already exists | — |
+| `release_tag_pushed` | the release tag was pushed | — |
+| `release_base_advanced_past_tag` | the base advanced past the release tag | — |
+| `release_waiting_deliveries` | the release waits for open delivery PRs | — |
+| `release_waiting_deliveries_returned` | waiting deliveries returned within the budget | — |
+| `release_waiting_ci` | the release waits for CI on the tagged commit | — |
+| `release_milestone_open_items` | the release Milestone still has open items | — |
+| `release_milestone_check_failed` | the release Milestone check failed | — |
+| `release_milestone_incomplete` | the release Milestone is incomplete for the release | — |
+| `release_ticket_armed` | the release Issue entered the release state machine | — |
+| `release_ticket_arm_failed` | arming the release Issue failed | — |
+| `release_failed` | the release state machine failed (ai-blocked) | — |
+| `release_publish_closeout_failed` | the release publish closeout failed | — |
+| `release_milestone_evidence_failed` | the release Milestone evidence publish failed | — |
+| `release_success_comment_failed` | the release success comment failed (bypass) | — |
+| `release_changelog_issue_excluded` | an Issue was excluded from the release changelog | — |
+| `release_changelog_contributor_skipped` | a changelog contributor entry was skipped | — |
+| `release_changelog_pr_link_dropped` | a changelog PR link was dropped (PR outside the tagged release commit range) | — |
+| `command_failed` | an external command exited non-zero (fail fast) | — |
+| `command_timeout` | an external command timed out (fail fast) | — |
+| `command_spawn_failed` | an external command could not be spawned | — |
+| `git_network_retry` | a transient git fetch/push failure is retried with backoff | — |
+| `gh_read_retry` | a transient `gh` read failure is retried with backoff | — |
+| `github_rate_limited` | GitHub's primary rate limit stopped a read: no retry, the tick ends | — |
+| `gh_write_retry` | a transient `gh` write failure is retried with backoff | — |
+| `insights_judgment_failed` | one delivery-insights model session produced no usable verdict (counted and retried) | — |
+| `insights_grouping_failed` | the delivery-insights grouping session produced no usable answer: this run files no proposal | — |
+| `insights_change_issue_unreadable` | the Issue a later change was made for could not be read: the judgment keeps the PR title and description (Issue #2649) | — |
+| `suggest_started` | an `orbi suggest` run started (first line of its run) | — |
+| `suggest_created` | `orbi suggest` filed or labeled an Issue | — |
+| `suggest_failed` | an `orbi suggest` run failed (invalid result or failed `gh` call) | — |
+| `suggest_size_invalid` | an `orbi suggest --size` suggestion carried a `size` that is not an integer; the document prints `size=null` (the only way to reach this line) | — |
+| `suggest_understanding_failed` | the parallel understanding session of `orbi suggest` failed or timed out (bypass: no `understanding.md`) | — |
+| `draft_session_failed` | a drafting session failed after it wrote its draft: the draft is returned (bypass) | — |
+| `draft_failed` | an `orbi draft` run failed (invalid input, failed session or failed `gh` call) | — |
+| `issue_images_unreadable` | an attached image could not be read: the session does not start and the failure report names it as `attachment_unavailable` (Issue #2364) | — |
 
 The idle warning, the idle recovery and the hung-model-request kill are
 log/health thresholds — they are not the 5-minute schedule and not a
