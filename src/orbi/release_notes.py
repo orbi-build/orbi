@@ -19,6 +19,7 @@ import subprocess
 from pathlib import Path
 
 from orbi import delivery_labels
+from orbi.closing_references import local_closing_issue
 from orbi.journal import event, run_command
 
 RELEASE_CHANGELOG_CATEGORIES = (
@@ -154,7 +155,7 @@ RELEASE_PR_CLOSING_ISSUES_QUERY = """query($owner: String!, $name: String!, $num
       __typename
       ... on PullRequest {
         number
-        closingIssuesReferences(first: 100) { nodes { number } }
+        closingIssuesReferences(first: 100) { nodes { number repository { nameWithOwner } } }
       }
     }
   }
@@ -165,13 +166,11 @@ def release_changelog_scope(repo: str, range_prs: set[int], *,
                             release_issue: int | None = None) -> list[int]:
     """Resolve the range PRs to the Changelog's item numbers.
 
-    Each range PR's closing Issues become Changelog items (the Issues
-    carry the labels/title the categories are rendered from); a PR with
-    no closing Issue is listed by its own PR number. The release Issue
-    itself is never a Changelog item (Issue #1492): it drives the
-    release, it is not released work. A PR whose only reference is that
-    excluded release Issue falls back to its PR number so no shipped
-    work is lost. Malformed evidence fails fast.
+    Only same-repository closing Issues become items (each carries the
+    labels/title the categories use). Foreign references are ignored; a
+    PR with no eligible local Issue, including only the excluded release
+    Issue (Issue #1492), falls back to its PR number. Malformed evidence
+    fails fast.
     """
     owner, _, name = repo.partition("/")
     scope: set[int] = set()
@@ -190,14 +189,14 @@ def release_changelog_scope(repo: str, range_prs: set[int], *,
             continue
         contributed = False
         for reference in references:
-            number = (reference.get("number")
-                      if isinstance(reference, dict) else None)
-            if not isinstance(number, int):
+            try:
+                number = local_closing_issue(repo, reference)
+            except ValueError as exc:
                 raise ValueError(
                     f"release changelog PR #{pr_number} has malformed "
-                    "closing-Issue evidence"
-                )
-            if number == release_issue:
+                    f"closing-Issue evidence: {exc}"
+                ) from exc
+            if number is None or number == release_issue:
                 continue
             scope.add(number)
             contributed = True

@@ -3089,21 +3089,22 @@ def test_doctor_report_reports_path_a_model_provider(
 
 
 REVIEW_PROVIDER_KEY = "ORBI_DOCTOR_REVIEW_KEY"
+IMPLEMENT_PROVIDER_KEY = "ORBI_DOCTOR_IMPLEMENT_KEY"
 
 
-def _review_provider_world(tmp_path):
+def _distinct_provider_world(tmp_path, implement_api_key, review_api_key):
     """A deploy world plus a real provider file and orbi.toml on disk."""
     config, installed = _deploy_world(tmp_path, drift=False)
     providers = {"providers": {
         "implement": {
             "baseUrl": "https://implement.example.test/v1",
-            "api": "openai-completions", "apiKey": "local",
+            "api": "openai-completions", "apiKey": implement_api_key,
             "models": [{"id": "m"}],
         },
         "review": {
             "baseUrl": "https://review.example.test/v1",
             "api": "openai-completions",
-            "apiKey": f"${REVIEW_PROVIDER_KEY}",
+            "apiKey": review_api_key,
             "models": [{"id": "m"}],
         },
     }}
@@ -3120,6 +3121,12 @@ def _review_provider_world(tmp_path):
         encoding="utf-8",
     )
     return config_path, providers_path, installed
+
+
+def _review_provider_world(tmp_path):
+    return _distinct_provider_world(
+        tmp_path, "local", f"${REVIEW_PROVIDER_KEY}",
+    )
 
 
 @pytest.mark.parametrize(("environment", "expected"), [
@@ -3179,6 +3186,77 @@ def test_doctor_report_keeps_ok_for_a_resolved_review_key(
     assert (
         "model_provider: ok provider=implement model=m key=literal=set"
     ) in lines
+
+
+@pytest.mark.parametrize(("environment", "expected"), [
+    ("unset", "is not set"), ("empty", "is set but empty"),
+])
+def test_doctor_report_reports_missing_implementation_key_with_resolved_review(
+    tmp_path, monkeypatch, environment, expected,
+):
+    """Issue #2687: a resolved review key must not hide the missing
+    implementation key from doctor or the provider status."""
+    config_path, providers_path, installed = _distinct_provider_world(
+        tmp_path, f"${IMPLEMENT_PROVIDER_KEY}", "review-literal",
+    )
+    if environment == "unset":
+        monkeypatch.delenv(IMPLEMENT_PROVIDER_KEY, raising=False)
+    else:
+        monkeypatch.setenv(IMPLEMENT_PROVIDER_KEY, "")
+    _fake_doctor_commands(monkeypatch)
+    no_current_issue(monkeypatch)
+    config = config_domain.load_config(
+        config_path, check_provider_api_keys=False,
+    )
+    finding = config.pi_provider_key_finding
+    assert (finding["provider"], finding["variable"]) == (
+        "implement", IMPLEMENT_PROVIDER_KEY,
+    )
+    assert finding["state"] == expected
+    status = orbi.pilot_setup.model_provider_status(config)
+    assert status["state"] == "NOT CONFIGURED"
+    assert status["env_variable"] == IMPLEMENT_PROVIDER_KEY
+    lines = cli_doctor.doctor_report(config, installed).splitlines()
+    assert (
+        f"model_endpoint: provider=implement key={IMPLEMENT_PROVIDER_KEY} "
+        f"{expected} (file: {providers_path})"
+    ) in lines
+    provider_lines = [
+        line for line in lines if line.startswith("model_provider: ")
+    ]
+    assert len(provider_lines) == 1
+    assert provider_lines[0].startswith("model_provider: NOT CONFIGURED ")
+
+
+def test_doctor_report_names_both_missing_distinct_keys(tmp_path, monkeypatch):
+    """Issue #2687: both unresolved selections get their own
+    model_endpoint line and the status is NOT CONFIGURED."""
+    config_path, providers_path, installed = _distinct_provider_world(
+        tmp_path,
+        f"${IMPLEMENT_PROVIDER_KEY}",
+        f"${REVIEW_PROVIDER_KEY}",
+    )
+    monkeypatch.delenv(IMPLEMENT_PROVIDER_KEY, raising=False)
+    monkeypatch.delenv(REVIEW_PROVIDER_KEY, raising=False)
+    _fake_doctor_commands(monkeypatch)
+    no_current_issue(monkeypatch)
+    config = config_domain.load_config(
+        config_path, check_provider_api_keys=False,
+    )
+    lines = cli_doctor.doctor_report(config, installed).splitlines()
+    assert [
+        line for line in lines if line.startswith("model_endpoint: ")
+    ] == [
+        f"model_endpoint: provider=implement key={IMPLEMENT_PROVIDER_KEY} "
+        f"is not set (file: {providers_path})",
+        f"model_endpoint: provider=review key={REVIEW_PROVIDER_KEY} "
+        f"is not set (file: {providers_path})",
+    ]
+    provider_lines = [
+        line for line in lines if line.startswith("model_provider: ")
+    ]
+    assert len(provider_lines) == 1
+    assert provider_lines[0].startswith("model_provider: NOT CONFIGURED ")
 
 
 # --- Issue #1669: orbi status and a maintainer-blocked delivery -----------

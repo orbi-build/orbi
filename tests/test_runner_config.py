@@ -79,8 +79,8 @@ def test_runner_config_keys_are_documented_and_shipped():
     """
     derived = {
         "base_sha", "config_path", "pi_provider_key_finding",
-        "pi_providers_data", "repositories", "repo_context_files", "run_id",
-        "slot_dir",
+        "pi_providers_data", "repositories", "repo_context_files",
+        "review_pi_provider_key_finding", "run_id", "slot_dir",
     }
     runner_keys = {
         field.name for field in dataclasses.fields(config_domain.RunnerConfig)
