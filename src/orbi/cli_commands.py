@@ -32,6 +32,7 @@ from orbi import (
 from orbi import delivery_labels
 from orbi.cli_doctor import doctor_report
 from orbi.cli_ticket_command import command_ticket_command
+from orbi.doctor_verdict import doctor_exit_code
 from orbi.github import apply_label_patch, create_issue
 from orbi.milestone_command import MilestoneSetError, milestone_set
 from orbi.runner import freeze_base, run_command
@@ -66,15 +67,13 @@ Describe the observable result the user should get.
 READ_ONLY_COMMANDS = frozenset({"status", "explain", "doctor", "session", "check", "insights"})
 
 # The registered ticket commands (`orbi fix-base`, ...) are GitHub-only
-# actions like the maintenance ones: no model call, so the same rule
-# applies (Issue #1930).
+# actions like the maintenance ones: no model call (Issue #1930).
 _TICKET_COMMANDS = frozenset(
     spec.subcommand for spec in ticket_command_registry.cli_specs()
 )
 
 # A missing provider key must never block these deployment maintenance
-# operations (the Runner's own start enforces the key), so they load the
-# config with the doctor's lenient provider flags.
+# operations (the Runner's own start enforces the key): doctor's flags.
 LENIENT_PROVIDER_COMMANDS = frozenset(
     {"setup", "doctor", "sync-engine-source", "milestone", "notify"},
 ) | _TICKET_COMMANDS
@@ -229,8 +228,9 @@ def command_sync_engine_source(config: config_domain.RunnerConfig, args,
 
 
 def command_doctor(config: config_domain.RunnerConfig, args, parser) -> int:
-    print(doctor_report(config, args.installed_dir))
-    return 0
+    report = doctor_report(config, args.installed_dir)
+    print(report)
+    return doctor_exit_code(report)
 
 
 def command_notify(config: config_domain.RunnerConfig, args, parser) -> int:

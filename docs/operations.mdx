@@ -1059,6 +1059,38 @@ orbi install-units --config orbi.toml
 orbi sync-engine-source --config orbi.toml
 ```
 
+### Doctor verdict and exit code
+
+`orbi doctor` is read-only and ends every report with one verdict line
+derived from the check lines above it. A healthy deployment prints
+`doctor=ok` and exits 0. A check doctor could not verify is reported
+separately: `merge_gate: UNKNOWN` alone prints `doctor=ok unknown=merge_gate`
+and still exits 0. A confirmed failure prints
+`doctor=attention failed=<names>` (each name once, in this order) and exits
+3; when an unknown check is also present the line appends
+`unknown=merge_gate`:
+
+- failed names, in order: `engine_source` (`engine_source: FAILED`),
+  `deploy_home` (`deploy_home: DRIFT`), `transport` (`transport: FAILED`),
+  `unit_drift` (`unit_drift: DRIFT`), `unmanaged_units` (one or more
+  unmanaged units), `source_pool` (`source_pool: FAILED` or `INCOMPLETE`),
+  `model_provider` (`model_provider: NOT CONFIGURED`), `cli_source`
+  (`cli_source: DRIFT`), `merge_gate` (any `merge_gate: FAILED` line) and
+  `timer`.
+- `timer` fails when a Runner timer instance is not enabled (`disabled` in
+  the Runner timer line), or on systemd when it is also not active. On
+  launchd the label is the job itself and is inactive between runs, so an
+  enabled idle job is healthy. Runner timer lines show `enabled` or
+  `disabled` on both platforms.
+- Not counted as failures: `engine_source: DRIFT` (the next service start
+  syncs it), the weekly insights timer, `notify`, `model_endpoint`, `pi`
+  and `journal`. `unmanaged_units` and `source_pool` describe the whole
+  machine, so one broken unit flags every deployment on it.
+
+Exit codes: `0` healthy (also `doctor=ok unknown=merge_gate`), `3` needs
+attention, `1` doctor did not complete (invalid config, missing user bus:
+the existing error with no verdict line), and `2` argparse usage error.
+
 ### Model provider status
 
 `orbi check`, `orbi doctor` and `orbi setup` decide the model provider

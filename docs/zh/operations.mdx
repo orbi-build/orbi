@@ -915,6 +915,33 @@ orbi install-units --config orbi.toml
 orbi sync-engine-source --config orbi.toml
 ```
 
+### doctor 结论行与退出码
+
+`orbi doctor` 只读，并且每份报告都以一行结论结束，结论直接由上面的检查行
+推导。健康部署打印 `doctor=ok` 并退出 0。doctor 无法确认的检查单独报告：
+只有 `merge_gate: UNKNOWN` 时打印 `doctor=ok unknown=merge_gate`，仍退出 0。
+确认失败时打印 `doctor=attention failed=<names>`（每个名字只出现一次，按下表
+顺序）并退出 3；若同时存在无法确认的检查，行尾追加 `unknown=merge_gate`：
+
+- 失败名字（按顺序）：`engine_source`（`engine_source: FAILED`）、
+  `deploy_home`（`deploy_home: DRIFT`）、`transport`（`transport: FAILED`）、
+  `unit_drift`（`unit_drift: DRIFT`）、`unmanaged_units`（存在一个或多个
+  未受管 unit）、`source_pool`（`source_pool: FAILED` 或 `INCOMPLETE`）、
+  `model_provider`（`model_provider: NOT CONFIGURED`）、`cli_source`
+  （`cli_source: DRIFT`）、`merge_gate`（任意 `merge_gate: FAILED` 行）与
+  `timer`。
+- `timer` 在某个 Runner timer 实例未启用（Runner timer 行显示 `disabled`）时
+  失败；在 systemd 上，实例未处于 active 也算失败。launchd 上标签本身就是
+  任务，两次运行之间处于 inactive，因此已启用的空闲任务是健康的。两个平台的
+  Runner timer 行都会显示 `enabled` 或 `disabled`。
+- 不计为失败：`engine_source: DRIFT`（下次服务启动会同步）、每周 insights
+  timer、`notify`、`model_endpoint`、`pi` 与 `journal`。`unmanaged_units` 和
+  `source_pool` 描述整台机器，所以一个损坏的 unit 会标记机器上的每个部署。
+
+退出码：`0` 健康（包括 `doctor=ok unknown=merge_gate`）、`3` 需要关注、
+`1` doctor 未完成（无效配置、缺少用户总线：保持原有错误且不输出结论行）、
+`2` argparse 用法错误。
+
 ### 模型 provider 状态
 
 `orbi check`、`orbi doctor` 和 `orbi setup` 在同一个地方判定模型
