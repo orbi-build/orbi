@@ -1533,7 +1533,7 @@ def test_setup_offer_asks_for_a_path_a_deployment(
             encoding="utf-8",
         )
     stub = PiStub(_answer_json())
-    monkeypatch.setattr(seam, "stream_pi", stub)
+    suggest_fakes.stub_stream_pi(monkeypatch, stub)
     code, asked, _out = _offer(
         world, _loaded(world), tty=True, answers=["n"],
     )

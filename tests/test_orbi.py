@@ -3077,7 +3077,7 @@ def test_doctor_report_reports_path_a_model_provider(
 ):
     config, installed = _deploy_world(tmp_path, drift=False)
     _fake_doctor_commands(monkeypatch)
-    monkeypatch.setattr(cli_status, "current_issue", lambda repo: None)
+    no_current_issue(monkeypatch)
     config = dataclasses.replace(
         config, pi_provider=provider, pi_model=model,
     )
