@@ -458,6 +458,17 @@ pi auth check --provider <provider-id>
 pi --print "reply with the single word: ok"
 ```
 
+Orbi reports this deployment as configured even though it does not
+verify Pi's own credentials: `orbi check`, `orbi doctor` and `orbi setup`
+print `source=pi provider=<id or -> model=<id or -> auth=unverified`
+(`check=model_provider ok source=pi ... auth=unverified`,
+`model_provider: ok source=pi ... auth=unverified`,
+`model_provider=ok source=pi ... auth=unverified`). The
+`pi auth check` above verifies the credentials (it refreshes expired
+OAuth credentials by default; see [Providers](/providers)).
+`pi_provider` and `pi_model` remain optional; when unset the line shows
+`provider=-` / `model=-` and Pi keeps its own default.
+
 ### Path B: a `pi_providers` file (Orbi manages the selection)
 
 Point `pi_providers` at a JSON file in Pi's own `models.json` shape.

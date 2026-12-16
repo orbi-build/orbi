@@ -1036,6 +1036,22 @@ def test_docs_getting_started_documents_the_external_single_repo_mode():
     )
 
 
+def test_docs_report_path_a_model_provider_as_configured_unverified_auth():
+    """Issue #2686: every page that reports the model provider documents
+    the Path A source=pi ... auth=unverified lines and points at Pi's own
+    pi auth check as the credential verification."""
+    for slug in (
+        "getting-started", "operations", "setup",
+        "zh/getting-started", "zh/operations", "zh/setup",
+    ):
+        page = page_text(slug)
+        assert "source=pi" in page, f"{slug} must show source=pi"
+        assert "auth=unverified" in page, f"{slug} must show auth=unverified"
+        assert "pi auth check" in page, (
+            f"{slug} must say pi auth check verifies the credentials"
+        )
+
+
 def test_docs_getting_started_documents_the_model_provider_configuration():
     """Issue #179: the getting-started article must take a new user
     through the model provider configuration with the real v0.2.0

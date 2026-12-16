@@ -257,12 +257,21 @@ def scaffold_model_config(config: RunnerConfig) -> dict:
 
 
 def model_provider_status(config: RunnerConfig) -> dict:
-    """Return a safe, value-free provider status for setup and doctor."""
+    """Return a safe, value-free provider status for setup and doctor.
+
+    Without a `pi_providers` file the deployment uses Pi's own providers
+    (Path A): Orbi cannot verify Pi's credentials, so the status is
+    configured with `source=pi` and `auth=unverified`.
+    """
     provider = config.pi_provider
     model = config.pi_model
     path = config.pi_providers
     if path is None:
-        path = Path(config.deploy_home) / ".orbi" / PROVIDER_FILE_NAME
+        return {
+            "state": "ok", "source": "pi",
+            "provider": provider or "-", "model": model or "-",
+            "auth": "unverified",
+        }
     finding = config.pi_provider_key_finding
     env_file = Path(config.deploy_home) / ".orbi" / "env"
     if not provider or not model or not config.pi_providers_data:
@@ -286,3 +295,16 @@ def model_provider_status(config: RunnerConfig) -> dict:
         "key": f"{key_name}=set", "provider_file": str(path),
         "env_file": str(env_file), "env_variable": key_name,
     }
+
+
+def model_provider_status_fields(status: dict) -> str:
+    """Render the value-free status fields that follow `ok`."""
+    if status.get("source") == "pi":
+        return (
+            f"source=pi provider={status['provider']} "
+            f"model={status['model']} auth={status['auth']}"
+        )
+    return (
+        f"provider={status['provider']} model={status['model']} "
+        f"key={status['key']}"
+    )

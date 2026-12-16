@@ -3068,6 +3068,26 @@ def test_doctor_report_reports_configured_model_provider(tmp_path, monkeypatch):
     assert "model_provider: ok provider=openai model=gpt key=OPENAI_API_KEY=set" in report
 
 
+@pytest.mark.parametrize(("provider", "model", "expected"), [
+    (None, None, "provider=- model=-"),
+    ("openai", "gpt", "provider=openai model=gpt"),
+])
+def test_doctor_report_reports_path_a_model_provider(
+    tmp_path, monkeypatch, provider, model, expected,
+):
+    config, installed = _deploy_world(tmp_path, drift=False)
+    _fake_doctor_commands(monkeypatch)
+    no_current_issue(monkeypatch)
+    config = dataclasses.replace(
+        config, pi_provider=provider, pi_model=model,
+    )
+    report = cli_doctor.doctor_report(config, installed)
+    assert (
+        f"model_provider: ok source=pi {expected} auth=unverified"
+    ) in report
+    assert "model_provider: NOT CONFIGURED" not in report
+
+
 REVIEW_PROVIDER_KEY = "ORBI_DOCTOR_REVIEW_KEY"
 
 

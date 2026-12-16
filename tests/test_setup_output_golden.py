@@ -60,10 +60,45 @@ def _isolate_provider_key_env(monkeypatch):
 # --- orbi check ---------------------------------------------------------------
 
 
-def test_check_success_report_is_byte_identical(tmp_path, monkeypatch, capsys):
-    """Every `check=<step> ok ...` line, in order, byte for byte."""
-    make_world(tmp_path)
+CHECK_MODEL_PROVIDER_CASES = [
+    # A `pi_providers` file (Path B): the selection and the key name.
+    (
+        True, "",
+        "check=model_provider ok provider=openai model=your-model "
+        "key=PROVIDER_API_KEY=set",
+    ),
+    # No `pi_providers` (Path A, Issue #2686): Pi's own providers,
+    # whose credentials Orbi cannot verify; the selection stays optional.
+    (
+        False, "",
+        "check=model_provider ok source=pi provider=- model=- "
+        "auth=unverified",
+    ),
+    (
+        False, 'pi_provider = "openai"\npi_model = "gpt"\n',
+        "check=model_provider ok source=pi provider=openai model=gpt "
+        "auth=unverified",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("with_provider_file", "selection", "model_line"),
+    CHECK_MODEL_PROVIDER_CASES,
+)
+def test_check_success_report_is_byte_identical(
+    tmp_path, monkeypatch, capsys, with_provider_file, selection, model_line,
+):
+    """Every `check=<step> ok ...` line, in order, byte for byte — for a
+    `pi_providers` deployment (Path B) and for Pi's own providers."""
+    home = make_world(tmp_path)
     config_path = tmp_path / "run" / "orbi.toml"
+    if not with_provider_file:
+        config_path.write_text(
+            f'source_repos = ["{REPO}"]\n'
+            f'deploy_home = "{home}"\n' + selection,
+            encoding="utf-8",
+        )
     run_command = check_run_factory({})
     lines = pilot_setup.run_checks(config_path, run_command=run_command)
     assert lines == [
@@ -80,8 +115,7 @@ def test_check_success_report_is_byte_identical(tmp_path, monkeypatch, capsys):
         f"check=repo ok repo={REPO}",
         "check=transport ok protocol=ssh "
         f"url=git@github.com:{REPO}.git",
-        "check=model_provider ok provider=openai model=your-model "
-        "key=PROVIDER_API_KEY=set",
+        model_line,
         "prerequisites=ok checks=12",
     ]
 
@@ -195,12 +229,7 @@ def test_setup_result_lines_are_byte_identical(tmp_path):
         "remote_url=git@github.com:owner.invalid/repo.git protocol=ssh migrated=false "
         "ssh_reachable=true transport_reachable=true "
         "worktrees_exclude_added=true",
-        "model_provider=NOT CONFIGURED \u2014 edit orbi.toml "
-        "(pi_providers/pi_provider/pi_model), fill "
-        f"{repo / '.orbi' / 'pi-providers.json'} and put the key in "
-        f"{repo / '.orbi' / 'env'} (PROVIDER_API_KEY)",
-        "model_provider_guide=See https://docs.orbi.build/getting-started"
-        "#4-configure-the-model-provider",
+        "model_provider=ok source=pi provider=- model=- auth=unverified",
     ]
 
 

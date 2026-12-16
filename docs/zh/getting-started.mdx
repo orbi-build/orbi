@@ -390,6 +390,16 @@ pi auth check --provider <provider-id>
 pi --print "reply with the single word: ok"
 ```
 
+Orbi 会把这种部署报告为已配置，但不会验证 Pi 自己的凭据：`orbi check`、
+`orbi doctor` 和 `orbi setup` 输出
+`source=pi provider=<id or -> model=<id or -> auth=unverified`
+（`check=model_provider ok source=pi ... auth=unverified`、
+`model_provider: ok source=pi ... auth=unverified`、
+`model_provider=ok source=pi ... auth=unverified`）。上面的
+`pi auth check` 负责验证凭据（默认会刷新过期的 OAuth 凭据，见
+[Providers](/zh/providers)）。`pi_provider` 与 `pi_model` 仍是可选项；
+未设置时该行显示 `provider=-` / `model=-`，Pi 使用自己的默认值。
+
 ### 路径 B：`pi_providers` 文件（由 Orbi 管理选择）
 
 把 `pi_providers` 指向一个 Pi 自己的 `models.json` 形状的 JSON 文件。
