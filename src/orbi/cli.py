@@ -30,6 +30,7 @@ from orbi import (
     cli_commands,
     config as config_domain,
     config_hint,
+    json_output,
     pilot_setup,
     runner,
     setup_checks,
@@ -148,7 +149,7 @@ def load_command_config(args, candidates: tuple[tuple[Path, str], ...],
             validate_execution_source_repos(config.source_repos)
     except (ValueError, pilot_setup.SetupError) as exc:
         if args.command == "setup":
-            print(f"setup_failed reason={exc}", file=sys.stderr)
+            json_output.fail("setup", exc)
         else:
             LOGGER.error(config_hint.invalid_config_message(
                 args, argv, f"reason={exc}", read_only,
@@ -161,7 +162,7 @@ def load_command_config(args, candidates: tuple[tuple[Path, str], ...],
             )
         message = config_hint.missing_config_message(exc.path, candidates)
         if args.command == "setup":
-            print(f"setup_failed reason={message}", file=sys.stderr)
+            json_output.fail("setup", message)
         else:
             LOGGER.error(message)
         return None
@@ -170,10 +171,7 @@ def load_command_config(args, candidates: tuple[tuple[Path, str], ...],
         # missing deployment path (prompts/, deploy_home, ...): the
         # structured line names the starter it wrote, never a traceback.
         if args.command == "setup":
-            print(
-                f"setup_failed reason=required path missing: {exc}{note}",
-                file=sys.stderr,
-            )
+            json_output.fail("setup", f"required path missing: {exc}{note}")
         else:
             LOGGER.error(config_hint.invalid_config_message(
                 args, argv, f"reason=required path missing: {exc}", read_only,

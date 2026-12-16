@@ -36,7 +36,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from orbi import (
-    github, insights_cache, insights_proposal, issue_material, timestamps,
+    github, insights_cache, insights_proposal, issue_material, json_output,
+    timestamps,
 )
 from orbi.closing_references import local_closing_issue
 from orbi.gitops import fetch_base_ref, is_delivery_branch
@@ -52,6 +53,7 @@ from orbi.insights_judge import (
 from orbi.journal import event, run_command
 from orbi.repo_config import merged_repo_language
 
+INSIGHTS_VERSION = 1  # bumped whenever this document's shape changes.
 WINDOW_DAYS = 28
 MIN_AGE_DAYS = 14
 MAX_EVIDENCE_CHARS = 60_000
@@ -641,7 +643,8 @@ def render_text(result: dict) -> str:
 
 
 def render_json(result: dict) -> str:
-    return json.dumps(result, indent=2, sort_keys=True)
+    """The result document in the shared --json format."""
+    return json_output.render_document(INSIGHTS_VERSION, result)
 
 
 def register_cli(subparsers, common) -> None:
@@ -657,10 +660,7 @@ def register_cli(subparsers, common) -> None:
         help="only read and judge: no GitHub write, no grouping session "
              "and no proposal",
     )
-    parser.add_argument(
-        "--json", action="store_true",
-        help="print the same result as JSON",
-    )
+    json_output.register_json_argument(parser)
     parser.add_argument(
         "--repo", default=None,
         help="source repo (default: first configured source)",

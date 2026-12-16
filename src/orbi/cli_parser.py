@@ -13,7 +13,7 @@ import argparse
 import os
 from pathlib import Path
 
-from orbi import __version__, cli_ticket_command, draft_cli, explain, insights, notify, suggest
+from orbi import __version__, cli_ticket_command, draft_cli, explain, insights, json_output, notify, suggest
 
 
 def build_parser(description: str) -> argparse.ArgumentParser:
@@ -61,8 +61,7 @@ def build_parser(description: str) -> argparse.ArgumentParser:
     status_flags = status_parser.add_mutually_exclusive_group()
     status_flags.add_argument("--follow", action="store_true",
         help="keep observing: local events every 0.5s, GitHub state every 15s, until Ctrl-C")
-    status_flags.add_argument("--json", action="store_true",
-        help="print the snapshot as one JSON document")
+    json_output.register_json_argument(status_flags)
     explain.register_cli(subparsers, common)
     session_parser = subparsers.add_parser("session", parents=[common], help="print the live Pi session JSONL path, or follow it like tail -f")
     session_parser.add_argument(
@@ -121,9 +120,8 @@ def build_parser(description: str) -> argparse.ArgumentParser:
         "--installed-dir", type=Path, default=None,
         help="user unit directory (default: the standard user dir)",
     )
-    setup_parser.add_argument(
-        "--json", action="store_true",
-        help="print the result as JSON instead of key=value lines",
+    json_output.register_json_argument(
+        setup_parser, effect="no suggestion prompt",
     )
     # One subcommand per registered ticket command (Issue #1930): the
     # registry is the source, so a new command gets its terminal spelling

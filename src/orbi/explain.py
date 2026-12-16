@@ -9,12 +9,11 @@ reads (#2669). Every reason that applies is listed in the documented order.
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 
 from orbi import (
     claim_decision, delivery_labels, effective_config, failure, github,
-    pilot_slots, pi_activity, release, status_observe,
+    json_output, pilot_slots, pi_activity, release, status_observe,
 )
 from orbi import config as config_domain
 from orbi.delivery_labels import label_name_set
@@ -54,10 +53,7 @@ def register_cli(subparsers, common) -> None:
         help="the Issue's configured source repository (required when "
              "several repositories are configured)",
     )
-    parser.add_argument(
-        "--json", action="store_true",
-        help="print the explanation as one JSON document",
-    )
+    json_output.register_json_argument(parser)
 
 
 def _live_slot_holding(
@@ -218,11 +214,12 @@ def command_explain(config, args, parser) -> int:
     try:
         document = explain_issue(config, repo, scope.issue)
     except status_observe.READ_ERRORS as exc:
-        print(
-            f"explain_failed repo={repo} issue={scope.issue} "
-            f"reason={_safe_reason(exc)}",
-            file=sys.stderr,
+        return json_output.fail(
+            "explain", _safe_reason(exc),
+            fields={"repo": repo, "issue": scope.issue},
         )
-        return 1
-    print(json.dumps(document) if args.json else render_text(document))
+    if args.json:
+        json_output.print_document(EXPLAIN_VERSION, document)
+    else:
+        print(render_text(document))
     return 0

@@ -47,6 +47,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from orbi import issue_material, journal
+from orbi import json_output as json_output_shared
 from orbi.effective_config import resolve_repo_context
 from orbi.config import RunnerConfig
 from orbi.delivery_labels import label_names
@@ -101,6 +102,7 @@ COUNT_WORDS = {1: "one", 2: "two", 3: "three"}
 # the estimated number of files the change edits — joins them only when
 # the caller passed `--size <n>` (Issue #2139): the preference behind it
 # is the caller's, so a call that did not ask for a size gets neither.
+SUGGEST_VERSION = 1  # bumped whenever this document's shape changes.
 SUGGESTION_KEYS = {"kind", "issue", "title", "why", "code", "body"}
 SUGGESTION_SIZE_KEYS = SUGGESTION_KEYS | {"size"}
 # The kept batch: `<run_dir>/suggestions.json`, the subset of the
@@ -209,10 +211,7 @@ def register_cli(subparsers, common) -> None:
         "--repo", default=None,
         help="source repo (default: first configured source)",
     )
-    parser.add_argument(
-        "--json", action="store_true",
-        help="print the Suggestions document to stdout and write nothing",
-    )
+    json_output_shared.register_json_argument(parser, effect="writes nothing")
     parser.add_argument(
         "--count", type=int, default=SUGGESTIONS_MAX,
         choices=range(1, SUGGESTIONS_MAX + 1),
@@ -894,7 +893,9 @@ def run_suggest(config: RunnerConfig, repo: str, *, json_output: bool,
             config, repo, run_id, run_dir, locale, count, size,
         )
         if json_output:
-            print(json.dumps(document, ensure_ascii=False), file=stdout)
+            json_output_shared.print_document(
+                SUGGEST_VERSION, document, stream=stdout,
+            )
             return 0
         return _interactive(
             config, repo, document, context, dispatch_label, milestone,
@@ -903,18 +904,15 @@ def run_suggest(config: RunnerConfig, repo: str, *, json_output: bool,
         )
     except SuggestError as exc:
         _log_failure(repo, exc)
-        print(f"suggest_failed reason={exc}", file=sys.stderr)
-        return 1
+        return json_output_shared.fail("suggest", exc)
     except subprocess.CalledProcessError as exc:
         _log_failure(repo, exc)
-        print(f"suggest_failed reason={exc}", file=sys.stderr)
-        return 1
+        return json_output_shared.fail("suggest", exc)
     except Exception as exc:  # noqa: BLE001 - fail fast, logged and non-zero
         # A failed Pi session (stream_pi raises): logged like every other
         # failure, non-zero exit, no fallback and no partial retry.
         _log_failure(repo, exc)
-        print(f"suggest_failed reason={exc}", file=sys.stderr)
-        return 1
+        return json_output_shared.fail("suggest", exc)
 
 
 def _setup_repo(config: RunnerConfig, result: object) -> str:
@@ -976,8 +974,7 @@ def offer_setup_suggest(config: RunnerConfig, result: object, *,
             return 0
     except subprocess.CalledProcessError as exc:
         _log_failure(repo, exc)
-        print(f"suggest_failed reason={exc}", file=sys.stderr)
-        return 1
+        return json_output_shared.fail("suggest", exc)
     answer = (ask or input)(
         f"Scan {repo} and suggest three Issues to deliver? [Y/n] "
     )

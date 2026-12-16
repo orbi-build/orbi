@@ -856,6 +856,23 @@ def test_the_cli_handler_prints_json_and_fails_fast(
     assert "insights_failed reason=" in capsys.readouterr().err
 
 
+def test_the_cli_handler_prints_text_without_json(
+        monkeypatch, tmp_path, capsys):
+    import types
+    from orbi import cli_commands
+
+    repo = init_repo(tmp_path / "repo")
+    commit_file(repo, "a.txt", "v1\n", "base", BASE_TIME)
+    config = config_for(repo, tmp_path)
+    install_gh(monkeypatch, pull_requests=[])
+    args = types.SimpleNamespace(repo=REPO, json=False, dry_run=True)
+
+    assert cli_commands.command_insights(config, args, None) == 0
+    out = capsys.readouterr().out
+    assert f"repo={REPO}" in out
+    assert "deliveries=0" in out
+
+
 def test_a_model_unclear_answer_is_recorded_and_not_retried(
         monkeypatch, tmp_path):
     repo, pr, commit_prs, config = _small_repo(tmp_path)

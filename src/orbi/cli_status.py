@@ -6,10 +6,9 @@ read share one observation, so a held Issue is never reported as ready (#2669).
 """
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
-from orbi import claim, delivery_labels, status_observe
+from orbi import claim, delivery_labels, json_output, status_observe
 from orbi import config as config_domain
 from orbi.pilot_slots import SlotState, slot_states
 from orbi.runner import list_issues
@@ -149,4 +148,6 @@ def status_document(config: config_domain.RunnerConfig,
 def status_json(config: config_domain.RunnerConfig,
                 scope: status_observe.StatusScope,
                 observer: status_observe.StatusObserver) -> str:
-    return json.dumps(status_document(config, scope, observer))
+    return json_output.render_document(
+        STATUS_VERSION, status_document(config, scope, observer),
+    )

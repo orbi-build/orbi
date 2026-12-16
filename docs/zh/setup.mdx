@@ -151,7 +151,7 @@ checkout）而不是 X——X 只在 Runner 创建任务 worktree 时被读取�
 | `--config PATH` | `orbi.toml` 配置（默认：`$ORBI_CONFIG` 或 `orbi.toml`） |
 | `--repo OWNER/REPO` | 只初始化这个配置的 source repo（默认：每个配置的 source repo） |
 | `--installed-dir PATH` | user unit 目录（默认：Linux 上是 `~/.config/systemd/user`——设置了 `XDG_CONFIG_HOME` 时为 `$XDG_CONFIG_HOME/systemd/user`——macOS 上是 `~/Library/LaunchAgents`） |
-| `--json` | 以 JSON 而不是 `key=value` 行输出结果 |
+| `--json` | 以一个 JSON 文档（不显示建议提示）而不是 `key=value` 行输出结果；见[机器可读输出](/zh/public-contracts#机器可读输出) |
 
 ## 输出
 
@@ -192,7 +192,7 @@ Pi 的凭据，由 Pi 自己的 `pi auth check --provider <provider-id>` 验证�
 不做 SSH 探测），`transport_reachable` 是当前生效传输的探测结果
 （Issue #580）。
 
-`--json` 输出等价的 JSON 文档：
+`--json` 输出等价的 JSON 文档，携带 `version` 5，并遵循[机器可读输出](/zh/public-contracts#机器可读输出)：
 
 ```bash
 orbi setup --config orbi.toml --json

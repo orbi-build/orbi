@@ -53,7 +53,7 @@ orbi insights --repo OWNER/REPO --json --config orbi.toml
 | Option | Meaning |
 |---|---|
 | `--dry-run` | Only read and judge: no GitHub write, no grouping session and no proposal |
-| `--json` | Print the result as JSON. It adds `week`, `report`, `proposals`, `session_dirs`, `groups` and `counts` to the judgment result, so a run that filed nothing still says why |
+| `--json` | Print the result as one JSON document under [Machine-readable output](/public-contracts#machine-readable-output); `version` is 1. It adds `week`, `report`, `proposals`, `session_dirs`, `groups` and `counts` to the judgment result, so a run that filed nothing still says why |
 | `--repo OWNER/REPO` | The source repository (default: the first configured source) |
 | `--config PATH` | The `orbi.toml` to use, as for every other command |
 

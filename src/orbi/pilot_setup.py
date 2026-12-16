@@ -40,7 +40,6 @@ config-dependent ``orbi check`` steps and the output rendering
 """
 from __future__ import annotations
 
-import json
 import logging
 import subprocess
 from collections.abc import Sequence
@@ -49,7 +48,7 @@ from typing import TYPE_CHECKING
 
 LOGGER = logging.getLogger("orbi.pilot_setup")
 
-from orbi import runner, config as config_domain
+from orbi import json_output, runner, config as config_domain
 from orbi import gitops
 from orbi import cli_source, pi_exec
 from orbi import git_transport
@@ -595,4 +594,6 @@ def format_setup(result: dict) -> list[str]:
 
 def to_json(result: dict) -> str:
     """The result document as JSON (equivalent to the key=value lines)."""
-    return json.dumps(result, indent=2, ensure_ascii=False)
+    return json_output.render_document(
+        result.get("version", SETUP_VERSION), result,
+    )
