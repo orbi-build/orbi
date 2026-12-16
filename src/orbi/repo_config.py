@@ -295,12 +295,14 @@ def load_repo_policy(config: RunnerConfig,
     (:func:`orbi.tick_reads.once`, Issue #2218).
     """
     return _policy_from_read(
-        load_repo_policy_state(config, source_repo), strict=strict,
+        load_repo_policy_state(config, source_repo, strict=strict),
+        strict=strict,
     )
 
 
 def load_repo_policy_state(config: RunnerConfig,
-                           source_repo: str) -> RepoConfigRead:
+                           source_repo: str, *,
+                           strict: bool = False) -> RepoConfigRead:
     """The structured policy read of one source repo (Issue #2692).
 
     `orbi config` reports the read's state (file / absent / read_failed /
@@ -309,5 +311,5 @@ def load_repo_policy_state(config: RunnerConfig,
     """
     key = (source_repo, repository_config_path(config, source_repo))
     return tick_reads.once(key, lambda: read_repo_config_state(
-        source_repo, path=key[1], run_command=run_command,
+        source_repo, path=key[1], run_command=run_command, strict=strict,
     ))

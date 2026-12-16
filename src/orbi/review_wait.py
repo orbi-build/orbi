@@ -236,6 +236,31 @@ def review_wait_age(
     return age
 
 
+def pending_checks(
+    scene_value, source_repo: str,
+) -> tuple[str | None, list, list] | None:
+    """The pending-check decision behind the CI-pending skip (Issue #2691).
+
+    Returns `(head, pending, failed)` when the delivery's OPEN PR has at
+    least one check still running, else None (a terminal PR, a completed
+    rollup, or a failed read — the same fallbacks `skip_pending_candidate`
+    has always taken). One helper for the scan and `orbi explain`, so the
+    preview's `checks_pending` answer is the scan's own read.
+    """
+    try:
+        pr_state, head, rollup = pr_delivery_head_rollup(
+            scene_value.parsed.pr_url, source_repo,
+        )
+    except Exception:
+        return None
+    if pr_state != "OPEN":
+        return None
+    pending, failed, _passed = classify_checks(rollup)
+    if not pending:
+        return None
+    return head, pending, failed
+
+
 def skip_pending_candidate(
     review_waiting: list[dict] | None, repo_dir: Path | None,
     source_repo: str, issue: dict, scene_value, language_code: str,
@@ -254,15 +279,10 @@ def skip_pending_candidate(
     """
     number = int(issue["number"])
     pr_url = scene_value.parsed.pr_url
-    try:
-        pr_state, head, rollup = pr_delivery_head_rollup(pr_url, source_repo)
-    except Exception:
+    state = pending_checks(scene_value, source_repo)
+    if state is None:
         return False
-    if pr_state != "OPEN":
-        return False
-    pending, failed, _passed = classify_checks(rollup)
-    if not pending:
-        return False
+    head, pending, failed = state
     waiting_checks.defer_skipped(
         scene_value, pending, issue, source_repo, language_code, status_url,
         head=head,

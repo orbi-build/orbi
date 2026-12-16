@@ -14,20 +14,8 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
-from orbi import claim_race, language, run_state, scene, user_summary, waiting_checks
-from orbi import human_review_gate, review_wait
-from orbi.blocked_comment import post_blocked_comment
-from orbi.delivery_labels import label_name_set
-from orbi import delivery_labels
-from orbi.delivery_scene import (
-    DeliveryScene, body_markers, classify,
-)
-from orbi.comment_trust import latest_run_marker
-from orbi.github import (
-    issue_comments, list_issues, open_pr_for_branch,
-)
-from orbi.gitops import task_branch
-from orbi.journal import LOGGER, event
+from orbi import delivery_labels, resume_decision, run_state
+from orbi.github import list_issues
 from orbi.pilot_slots import slot_held_deliveries
 
 
@@ -228,125 +216,12 @@ def _pick_opened_pr_delivery(
             # In flight in another live runner: never a second review Pi
             # for it — and no candidate read either.
             continue
-        comments = issue_comments(int(issue["number"]), repo=repo)
-        # Issue #2299: another executor's live run owns this delivery.
-        if claim_race.resume_yields_to_another_executor(
-                issue=int(issue["number"]), source_repo=repo,
-                comments=comments):
-            continue
-        try:
-            found = hooks.resume_scene(comments, repo=repo)
-        except scene.SceneError as exc:
-            # A trusted scene comment is corrupted: probe the #726 external
-            # route first; otherwise `block_scene_failure` fires — a
-            # present-but-broken scene is a writer bug or tampering.
-            if hooks.route_external_pr_ticket(
-                    issue, repo, language_code=language_code,
-                    ready_label=ready_label):
-                continue
-            hooks.block_scene_failure(
-                issue, exc, repo, comments, language_code=language_code,
-                ready_label=ready_label, status_url=status_url)
-            continue
-        except scene.SceneMissingError as exc:
-            # No trusted comment carries a scene at all — a distinct branch
-            # from corruption. The original #726 incident was exactly this
-            # shape, so the external route is probed first.
-            if hooks.route_external_pr_ticket(
-                    issue, repo, language_code=language_code,
-                    ready_label=ready_label):
-                continue
-            # Issue #1216: `awaiting_merge` can deliberately remove the
-            # queue label before the delivery returns to `ai-fix-needed`.
-            # An open PR on the stable internal branch is enough durable
-            # identity to route this through the ordinary fresh-claim
-            # takeover, which writes a new trusted scene before review.
-            # Probe the exact branch (and require the helper's sole-PR
-            # contract); no open PR falls through to the existing missing-
-            # scene failure below.
-            current_labels = label_name_set(issue)
-            if (repo_dir is not None
-                    and delivery_labels.FIX_NEEDED_LABEL in current_labels
-                    and open_pr_for_branch(
-                        repo_dir,
-                        task_branch(repo, int(issue["number"])),
-                    ) is not None):
-                found_scene = classify(
-                    labels=current_labels, scene=None, pr_state="OPEN",
-                    body_markers=body_markers(issue.get("body")),
-                )
-                if found_scene is DeliveryScene.FRESH_CLAIM:
-                    return issue, None
-                event(
-                    "claim_yield", issue=int(issue["number"]),
-                    reason=f"scene_{found_scene.value}",
-                )
-                continue
-            # A runner may have created the PR and label, then lost the
-            # scene comment write. Retry it from the durable local run
-            # state; keep ai-pr-opened for another tick if the retry fails.
-            recovered = (
-                hooks.recover_missing_pr_scene(
-                    issue, repo, repo_dir, language_code=language_code,
-                    status_url=status_url)
-                if repo_dir is not None else None
-            )
-            if recovered is not None:
-                found = recovered
-            elif repo_dir is not None and hooks.has_recoverable_pr_scene(
-                    issue, repo, repo_dir):
-                LOGGER.warning(
-                    "issue=%s resume scene recovery pending: %s",
-                    issue["number"], exc,
-                )
-                continue
-            else:
-                number = int(issue["number"])
-                LOGGER.error("issue=%s resume scene is missing: %s", number, exc)
-                marker = latest_run_marker(comments, repo=repo)
-                try:
-                    post_blocked_comment(
-                        number, repo=repo,
-                        body=user_summary.notice(
-                            marker, "claim.scene_missing", error=exc,
-                            language_code=language_code,
-                            status_url=status_url, issue=number,
-                            title=issue.get("title"),
-                        ),
-                        language_code=language_code, ready_label=ready_label,
-                    )
-                except Exception:
-                    LOGGER.exception("issue=%s failure reporting failed", number)
-                continue
-        # The scan and the dispatch classify with the same pure
-        # function. This scan owns the resumable route only: a candidate
-        # that classifies elsewhere left the opened-PR state between the
-        # query and this read (a relabel race) — this candidate is skipped
-        # and the scan moves on. A candidate with no readable labels fails
-        # open (the is_epic / is_release convention): the trusted scene is
-        # the authority.
-        current_labels = label_name_set(issue)
-        if current_labels:
-            found_scene = classify(
-                labels=current_labels, scene=found, pr_state=None,
-                body_markers=body_markers(issue.get("body")),
-            )
-            if found_scene is not DeliveryScene.RESUME_REVIEW:
-                event(
-                    "claim_yield", issue=int(issue["number"]),
-                    reason=f"scene_{found_scene.value}",
-                )
-                continue
-        # Issue #2335: a known human wait must not take the tick (the restart
-        # and ready scans still run; the dispatch gate still enforces it).
-        if human_review_gate.skip(config, repo, issue, found):
-            continue
-        # Issue #1473's CI-pending skip (a failure still returns it),
-        # Issue #2305's wait report and Issue #2304's note in one call.
-        if review_wait.skip_pending_candidate(
-                review_waiting, repo_dir, repo, issue, found, language_code,
-                status_url,
-        ):
-            continue
-        return issue, found
+        result = resume_decision.opened_pr_candidate(
+            issue, repo=repo, repo_dir=repo_dir, hooks=hooks,
+            language_code=language_code, ready_label=ready_label,
+            status_url=status_url, review_waiting=review_waiting,
+            config=config,
+        )
+        if result.selected:
+            return result.issue, result.scene
     return None

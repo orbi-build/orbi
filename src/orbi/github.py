@@ -948,7 +948,7 @@ def open_pr_for_branch(repo_dir: Path | None, branch: str, *, repo: str | None =
     """The ONE same-repository PR of one delivery branch in `state` (#2394)."""
     prs = filter_same_repository_prs(list_pull_requests(
         repo, state=state, head=branch, limit=20, cwd=repo_dir,
-        json_fields="number,url,state,baseRefName,headRefName,headRefOid,isCrossRepository",
+        json_fields="number,url,state,baseRefName,baseRefOid,headRefName,headRefOid,isCrossRepository",
     ), branch)
     if len(prs) > 1 and state == "open":
         raise RuntimeError(f"multiple open PRs for stable delivery branch {branch}")

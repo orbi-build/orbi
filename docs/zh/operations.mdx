@@ -841,14 +841,25 @@ orbi status --repo OWNER/REPO --config orbi.toml
 orbi status --repo OWNER/REPO --issue 42 --follow --config orbi.toml
 
 # 只读：说明一次全新领取能否领取某个 Issue，以及它不能的全部原因，
-# 每个原因都带背后的事实，并按从旧到新列出从该 Issue 可信评论重建的每次
-# 交付尝试（由谁运行、run id、开始时间、结束与 PR）；配置多个仓库时用
-# --repo 选择仓库，--json 打印包含 "attempts" 列表的版本化 Explain 文档。
-# 下面示例的输出为：
+# 每个原因都带背后的事实；对仍处于交付状态（ai-in-progress /
+# ai-pr-opened / ai-fix-needed / ai-awaiting-merge）的 Issue，说明本部署
+# 的恢复扫描会如何处理它（running / not_resumable / waiting /
+# to_dispatch_blocked / resumable，每个原因带事实，以及 keep: worktree
+# 与已开启 PR），且不改变任何状态；并按从旧到新列出从该 Issue 可信评论
+# 重建的每次交付尝试（由谁运行、run id、开始时间、结束与 PR）；配置多个
+# 仓库时用 --repo 选择仓库，--json 打印包含 "resume" 与 "attempts" 的
+# 版本化 Explain 文档。全新领取示例的输出为：
 #   issue: acme/shop#47 Restore checkout https://github.com/acme/shop/issues/47 state=open labels=ai-ready
 #   claim: not claimable
 #     outside_active_milestone: milestone=v0.7.90 active=v0.7.91
 #     blocked_by: #2669
+# 交付状态示例（实现阶段，另一个 slot 忙）输出为：
+#   issue: acme/shop#42 Restore checkout https://github.com/acme/shop/issues/42 state=open labels=ai-in-progress
+#     resume: waiting
+#       waiting_for_idle_runner: slot=2
+#     keep: worktree=present pr=-
+# 已关闭的 Issue 永远不会被恢复：仍带交付标签的已关闭 Issue 会打印
+# resume: not_resumable，原因为 closed。
 # 当 Issue 有交付尝试时，文本视图还会打印 attempts 小节（每次尝试一行
 # 缩进，从旧到新）：
 #   attempts:

@@ -57,6 +57,7 @@ from orbi import (
     waiting_checks,
 )
 from orbi import config as config_domain
+from orbi import resume_decision
 from orbi.blocked_comment import post_blocked_comment
 from orbi.branch_reclaim import delete_merged_delivery_branch, reclaim_merged_delivery_branches
 from orbi.git_identity import set_bot_git_identity
@@ -591,23 +592,13 @@ def _route_external_pr_ticket(issue: dict, repo: str, *,
     """
     ready_label = delivery_labels.queue_label(ready_label)
     number = int(issue["number"])
-    body = issue.get("body")
-    match = EXTERNAL_PR_RE.search(body) if isinstance(body, str) else None
-    if match is None:
+    state = resume_decision.external_pr_route_state(
+        issue, repo, read_command=run_gh_read_command,
+    )
+    if state is None:
         return False
+    match = EXTERNAL_PR_RE.search(issue.get("body"))
     pr_number = int(match.group(1))
-    try:
-        raw = run_gh_read_command(
-            ["gh", "pr", "view", str(pr_number), "--repo", repo,
-             "--json", "state"],
-        )
-        state = (json.loads(raw) or {}).get("state")
-    except Exception:
-        LOGGER.exception(
-            "issue=%s external_pr_state_probe_failed pr=#%s",
-            number, pr_number,
-        )
-        return False
     if state == "MERGED":
         resume_verification._close_external_triage_issue(
             number, repo, f"https://github.com/{repo}/pull/{pr_number}",
@@ -642,6 +633,16 @@ def _route_external_pr_ticket(issue: dict, repo: str, *,
     return False
 
 
+def _missing_pr_scene_probe(issue: dict, repo: str, repo_dir: Path):
+    """The read-only probe both recovery helpers decide from."""
+    return resume_decision.probe_missing_pr_scene(
+        int(issue["number"]), repo, repo_dir,
+        worktree_resume_scene=worktree_resume_scene,
+        read_run_state=run_state.read_run_state,
+        open_pr_for_branch=open_pr_for_branch,
+    )
+
+
 def _recover_missing_pr_scene(
     issue: dict, repo: str, repo_dir: Path, *,
     language_code: str, status_url: str | None = None,
@@ -653,28 +654,24 @@ def _recover_missing_pr_scene(
     scene block the resume parses is language-independent.
     """
     number = int(issue["number"])
+    probe = _missing_pr_scene_probe(issue, repo, repo_dir)
+    if probe.kind != "would_recover":
+        if probe.error is not None:
+            LOGGER.warning(
+                "issue=%s missing PR scene retry failed", number,
+                exc_info=(type(probe.error), probe.error,
+                          probe.error.__traceback__),
+            )
+        return None
     try:
-        resume = worktree_resume_scene(repo_dir, repo, number)
-        if resume is None:
-            return None
-        run_id, worktree = resume
-        state = run_state.read_run_state(worktree)
-        if state is None:
-            return None
-        pr = open_pr_for_branch(repo_dir, state["branch"])
-        if not pr:
-            return None
-        base_branch = pr.get("baseRefName")
-        base_sha = pr.get("baseRefOid")
-        url = pr.get("url")
-        if not all(isinstance(value, str) and value for value in
-                   (base_branch, base_sha, url)):
-            return None
+        run_id = probe.run_id
+        pr = probe.pr
         body = opened_pr_comment_body(
             run_id, RunFields(
                 run_id=run_id, priority="normal",
-                base_branch=base_branch, base_sha=base_sha,
-            ), url,
+                base_branch=pr["baseRefName"],
+                base_sha=pr["baseRefOid"],
+            ), pr["url"],
             language_code=language_code, status_url=status_url,
             issue=number, issue_title=issue.get("title"),
         )
@@ -702,21 +699,8 @@ def _has_recoverable_pr_scene(
     ``ai-pr-opened`` forever.  Probe failures remain recoverable because
     they may be transient GitHub/API failures.
     """
-    try:
-        resume = worktree_resume_scene(repo_dir, repo, int(issue["number"]))
-        if resume is None:
-            return False
-        state = run_state.read_run_state(resume[1])
-        if state is None:
-            return False
-        try:
-            return open_pr_for_branch(repo_dir, state["branch"]) is not None
-        except Exception:
-            # A transient failure while probing the PR must not turn the
-            # recovery retry itself into a terminal decision.
-            return True
-    except Exception:
-        return False
+    probe = _missing_pr_scene_probe(issue, repo, repo_dir)
+    return probe.kind in ("would_recover", "recoverable_pending")
 
 
 def _parse_version_title(title: object) -> tuple[int, int, int] | None:
