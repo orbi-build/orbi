@@ -951,6 +951,17 @@ orbi status --json --config orbi.toml
 orbi status --repo OWNER/REPO --config orbi.toml
 orbi status --repo OWNER/REPO --issue 42 --follow --config orbi.toml
 
+# Read-only: say whether a fresh claim could take one Issue and every
+# reason it cannot, each with the fact behind it; --repo selects the
+# repository when several are configured, and --json prints the versioned
+# Explain document. A fresh claim of the example below would print:
+#   issue: acme/shop#47 Restore checkout https://github.com/acme/shop/issues/47 state=open labels=ai-ready
+#   claim: not claimable
+#     outside_active_milestone: milestone=v0.7.90 active=v0.7.91
+#     blocked_by: #2669
+orbi explain 47 --config orbi.toml
+orbi explain 47 --json --config orbi.toml
+
 # Read-only deployment/health report: repo commit, deployment-home
 # cleanliness (deploy_home: clean / DRIFT), unit drift, CLI
 # source (cli_source: clean / DRIFT + the structured cli_source_drift
@@ -1337,7 +1348,7 @@ summary. Changes to any of them must be called out in the release notes so
 downstream automation can migrate deliberately:
 
 - **CLI:** the bare `orbi` tick and the `add`, `suggest`, `draft`, `status`,
-  `doctor`, `setup`, `install-units`, `session`, `milestone set`,
+  `explain`, `doctor`, `setup`, `install-units`, `session`, `milestone set`,
   `notify test`, `check`, `insights`, and `sync-engine-source` subcommands,
   plus the `fix-base`, `split` and `amend` subcommands (one per registered
   arity-0 ticket command, Issue #1930), including `--config` and the

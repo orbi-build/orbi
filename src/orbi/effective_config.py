@@ -83,7 +83,7 @@ def resolve_source_base_branch(config: "RunnerConfig", source_repo: str,
 
 def resolve_repo_context(
     config: "RunnerConfig | None", source_repo: str,
-    active_milestone: str | None,
+    active_milestone: str | None, *, strict_policy: bool = False,
 ) -> tuple[str | None, str, RepoPolicy | None]:
     """One source repo's effective `active_milestone` and `dispatch_label`.
 
@@ -109,8 +109,12 @@ def resolve_repo_context(
     if config is None:
         return active_milestone, delivery_labels.queue_label(), None
     try:
-        policy = load_repo_policy(config, source_repo)
+        policy = load_repo_policy(
+            config, source_repo, strict=strict_policy,
+        )
     except RepoConfigError as exc:
+        if strict_policy:
+            raise
         event(
             "repo_config_invalid", level=logging.ERROR,
             repo=source_repo, reason=exc,

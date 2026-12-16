@@ -4,7 +4,7 @@ sidebarTitle: "Configuration"
 description: "What does every orbi.toml setting do, and what is its default?"
 ---
 
-The installed unit reads `<deploy_home>/orbi.toml` (it sets `ORBI_CONFIG`); the CLI reads `--config PATH`, else `$ORBI_CONFIG`, else `./orbi.toml` in the current directory. A read-only command (`status`, `doctor`, `session`, `check`, `insights`) given neither flag nor variable, with `./orbi.toml` absent, resolves the single installed unit's config instead. Relative paths are resolved from that file. Run `orbi check` to validate it before starting a tick.
+The installed unit reads `<deploy_home>/orbi.toml` (it sets `ORBI_CONFIG`); the CLI reads `--config PATH`, else `$ORBI_CONFIG`, else `./orbi.toml` in the current directory. A read-only command (`status`, `explain`, `doctor`, `session`, `check`, `insights`) given neither flag nor variable, with `./orbi.toml` absent, resolves the single installed unit's config instead. Relative paths are resolved from that file. Run `orbi check` to validate it before starting a tick.
 
 ## Where each key can live
 

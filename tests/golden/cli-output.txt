@@ -1,6 +1,6 @@
 $ orbi --help
 usage: python3 -m orbi.cli [-h] [--config CONFIG] [--version]
-                           {add,suggest,draft,status,session,install-units,sync-engine-source,doctor,check,insights,setup,fix-base,amend,split,milestone,notify} ...
+                           {add,suggest,draft,status,explain,session,install-units,sync-engine-source,doctor,check,insights,setup,fix-base,amend,split,milestone,notify} ...
 
 Orbi task dispatch and status CLI. With NO subcommand the CLI IS the Runner
 entry: it runs one tick, exactly like `python3 -m orbi.runner` — this is what
@@ -17,7 +17,7 @@ queue, or web UI. Command failures are logged and raised by the reused
 runner.run_command; there is no fallback.
 
 positional arguments:
-  {add,suggest,draft,status,session,install-units,sync-engine-source,doctor,check,insights,setup,fix-base,amend,split,milestone,notify}
+  {add,suggest,draft,status,explain,session,install-units,sync-engine-source,doctor,check,insights,setup,fix-base,amend,split,milestone,notify}
     add                 create an Issue in a source repo and add ai-ready
     suggest             read the repository and propose up to three Issues to
                         deliver (interactive; --json prints the Suggestions
@@ -28,6 +28,8 @@ positional arguments:
     status              show every active delivery with attributed local
                         activity, ready queue and recent result per source
                         repo
+    explain             say whether a fresh claim could take one Issue and
+                        every reason it cannot
     session             print the live Pi session JSONL path, or follow it
                         like tail -f
     install-units       idempotently install the repo's scheduler units
@@ -121,6 +123,8 @@ $ orbi status --help
 usage: python3 -m orbi.cli status [-h] [--config CONFIG] [--repo REPO]
                                   [--issue ISSUE] [--follow | --json]
 
+for why an Issue is not claimed, run `orbi explain <issue>`
+
 options:
   -h, --help       show this help message and exit
   --config CONFIG
@@ -130,6 +134,20 @@ options:
   --follow         keep observing: local events every 0.5s, GitHub state every
                    15s, until Ctrl-C
   --json           print the snapshot as one JSON document
+$ orbi explain --help
+usage: python3 -m orbi.cli explain [-h] [--config CONFIG] [--repo REPO]
+                                   [--json]
+                                   issue
+
+positional arguments:
+  issue            the Issue number, like `gh issue view 47`
+
+options:
+  -h, --help       show this help message and exit
+  --config CONFIG
+  --repo REPO      the Issue's configured source repository (required when
+                   several repositories are configured)
+  --json           print the explanation as one JSON document
 $ orbi session --help
 usage: python3 -m orbi.cli session [-h] [--config CONFIG] [--follow]
                                    [--pretty]

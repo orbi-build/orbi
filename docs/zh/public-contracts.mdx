@@ -19,7 +19,7 @@ description: "使用者可以依赖什么，status 与进度文档又如何报�
 
 | 接口 | 定义 |
 |---|---|
-| CLI | `orbi`（一次 Runner tick）、`orbi add`、`orbi suggest`、`orbi draft`、`orbi status`、`orbi session`、`orbi install-units`、`orbi sync-engine-source`、`orbi doctor`、`orbi check`、`orbi insights`、`orbi setup`、`orbi fix-base`、`orbi split`、`orbi amend`（每条 arity 为 0 的已登记票内命令各一个子命令）、`orbi milestone`（`milestone set <title>`）、`orbi notify`（`notify test`） |
+| CLI | `orbi`（一次 Runner tick）、`orbi add`、`orbi suggest`、`orbi draft`、`orbi status`、`orbi explain`、`orbi session`、`orbi install-units`、`orbi sync-engine-source`、`orbi doctor`、`orbi check`、`orbi insights`、`orbi setup`、`orbi fix-base`、`orbi split`、`orbi amend`（每条 arity 为 0 的已登记票内命令各一个子命令）、`orbi milestone`（`milestone set <title>`）、`orbi notify`（`notify test`） |
 | 配置 | [配置](/zh/configuration) 中记录的 `orbi.toml` 字段——包括 Telegram 通知键 [`telegram_chat_id`](/zh/configuration)；作为 systemd `EnvironmentFile` 加载的 `.orbi/env`（其中携带 `ORBI_TELEGRAM_BOT_TOKEN`）；`pi_providers` JSON 文件 |
 | 部署 | Linux：`systemd/orbi@.service` 与 `systemd/orbi@.timer` 模板，以及每周交付复盘用的 `systemd/orbi-insights@.service` 与 `.timer`。macOS：`launchd/org.orbi.runner.plist` 与 `launchd/org.orbi.insights.plist` 模板。`.orbi/` 是 run 产物与锁目录 |
 | Label 状态机 | `labels.toml`（角色 → 名称表、颜色、描述；见[标签定义](#标签定义)）与 `src/orbi/delivery_labels.py`（状态迁移）。dispatch 标签（`ai-ready`，或仓库的 `dispatch_label`）表示**已排队、尚未开始**：领取在同一次写入里移除它并加上 `ai-in-progress`，此后每个非终态阶段事件也会移除它；只有被放回队列的票才会重新加上它（requeue、`ai-needs-detail` 恢复、amend/draft/split 重派发、空闲时的 release 武装、因有未完成交付而等待的 release）。人工验收等待会清掉它，不加回。排队中、正在跑、被中断的交付各怎么停，见[交付流程](/zh/workflow)「停下交付」一节 |
@@ -34,6 +34,7 @@ description: "使用者可以依赖什么，status 与进度文档又如何报�
 | 起草 | `orbi draft` 的单轮文档（输入 `{"message","conversation","draft","attachments"}`，输出 `{"reply","questions","issues","check","warning"}`）、创建文档（输入 `{"key","issues","header","issue","attachments"}`，输出 `{"created"}`）、失败文档（stderr 上的 `{"code","step","detail"}`）、草稿级的 `attachments` 列表与单轮存放它的位置、session 目录布局以及 `<!-- orbi:draft:v1:... -->` Issue 标记；见[起草命令契约](#起草命令契约) |
 | 澄清提案 | 澄清停止评论中隐藏的 `<!-- orbi:suggestion:v1 kind=split -->` / `kind=criteria` 区块、其行语法、权威停止评论规则，以及公开的回执标记（`orbi-<name>-command`、`orbi-<name>-command-rejected`、`orbi-<name>-command-failed step=...` 及其 `comment=...` 键）；见[澄清提案与命令回执](#澄清提案与命令回执) |
 | 停止问题 | 需要决定的停止中隐藏的 `<!-- orbi:question:v1 {json} -->` 块、其形状（起草问题的超集）、封闭的 `action` 集合与 `decision_class` 取值，以及回答记录 `<!-- orbi:answer:v1 {json} -->`（包括引擎自行做出的自动回答）；见[停止问题](#停止问题) |
+| 解释文档 | `orbi explain <issue> --json` 打印的 JSON 文档——`{"version", "repo", "issue": {"number", "title", "url", "state", "labels"}, "claim": {"claimable", "reasons": [reason]}}`。当该 Issue 是唯一候选时一次全新领取会领取它，`claimable` 为 true；每个适用的原因都按封闭原因集合的固定顺序列出：`closed`（无事实）；`not_queued`（`queue`，存在 `ai-needs-detail` 时加 `needs_detail`）；`in_delivery`（`label`，存在的交付状态标签）；`outside_active_milestone`（`milestone` 或 null、`active`）；`held_by_live_runner`（`slot`）；`epic_not_claimed`（无事实）；`release_milestone_incomplete`（`milestone`、`open_issues`）；`blocked_by`（`issues`）。文本视图以 `issue: ...`、`claim: claimable` 或 `claim: not claimable` 以及每个原因一行缩进原因打印相同事实。`version` 为 1，形状变化时递增，规则与 status 文档相同；读取失败时向 stderr 打印 `explain_failed repo=<repo> issue=<n> reason=<safe reason>`，以非零码退出且 stdout 为空；未配置的仓库或非正整数的 Issue 号在任何读取之前即为参数错误；`orbi explain` 不向 GitHub 写入任何内容，`orbi status --issue N` 保持原有实时观察 |
 
 表中没有的一切都属于内部实现，可能随时变化。
 
