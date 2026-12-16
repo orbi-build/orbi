@@ -1091,12 +1091,17 @@ deployments that serve the same GitHub repository would compete for the
 same Issues. `orbi doctor` compares this deployment's `source_repos`
 with the other deployments discoverable from the Orbi units installed
 for the current user (`--installed-dir` overrides the standard unit
-directory). The comparison reads ONLY `source_repos` from those configs
-— it never loads their `.orbi/env`, resolves their provider secrets or
-makes GitHub/model calls. Config paths are canonicalized, so repeated
-service/timer slots, symlink aliases and this deployment's own config
-count as ONE deployment, and GitHub repository identifiers compare
-case-insensitively:
+directory), and lists every installed deployment from local files: its
+resolved config path, configured repositories, `max_concurrency`
+capacity and locally held slots (from `<repo_dir>/.orbi/slots`). The
+read scope is ONLY `source_repos`, `repo_dir` and `max_concurrency`
+from those configs — it never loads their `.orbi/env`, their provider
+files or secrets, and it runs no `gh` or `git` command per deployment.
+Per-deployment GitHub state (active and next Issue) is not read here;
+use `orbi status --config <path>` for one deployment when needed. Config
+paths are canonicalized, so repeated service/timer slots, symlink
+aliases and this deployment's own config count as ONE deployment, and
+GitHub repository identifiers compare case-insensitively:
 
 - `source_pool: healthy deployments=N` — nothing else serves this pool.
 - `source_pool: FAILED repo=<owner/name> this_config=... other_config=... fix=...`
@@ -1106,6 +1111,29 @@ case-insensitively:
   config is missing, unreadable or malformed. Fix or remove the unit's
   `ORBI_CONFIG` reference; doctor never reports all-clear while a pool is
   unreadable.
+
+Below those lines doctor prints one indented line per readable deployment
+(resolved config path first, the current deployment marked `(this)`),
+with held slots in the same `slot-N: pid=... issue=...` form as doctor's
+own slot section; a free slot with a leftover record is not shown:
+
+```text
+  /srv/orbi/a/orbi.toml repos=acme/shop capacity=2 held=1 (this)
+    slot-1: pid=4201 issue=acme/shop#42
+  /srv/orbi/b/orbi.toml repos=acme/api capacity=1 held=0
+```
+
+`repos=` lists every configured repository comma-separated. Two configs
+sharing one slot directory list its held slots once (under the first
+one) and the other line carries `slots=shared with <first config>`; when
+their capacities differ both carry `capacity_conflict` and slots are
+read up to the larger capacity. A deployment with an invalid
+`max_concurrency` or a non-string `repo_dir` reports
+`source_pool: INCOMPLETE ... reason=invalid_max_concurrency` or
+`reason=invalid_repo_dir` and is not listed; a `repo_dir` that does not
+exist is listed with `held=0`. Overlap or incomplete diagnoses keep
+their `FAILED`/`INCOMPLETE` lines, with every readable deployment still
+listed below them.
 
 Boundary: only installed units visible to the current user are
 detected. Hand-started ticks, other Unix users and remote machines are

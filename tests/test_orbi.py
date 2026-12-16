@@ -3005,6 +3005,331 @@ def test_doctor_source_pool_never_loads_or_mutates_other_deployments(
     assert dict(os.environ) == before
 
 
+def _deployment_toml(
+    repos, *, repo_dir: Path, capacity: int = 1,
+) -> str:
+    return (
+        "source_repos = ["
+        + ", ".join(f'"{repo}"' for repo in repos)
+        + "]\n"
+        + f"max_concurrency = {capacity}\n"
+        + f'repo_dir = "{repo_dir}"\n'
+    )
+
+
+def test_doctor_lists_each_installed_deployment_with_capacity_and_slots(
+    tmp_path, monkeypatch,
+):
+    """Issue #2689 acceptance 1/2: three installed deployments, one
+    referenced by two instances and one through a symlink, are listed
+    once each with resolved path, repositories, capacity and held slots;
+    the current deployment is marked and its held issue is shown in the
+    same format as doctor's own slot lines."""
+    from orbi import pilot_slots
+
+    config, installed, this_config = _source_pool_world(
+        tmp_path, repos=("acme/shop",),
+    )
+    _write_orbi_unit(installed, "orbi-this-1.service", this_config)
+    _write_orbi_unit(installed, "orbi-this-2.service", this_config)
+    a_repo = tmp_path / "a-repo"
+    b_repo = tmp_path / "b-repo"
+    a_config = _other_config(
+        tmp_path / "a-deploy" / "orbi.toml",
+        body=_deployment_toml(
+            ("acme/api", "acme/api-docs"),
+            repo_dir=a_repo, capacity=1,
+        ),
+    )
+    alias = tmp_path / "a-deploy" / "alias.toml"
+    alias.symlink_to(a_config)
+    _write_orbi_unit(installed, "orbi-a.service", a_config)
+    _write_orbi_unit(installed, "orbi-a-alias.service", alias)
+    b_config = _other_config(
+        tmp_path / "b-deploy" / "orbi.toml",
+        body=_deployment_toml(("acme/web",), repo_dir=b_repo, capacity=3),
+    )
+    _write_orbi_unit(installed, "orbi-b.service", b_config)
+    held = pilot_slots.acquire_slot(config.slot_dir, 2, os.getpid())
+    assert held is not None
+    try:
+        pilot_slots.mark_slot_delivery(held, "acme/shop", 42)
+        _fake_doctor_commands(monkeypatch)
+        _quiet_issue_read(monkeypatch)
+        report = cli_doctor.doctor_report(config, installed)
+    finally:
+        held.release()
+    lines = report.splitlines()
+    assert "source_pool: healthy deployments=3" in lines
+    deployments = [line for line in lines if " repos=" in line]
+    assert deployments == [
+        f"  {a_config.resolve()} repos=acme/api,acme/api-docs "
+        "capacity=1 held=0",
+        f"  {b_config.resolve()} repos=acme/web capacity=3 held=0",
+        f"  {this_config.resolve()} repos=acme/shop capacity=2 held=1 "
+        "(this)",
+    ]
+    assert (
+        f"    slot-1: pid={os.getpid()} issue=acme/shop#42" in lines
+    )
+
+
+def test_doctor_lists_another_deployments_live_slot_and_ignores_leftover(
+    tmp_path, monkeypatch,
+):
+    """Issue #2689 acceptance 2: a slot held by a live process under
+    another deployment shows its recorded Issue; a free slot with a
+    leftover record does not."""
+    from test_pilot_slots import run_slot_script
+
+    config, installed, this_config = _source_pool_world(tmp_path)
+    _write_orbi_unit(installed, "orbi-this.service", this_config)
+    other_repo = tmp_path / "other-repo"
+    other_config = _other_config(
+        tmp_path / "other-deploy" / "orbi.toml",
+        body=_deployment_toml(
+            ("acme/api",), repo_dir=other_repo, capacity=2,
+        ),
+    )
+    _write_orbi_unit(installed, "orbi-other.service", other_config)
+    slot_dir = other_repo / ".orbi" / "slots"
+    holder = run_slot_script(
+        "import os, time\n"
+        "from orbi import pilot_slots\n"
+        f"state = {str(slot_dir)!r}\n"
+        "slot = pilot_slots.acquire_slot(state, 2, os.getpid())\n"
+        "pilot_slots.mark_slot_delivery(slot, 'acme/api', 7)\n"
+        "print('ready', flush=True)\n"
+        "time.sleep(30)\n"
+    )
+    assert holder.stdout.readline().strip() == "ready"
+    try:
+        (slot_dir / "slot-2").write_text(
+            "99999\nstale/repo#99\n", encoding="utf-8",
+        )
+        _fake_doctor_commands(monkeypatch)
+        _quiet_issue_read(monkeypatch)
+        report = cli_doctor.doctor_report(config, installed)
+    finally:
+        holder.terminate()
+        holder.wait(timeout=10)
+    lines = report.splitlines()
+    assert (
+        f"  {other_config.resolve()} repos=acme/api capacity=2 held=1"
+        in lines
+    )
+    assert (
+        f"    slot-1: pid={holder.pid} issue=acme/api#7" in lines
+    )
+    assert not any("stale/repo#99" in line for line in lines)
+    assert not any("slot-2" in line for line in lines)
+
+
+def test_doctor_lists_shared_slot_dir_once_and_flags_capacity_conflict(
+    tmp_path, monkeypatch,
+):
+    """Issue #2689 acceptance 3: two configs sharing one slot directory
+    show its held slots once (on the first) and both carry
+    capacity_conflict when capacities differ."""
+    from orbi import pilot_slots
+
+    config, installed, this_config = _source_pool_world(tmp_path)
+    _write_orbi_unit(installed, "orbi-this.service", this_config)
+    shared_repo = tmp_path / "shared-repo"
+    first_config = _other_config(
+        tmp_path / "a-deploy" / "orbi.toml",
+        body=_deployment_toml(
+            ("acme/api",), repo_dir=shared_repo, capacity=2,
+        ),
+    )
+    second_config = _other_config(
+        tmp_path / "b-deploy" / "orbi.toml",
+        body=_deployment_toml(
+            ("acme/web",), repo_dir=shared_repo, capacity=3,
+        ),
+    )
+    _write_orbi_unit(installed, "orbi-a.service", first_config)
+    _write_orbi_unit(installed, "orbi-b.service", second_config)
+    held = pilot_slots.acquire_slot(
+        shared_repo / ".orbi" / "slots", 3, os.getpid(),
+    )
+    assert held is not None
+    try:
+        pilot_slots.mark_slot_delivery(held, "acme/api", 5)
+        _fake_doctor_commands(monkeypatch)
+        _quiet_issue_read(monkeypatch)
+        report = cli_doctor.doctor_report(config, installed)
+    finally:
+        held.release()
+    lines = report.splitlines()
+    first_line = (
+        f"  {first_config.resolve()} repos=acme/api capacity=2 held=1 "
+        "capacity_conflict"
+    )
+    second_line = (
+        f"  {second_config.resolve()} repos=acme/web capacity=3 held=1 "
+        f"slots=shared with {first_config.resolve()} capacity_conflict"
+    )
+    assert first_line in lines
+    assert second_line in lines
+    slot_lines = [
+        line for line in lines
+        if "slot-1: pid=" in line and "acme/api#5" in line
+    ]
+    assert slot_lines == [
+        f"    slot-1: pid={os.getpid()} issue=acme/api#5",
+    ]
+    assert lines.index(slot_lines[0]) == lines.index(first_line) + 1
+
+
+@pytest.mark.parametrize(
+    ("field", "reason"),
+    (
+        ("max_concurrency = 9\n", "invalid_max_concurrency"),
+        ("repo_dir = 3\n", "invalid_repo_dir"),
+    ),
+)
+def test_doctor_reports_invalid_other_config_capacity_or_repo_dir(
+    tmp_path, monkeypatch, field, reason,
+):
+    """Issue #2689 acceptance 4: a sibling config with an invalid
+    max_concurrency or non-string repo_dir is INCOMPLETE, is not listed,
+    and doctor still completes."""
+    config, installed, this_config = _source_pool_world(tmp_path)
+    _write_orbi_unit(installed, "orbi-this.service", this_config)
+    other_config = _other_config(
+        tmp_path / "other-deploy" / "orbi.toml",
+        body='source_repos = ["acme/api"]\n' + field,
+    )
+    _write_orbi_unit(installed, "orbi-other.service", other_config)
+    _fake_doctor_commands(monkeypatch)
+    _quiet_issue_read(monkeypatch)
+    report = cli_doctor.doctor_report(config, installed)
+    lines = report.splitlines()
+    incomplete = [
+        line for line in lines if line.startswith("source_pool: INCOMPLETE")
+    ]
+    assert len(incomplete) == 1, report
+    assert f"config={other_config.resolve()}" in incomplete[0]
+    assert f"reason={reason}" in incomplete[0]
+    assert not any(
+        str(other_config.resolve()) in line and " repos=" in line
+        for line in lines
+    )
+    assert not any(
+        line.startswith("source_pool: healthy") for line in lines
+    )
+
+
+def test_doctor_lists_missing_repo_dir_as_no_slots(tmp_path, monkeypatch):
+    """Issue #2689 acceptance 4: a repo_dir that does not exist is still
+    listed with held=0."""
+    config, installed, this_config = _source_pool_world(tmp_path)
+    _write_orbi_unit(installed, "orbi-this.service", this_config)
+    missing_repo = tmp_path / "does-not-exist"
+    other_config = _other_config(
+        tmp_path / "other-deploy" / "orbi.toml",
+        body=_deployment_toml(
+            ("acme/api",), repo_dir=missing_repo, capacity=2,
+        ),
+    )
+    _write_orbi_unit(installed, "orbi-other.service", other_config)
+    _fake_doctor_commands(monkeypatch)
+    _quiet_issue_read(monkeypatch)
+    report = cli_doctor.doctor_report(config, installed)
+    assert (
+        f"  {other_config.resolve()} repos=acme/api capacity=2 held=0"
+        in report.splitlines()
+    )
+
+
+def test_doctor_keeps_overlap_and_incomplete_lines_and_lists_readable(
+    tmp_path, monkeypatch,
+):
+    """Issue #2689 acceptance 5: overlap FAILED and unreadable INCOMPLETE
+    lines stay unchanged; readable deployments are still listed."""
+    config, installed, this_config = _source_pool_world(tmp_path)
+    _write_orbi_unit(installed, "orbi-this.service", this_config)
+    overlap_config = _other_config(
+        tmp_path / "a-overlap" / "orbi.toml",
+        ("owner.invalid/repo", "OWNER.INVALID/repo"),
+    )
+    readable_config = _other_config(
+        tmp_path / "b-readable" / "orbi.toml", ("acme/api",),
+    )
+    missing_config = tmp_path / "c-missing" / "orbi.toml"
+    for name, path in (
+        ("orbi-overlap.service", overlap_config),
+        ("orbi-readable.service", readable_config),
+        ("orbi-missing.service", missing_config),
+    ):
+        _write_orbi_unit(installed, name, path)
+    _fake_doctor_commands(monkeypatch)
+    _quiet_issue_read(monkeypatch)
+    report = cli_doctor.doctor_report(config, installed)
+    lines = report.splitlines()
+    assert any(
+        line.startswith("source_pool: FAILED")
+        and f"other_config={overlap_config.resolve()}" in line
+        for line in lines
+    )
+    assert any(
+        line.startswith("source_pool: INCOMPLETE")
+        and f"config={missing_config.resolve()}" in line
+        and "reason=missing" in line
+        for line in lines
+    )
+    assert any(
+        f"  {readable_config.resolve()} repos=acme/api capacity=1 held=0"
+        == line for line in lines
+    )
+    assert any(
+        f"  {this_config.resolve()} repos=owner.invalid/repo "
+        "capacity=2 held=0 (this)" == line for line in lines
+    )
+    assert not any(
+        str(missing_config.resolve()) in line and " repos=" in line
+        for line in lines
+    )
+
+
+def test_doctor_never_reads_other_config_env_or_provider_files(
+    tmp_path, monkeypatch,
+):
+    """Issue #2689 acceptance 6: sibling env and provider files are never
+    read, even when unreadable, and no gh/git runs for that deployment."""
+    config, installed, this_config = _source_pool_world(tmp_path)
+    _write_orbi_unit(installed, "orbi-this.service", this_config)
+    other_home = tmp_path / "other-deploy"
+    (other_home / ".orbi").mkdir(parents=True)
+    # A directory where the env file would be makes any read fail loudly.
+    (other_home / ".orbi" / "env").mkdir()
+    (other_home / "providers.json").mkdir()
+    other_config = _other_config(
+        other_home / "orbi.toml",
+        body=_deployment_toml(
+            ("acme/api",), repo_dir=other_home, capacity=1,
+        )
+        + 'pi_provider = "openai"\n'
+        + 'pi_providers = "providers.json"\n',
+    )
+    _write_orbi_unit(installed, "orbi-other.service", other_config)
+    calls = _fake_doctor_commands(monkeypatch)
+    _quiet_issue_read(monkeypatch)
+    before = dict(os.environ)
+    report = cli_doctor.doctor_report(config, installed)
+    assert (
+        f"  {other_config.resolve()} repos=acme/api capacity=1 held=0"
+        in report.splitlines()
+    )
+    assert dict(os.environ) == before
+    assert not any(
+        "other-deploy" in " ".join(command)
+        or "acme/api" in " ".join(command)
+        for command in calls
+    )
+
+
 def test_fake_doctor_commands_rejects_unexpected_commands(
     tmp_path, monkeypatch,
 ):

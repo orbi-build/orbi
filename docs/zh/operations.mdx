@@ -942,11 +942,15 @@ journal 和 GitHub 仍是正常可观测路径。
 Runner 没有跨部署锁：两个不同命名的部署若服务同一个 GitHub 仓库，
 会争抢同一批 Issue。`orbi doctor` 把本部署的 `source_repos` 与当前
 用户已安装 Orbi 单元中发现的其他部署比对（`--installed-dir` 可覆盖
-标准单元目录）。比对**只**读取那些配置里的 `source_repos`——从不加载
-它们的 `.orbi/env`、解析其 provider 密钥，也不发起 GitHub/模型调用。
-配置路径会做规范化：重复的 service/timer 实例、符号链接别名以及本
-部署自己的配置都算作**一个**部署；GitHub 仓库标识符按大小写不敏感
-比较：
+标准单元目录），并从本地文件列出每个已安装部署：解析后的配置路径、
+配置的仓库、`max_concurrency` 容量以及本地持有的 slot（来自
+`<repo_dir>/.orbi/slots`）。读取范围**只**包括那些配置里的
+`source_repos`、`repo_dir` 和 `max_concurrency`——从不加载它们的
+`.orbi/env`、provider 文件或密钥，也不会为每个部署执行 `gh` 或
+`git` 命令。每个部署的 GitHub 状态（active 与下一个 Issue）不在这里
+读取；需要时用 `orbi status --config <path>` 查看单个部署。配置路径
+会做规范化：重复的 service/timer 实例、符号链接别名以及本部署自己的
+配置都算作**一个**部署；GitHub 仓库标识符按大小写不敏感比较：
 
 - `source_pool: healthy deployments=N` —— 没有别的部署共享该 pool。
 - `source_pool: FAILED repo=<owner/name> this_config=... other_config=... fix=...`
@@ -955,6 +959,27 @@ Runner 没有跨部署锁：两个不同命名的部署若服务同一个 GitHub
 - `source_pool: INCOMPLETE config=... reason=... fix=...` —— 发现的配置
   缺失、不可读或格式错误。修复或移除该单元的 `ORBI_CONFIG` 引用；
   pool 不可读时 doctor 绝不报告 all-clear。
+
+在这些行之后，doctor 会为每个可读部署打印一行缩进信息（最先为解析后的
+配置路径，当前部署标记 `(this)`），持有中的 slot 使用与 doctor 自身
+slot 段相同的 `slot-N: pid=... issue=...` 形式；没有锁、只留下记录的
+空闲 slot 不会显示：
+
+```text
+  /srv/orbi/a/orbi.toml repos=acme/shop capacity=2 held=1 (this)
+    slot-1: pid=4201 issue=acme/shop#42
+  /srv/orbi/b/orbi.toml repos=acme/api capacity=1 held=0
+```
+
+`repos=` 列出所有配置的仓库（逗号分隔）。两个配置共享一个 slot 目录时，
+其持有的 slot 只列出一次（在第一个配置下），另一行带有
+`slots=shared with <first config>`；容量不同时两行都带有
+`capacity_conflict`，并按较大的容量读取 slot。`max_concurrency` 无效或
+`repo_dir` 不是字符串的部署会报告
+`source_pool: INCOMPLETE ... reason=invalid_max_concurrency` 或
+`reason=invalid_repo_dir`，且不会列出；`repo_dir` 不存在的部署仍会列出，
+`held=0`。重叠或不可读的诊断保留其 `FAILED`/`INCOMPLETE` 行，所有可读
+部署仍在其下方列出。
 
 边界：只检测当前用户可见的已安装单元。手动启动的 tick、其他 Unix
 用户和远程机器不在范围内，因此“每个 pool 一个部署”的规则仍然适用。
