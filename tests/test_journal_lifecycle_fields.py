@@ -65,13 +65,13 @@ def _event_rows(page: Path) -> dict[str, str]:
 def _fields_from_docs(event: str, cell: str) -> dict[str | None, tuple[str, ...]]:
     if event != "run_end":
         fields_part = next(
-            segment for segment in cell.split("<br>")
+            segment for segment in re.split(r"<br\s*/?>", cell)
             if segment.startswith("fields: ") or segment.startswith("字段：")
         )
         fields_part = fields_part.split(": ", 1)[-1].split("：", 1)[-1]
         return {None: _field_names(fields_part)}
     shapes: dict[str | None, tuple[str, ...]] = {}
-    for segment in cell.split("<br>"):
+    for segment in re.split(r"<br\s*/?>", cell):
         shape = re.split(r"[:：]", segment, maxsplit=1)[0].strip()
         assert shape in RUN_END_SHAPES, segment
         fields_part = segment.split("fields: ", 1)[-1].split("字段：", 1)[-1]

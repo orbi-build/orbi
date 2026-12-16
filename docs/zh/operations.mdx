@@ -491,12 +491,12 @@ journalctl --user -u orbi@1.service -u orbi@2.service | grep e07383c2
 
 | 事件 | 含义 | 字段 |
 | --- | --- | --- |
-| `run_start` | 一个 Pi run 已启动（完整现场） | 前缀：`[run_id]` = `run`<br>字段：`run`（8 位小写十六进制字符）、`issue`（`owner/repo#N`）、`role`（角色名，如 `implement` 或 `review`）、`branch`（分支名）、`worktree`（runner 主机上的路径；host-local）、`session`（session id 或 `-`）、`session_file`（runner 主机上的路径或 `-`；host-local）、`phase`（启动子阶段 `session_pending` / `request_pending`、`starting` 或工具 phase）、`last_activity`（ISO-8601 时间戳或 `-`）、`action`（自由动作文本或 `-`；host-local）、`result`（`ok`、`error` 或 `-`） |
-| `run_end` | 一次交付结束（结果、PR、commit） | delivery：前缀 `[run_id]` = `run`；字段：`run`（8 位小写十六进制字符）、`issue`（`owner/repo#N`）、`role`（角色名）、`result`（`pr_opened`、`issue_closed` 或 `ops_delivered`）、`elapsed`（紧凑时长：`XhYm`、`Ym`、`Zs`，不足一秒时为一位小数的 `<s>s`）、`pr`（PR URL 或 `-`）、`commit`（commit SHA）<br>ticket-only：前缀 `[run_id]` = `run`；字段：`run`（8 位小写十六进制字符）、`issue`（`owner/repo#N`）、`role`（`ticket`）、`result`（`ticket_only`）、`elapsed`（紧凑时长）<br>release：前缀 `[run_id]` 是唯一的 run id 载体（没有 `run` 字段）；字段：`issue`（整数 Issue 编号）、`result`（`release_success`）、`tag`（release tag）、`url`（GitHub Release URL，缺失时为空）、`elapsed`（一位小数的秒数加 `s` 后缀，如 `12.3s`） |
-| `run_failed` | 一次 Pi run 失败（完整现场 + 原因） | 前缀：`[run_id]` = `run`<br>字段：`run`（8 位小写十六进制字符）、`issue`（`owner/repo#N`）、`role`（角色名）、`branch`（分支名）、`worktree`（runner 主机上的路径；host-local）、`session`（session id 或 `-`）、`session_file`（runner 主机上的路径或 `-`；host-local）、`phase`（phase 名）、`last_activity`（ISO-8601 时间戳或 `-`）、`action`（自由动作文本或 `-`；host-local）、`result`（`ok`、`error` 或 `-`）、`reason`（失败原因，如 `pi_exit_N`、`timeout_<duration>`、`model_wait_dead_stale_<duration>`） |
+| `run_start` | 一个 Pi run 已启动（完整现场） | 前缀：`[run_id]` = `run`<br />字段：`run`（8 位小写十六进制字符）、`issue`（`owner/repo#N`）、`role`（角色名，如 `implement` 或 `review`）、`branch`（分支名）、`worktree`（runner 主机上的路径；host-local）、`session`（session id 或 `-`）、`session_file`（runner 主机上的路径或 `-`；host-local）、`phase`（启动子阶段 `session_pending` / `request_pending`、`starting` 或工具 phase）、`last_activity`（ISO-8601 时间戳或 `-`）、`action`（自由动作文本或 `-`；host-local）、`result`（`ok`、`error` 或 `-`） |
+| `run_end` | 一次交付结束（结果、PR、commit） | delivery：前缀 `[run_id]` = `run`；字段：`run`（8 位小写十六进制字符）、`issue`（`owner/repo#N`）、`role`（角色名）、`result`（`pr_opened`、`issue_closed` 或 `ops_delivered`）、`elapsed`（紧凑时长：`XhYm`、`Ym`、`Zs`，不足一秒时为一位小数的 `<s>s`）、`pr`（PR URL 或 `-`）、`commit`（commit SHA）<br />ticket-only：前缀 `[run_id]` = `run`；字段：`run`（8 位小写十六进制字符）、`issue`（`owner/repo#N`）、`role`（`ticket`）、`result`（`ticket_only`）、`elapsed`（紧凑时长）<br />release：前缀 `[run_id]` 是唯一的 run id 载体（没有 `run` 字段）；字段：`issue`（整数 Issue 编号）、`result`（`release_success`）、`tag`（release tag）、`url`（GitHub Release URL，缺失时为空）、`elapsed`（一位小数的秒数加 `s` 后缀，如 `12.3s`） |
+| `run_failed` | 一次 Pi run 失败（完整现场 + 原因） | 前缀：`[run_id]` = `run`<br />字段：`run`（8 位小写十六进制字符）、`issue`（`owner/repo#N`）、`role`（角色名）、`branch`（分支名）、`worktree`（runner 主机上的路径；host-local）、`session`（session id 或 `-`）、`session_file`（runner 主机上的路径或 `-`；host-local）、`phase`（phase 名）、`last_activity`（ISO-8601 时间戳或 `-`）、`action`（自由动作文本或 `-`；host-local）、`result`（`ok`、`error` 或 `-`）、`reason`（失败原因，如 `pi_exit_N`、`timeout_<duration>`、`model_wait_dead_stale_<duration>`） |
 | `run_stopping` | SIGTERM 到达时仍有交付在途 | — |
 | `run_stopped` | Runner 已停止（空闲，或上面的中断现场） | — |
-| `picked` | 一个 Issue 已被领取给本 run | 前缀：`[run_id]` = 领取 tick 自己的 run id（不是交付的 `run`；消费者用 `repo` + `issue` 关联到交付）<br>字段：`issue`（整数 Issue 编号）、`repo`（`owner/repo`）、`priority`（`p0` 或 `normal`） |
+| `picked` | 一个 Issue 已被领取给本 run | 前缀：`[run_id]` = 领取 tick 自己的 run id（不是交付的 `run`；消费者用 `repo` + `issue` 关联到交付）<br />字段：`issue`（整数 Issue 编号）、`repo`（`owner/repo`）、`priority`（`p0` 或 `normal`） |
 | `fresh_claim_route` | 产出本次领取的就绪扫描路线 | — |
 | `foreign_pr_ignored` | 分支查询忽略了一个跨仓库 PR | — |
 | `claim_yield` | 领取让位给并发的领取者 | — |
@@ -516,11 +516,11 @@ journalctl --user -u orbi@1.service -u orbi@2.service | grep e07383c2
 | `blocked_by` | 跳过该 Issue：存在未关闭的 blockedBy 依赖 | — |
 | `blocked_by_check_failed` | blockedBy 查询失败（fail open） | — |
 | `capacity_full` | 所有 slot 均被占用；本 tick 不领取 | — |
-| `resuming_run` | 被中断的交付以同一 run 恢复 | 前缀：`[run_id]` = 被恢复的 run id（与 `run_id` 相同）<br>字段：`issue`（整数 Issue 编号）、`run_id`（8 位小写十六进制字符） |
+| `resuming_run` | 被中断的交付以同一 run 恢复 | 前缀：`[run_id]` = 被恢复的 run id（与 `run_id` 相同）<br />字段：`issue`（整数 Issue 编号）、`run_id`（8 位小写十六进制字符） |
 | `resume_continue` | 恢复的 run 继续既有工作 | — |
 | `resume_continue_failed` | 恢复现场无法验证（fail fast） | — |
 | `activity` | Pi 实时活动快照（高频） | — |
-| `heartbeat` | 周期性的 Pi 实时进度行 | 前缀：`[run_id]` 是唯一的 run id 载体（没有 `run` 字段）<br>字段：`issue`（`owner/repo#N`）、`role`（角色名）、`phase`（phase 名）、`state`（`model_wait`、`model_wait_slow` 或 `-`）、`elapsed`（紧凑时长：`XhYm`、`Ym`、`Zs`，不足一秒时为一位小数的 `<s>s`）、`idle`（同样格式的紧凑时长） |
+| `heartbeat` | 周期性的 Pi 实时进度行 | 前缀：`[run_id]` 是唯一的 run id 载体（没有 `run` 字段）<br />字段：`issue`（`owner/repo#N`）、`role`（角色名）、`phase`（phase 名）、`state`（`model_wait`、`model_wait_slow` 或 `-`）、`elapsed`（紧凑时长：`XhYm`、`Ym`、`Zs`，不足一秒时为一位小数的 `<s>s`）、`idle`（同样格式的紧凑时长） |
 | `model_wait` | 模型请求在途（无完整 session 事件） | — |
 | `resumed` | model_wait 之后模型已回复 | — |
 | `process_spawned` | Pi 进程已拉起（启动里程碑） | — |
