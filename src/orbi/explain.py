@@ -122,43 +122,50 @@ def _claim_reasons(
     return reasons
 
 
+def _policy_invalid(config: config_domain.RunnerConfig, repo: str) -> bool:
+    """Whether the repository policy was READ and rejected (Issue #2691).
+
+    A rejected policy file is a delivery answer (`repo_config_invalid` at
+    dispatch); a failed read is not one — it fails the whole answer as
+    `explain_failed`, the same rule the claim path follows. A path that is
+    not a file reads as an absent policy, exactly as the strict reader
+    treats it.
+    """
+    read = repo_config.load_repo_policy_state(config, repo, strict=True)
+    if read.state == "invalid":
+        return True
+    if read.state == "read_failed" and read.strict_raises:
+        raise repo_config.RepoConfigError(
+            read.reason or "repository policy read failed"
+        )
+    return False
+
+
 def explain_issue(
     config: config_domain.RunnerConfig, repo: str, number: int,
 ) -> dict:
     """Build one Issue's explanation document (the public JSON shape)."""
-    policy_invalid = None
-    try:
-        active_milestone, queue_label, _policy = (
-            effective_config.resolve_repo_context(
-                config, repo, config.active_milestone, strict_policy=True,
-            )
-        )
-    except repo_config.RepoConfigError as exc:
-        # A policy file that was READ and rejected is a delivery answer
-        # (`repo_config_invalid` at dispatch), not a failed read: keep the
-        # host fallback keys and let the resume answer name it.
-        policy_invalid = exc
-        active_milestone = config.active_milestone
-        queue_label = delivery_labels.queue_label()
     issue = github.issue_view(
         number, ISSUE_FIELDS, repo=repo, timeout=READ_TIMEOUT_SECONDS,
     )
     delivery = status_observe.delivery_from_issue(repo, issue)
     labels = label_name_set(issue)
-    in_delivery = bool(
-        labels & set(status_observe.active_delivery_labels())
-    )
+    in_delivery = bool(labels & set(status_observe.ACTIVE_DELIVERY_LABELS))
     claim = None
     resume = None
     if in_delivery:
+        policy_invalid = _policy_invalid(config, repo)
         comments = github.issue_comments(number, repo=repo)
         resume = resume_decision.preview_resume(
             config, repo, delivery.number, issue, comments,
-            policy_invalid=policy_invalid is not None,
+            policy_invalid=policy_invalid,
         )
     else:
-        if policy_invalid is not None:
-            raise policy_invalid
+        active_milestone, queue_label, _policy = (
+            effective_config.resolve_repo_context(
+                config, repo, config.active_milestone, strict_policy=True,
+            )
+        )
         reasons = _claim_reasons(
             issue, delivery, repo=repo, active_milestone=active_milestone,
             queue_label=queue_label, config=config,

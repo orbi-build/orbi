@@ -236,6 +236,11 @@ class RunnerConfig:
     # (name, path, github, base_branch). Empty -> the single-repo config.
     repositories: tuple[dict, ...] = ()
 
+    @property
+    def host_keys(self) -> frozenset[str]:
+        """The keys the host orbi.toml declared at load time (Issue #2692)."""
+        return getattr(self, "_host_keys", frozenset())
+
 
 def parse_source_repos(value: object) -> tuple[str, ...]:
     """Validate the task-pool declaration; the one ``source_repos`` parser.
@@ -548,7 +553,7 @@ def load_config(path: Path, *, check_provider_api_keys: bool = True,
                 "env_file": env_file,
                 "state": "file missing",
             }
-    return RunnerConfig(
+    config = RunnerConfig(
         config_path=path.resolve(),
         source_repos=source_repos,
         repo_dir=repo_dir,
@@ -624,6 +629,10 @@ def load_config(path: Path, *, check_provider_api_keys: bool = True,
             parse_repositories(data.get("repositories", []), base)
         ),
     )
+    # The same parse that built the config records which keys the host
+    # file actually declared (Issue #2692); a second read could disagree.
+    object.__setattr__(config, "_host_keys", frozenset(data))
+    return config
 
 
 def _optional_positive_int(data: dict, key: str) -> int | None:

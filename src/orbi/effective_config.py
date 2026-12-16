@@ -81,6 +81,15 @@ def resolve_source_base_branch(config: "RunnerConfig", source_repo: str,
     return resolve_policy(fused, policy)
 
 
+def effective_base_branch(config: "RunnerConfig", source_repo: str) -> str:
+    """One source repo's effective base branch for the read-only views."""
+    try:
+        policy = load_repo_policy(config, source_repo)
+    except RepoConfigError:
+        policy = None
+    return resolve_source_base_branch(config, source_repo, policy).base_branch
+
+
 def resolve_repo_context(
     config: "RunnerConfig | None", source_repo: str,
     active_milestone: str | None, *, strict_policy: bool = False,

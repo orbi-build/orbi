@@ -51,7 +51,7 @@ def _config(tmp_path: Path, *, human_gate: bool = False,
 
 
 def _install(monkeypatch, fake: FakeGh, *, diff: str = "",
-             pr_list_failure: bool = False):
+             pr_list_failure: bool = False, policy_failure: bool = False):
     """Install FakeGh on the one subprocess seam, plus a git-diff answer."""
     def run(command, **kwargs):
         parts = [str(part) for part in command]
@@ -61,8 +61,13 @@ def _install(monkeypatch, fake: FakeGh, *, diff: str = "",
             raise subprocess.CalledProcessError(
                 1, command, stderr="gh: fake pr list failed",
             )
+        if policy_failure and "/contents/" in " ".join(parts):
+            raise subprocess.CalledProcessError(
+                1, command, stderr="gh: fake policy read failed",
+            )
         return fake(command, **kwargs)
     monkeypatch.setattr(seam, "run_command", run)
+
 
 
 def _fake(*, login: str = "orbi-bot") -> FakeGh:
@@ -406,6 +411,23 @@ def test_repo_config_invalid_is_a_dispatch_block_on_a_delivery(
         "reasons": [{"code": "repo_config_invalid"}],
         "keep": {"pr_url": None, "worktree": True},
     }
+
+
+def test_repo_config_read_failure_on_a_delivery_ends_explain_failed(
+    tmp_path, monkeypatch, capsys,
+):
+    """A failed policy read is not `repo_config_invalid`: it fails the answer."""
+    config = _config(tmp_path)
+    fake = _fake()
+    _issue(fake, (delivery_labels.IN_PROGRESS_LABEL,))
+    _worktree(config.repo_dir)
+    _install(monkeypatch, fake, policy_failure=True)
+    assert cli.main([
+        "explain", "47", "--config", str(config.config_path), "--json",
+    ]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "explain_failed repo=acme/shop issue=47 reason=" in captured.err
 
 
 def test_repo_config_invalid_still_fails_a_non_delivery_answer(
