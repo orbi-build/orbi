@@ -3243,6 +3243,53 @@ def test_doctor_lists_missing_repo_dir_as_no_slots(tmp_path, monkeypatch):
     )
 
 
+@pytest.mark.skipif(
+    os.geteuid() == 0, reason="root lists unreadable directories",
+)
+def test_doctor_reports_unlistable_sibling_slots_without_failing(
+    tmp_path, monkeypatch,
+):
+    """Issue #2689 boundary: a sibling deployment whose slot directory
+    cannot be listed is an INCOMPLETE diagnosis, never a doctor crash and
+    never a false held=0; the rest of the report still prints."""
+    config, installed, this_config = _source_pool_world(tmp_path)
+    _write_orbi_unit(installed, "orbi-this.service", this_config)
+    locked_repo = tmp_path / "locked-repo"
+    slots = locked_repo / ".orbi" / "slots"
+    slots.mkdir(parents=True)
+    other_config = _other_config(
+        tmp_path / "other-deploy" / "orbi.toml",
+        body=_deployment_toml(
+            ("acme/api",), repo_dir=locked_repo, capacity=1,
+        ),
+    )
+    _write_orbi_unit(installed, "orbi-other.service", other_config)
+    _fake_doctor_commands(monkeypatch)
+    _quiet_issue_read(monkeypatch)
+    slots.chmod(0o000)
+    try:
+        report = cli_doctor.doctor_report(config, installed)
+    finally:
+        slots.chmod(0o700)
+    lines = report.splitlines()
+    incomplete = [
+        line for line in lines if line.startswith("source_pool: INCOMPLETE")
+    ]
+    assert len(incomplete) == 1, report
+    assert f"config={other_config.resolve()}" in incomplete[0]
+    assert "reason=unreadable_slots" in incomplete[0]
+    assert "fix=" in incomplete[0]
+    assert not any(
+        str(other_config.resolve()) in line and " repos=" in line
+        for line in lines
+    )
+    assert any(
+        line.startswith(f"  {this_config.resolve()} ")
+        and line.endswith("(this)")
+        for line in lines
+    )
+
+
 def test_doctor_keeps_overlap_and_incomplete_lines_and_lists_readable(
     tmp_path, monkeypatch,
 ):

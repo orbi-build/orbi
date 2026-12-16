@@ -978,8 +978,10 @@ slot 段相同的 `slot-N: pid=... issue=...` 形式；没有锁、只留下记�
 `repo_dir` 不是字符串的部署会报告
 `source_pool: INCOMPLETE ... reason=invalid_max_concurrency` 或
 `reason=invalid_repo_dir`，且不会列出；`repo_dir` 不存在的部署仍会列出，
-`held=0`。重叠或不可读的诊断保留其 `FAILED`/`INCOMPLETE` 行，所有可读
-部署仍在其下方列出。
+`held=0`。`<repo_dir>/.orbi/slots` 无法列出的部署报告
+`reason=unreadable_slots`，同样不会列出——doctor 绝不把不可读的 slot
+目录当作空闲，也不会因此中断。重叠或不可读的诊断保留其
+`FAILED`/`INCOMPLETE` 行，所有可读部署仍在其下方列出。
 
 边界：只检测当前用户可见的已安装单元。手动启动的 tick、其他 Unix
 用户和远程机器不在范围内，因此“每个 pool 一个部署”的规则仍然适用。

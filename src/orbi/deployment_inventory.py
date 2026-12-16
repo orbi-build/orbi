@@ -68,6 +68,12 @@ SOURCE_POOL_CONFLICT_FIX = (
     "choose one deployment for that pool and use its max_concurrency "
     "for concurrency"
 )
+# A discovered deployment whose slot directory cannot be listed: doctor
+# never reports its held slots as free and never dies on it (Issue #2689).
+SOURCE_POOL_SLOTS_FIX = (
+    "make <repo_dir>/.orbi/slots readable for this user; doctor cannot "
+    "list this deployment's slots"
+)
 
 
 class _InvalidDiscovered(ValueError):
@@ -128,15 +134,26 @@ def _discovered_source_repos(path: Path) -> tuple[str, ...]:
 
 def _deployment_lines(
     deployments: list[Deployment], this_config: Path,
-) -> list[str]:
+) -> tuple[list[Path], list[str]]:
+    """Return ``(unlistable configs, listing lines)``.
+
+    A slot directory that cannot be listed is never reported as
+    ``held=0``: its configs come back unlistable so the caller reports
+    them as ``INCOMPLETE`` instead of hiding a held slot behind an error.
+    """
     groups: dict[Path, list[Deployment]] = {}
     for deployment in deployments:
         key = pilot_slots.slot_dir_for(deployment.repo_dir).resolve()
         groups.setdefault(key, []).append(deployment)
     group_info = {}
+    unlistable: list[Path] = []
     for key, members in groups.items():
         capacity = max(d.max_concurrency for d in members)
-        slots = pilot_slots.slot_states(key, capacity)
+        try:
+            slots = pilot_slots.slot_states(key, capacity)
+        except OSError:
+            unlistable.extend(d.config_path for d in members)
+            continue
         group_info[key] = (
             members[0],
             len(members) > 1,
@@ -147,6 +164,8 @@ def _deployment_lines(
     lines: list[str] = []
     for deployment in deployments:
         key = pilot_slots.slot_dir_for(deployment.repo_dir).resolve()
+        if key not in group_info:
+            continue
         first, shared, conflict, held, details = group_info[key]
         fields = [
             str(deployment.config_path),
@@ -163,4 +182,4 @@ def _deployment_lines(
         lines.append("  " + " ".join(fields))
         if deployment.config_path == first.config_path:
             lines.extend(f"    {line}" for line in details)
-    return lines
+    return unlistable, lines

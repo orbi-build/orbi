@@ -1131,9 +1131,12 @@ read up to the larger capacity. A deployment with an invalid
 `max_concurrency` or a non-string `repo_dir` reports
 `source_pool: INCOMPLETE ... reason=invalid_max_concurrency` or
 `reason=invalid_repo_dir` and is not listed; a `repo_dir` that does not
-exist is listed with `held=0`. Overlap or incomplete diagnoses keep
-their `FAILED`/`INCOMPLETE` lines, with every readable deployment still
-listed below them.
+exist is listed with `held=0`. A deployment whose
+`<repo_dir>/.orbi/slots` cannot be listed is
+`reason=unreadable_slots` and is not listed either — doctor never
+reports an unreadable slot directory as free and never stops on it.
+Overlap or incomplete diagnoses keep their `FAILED`/`INCOMPLETE` lines,
+with every readable deployment still listed below them.
 
 Boundary: only installed units visible to the current user are
 detected. Hand-started ticks, other Unix users and remote machines are

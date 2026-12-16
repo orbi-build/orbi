@@ -20,6 +20,7 @@ from orbi import scheduler
 from orbi.deployment_inventory import (
     SOURCE_POOL_CONFIG_FIX,
     SOURCE_POOL_CONFLICT_FIX,
+    SOURCE_POOL_SLOTS_FIX,
     Deployment,
     _discovered_deployment,
     _discovered_source_repos,
@@ -37,9 +38,11 @@ def source_pool_lines(
 
     Config paths are canonicalized so repeated service/timer instances,
     symlink aliases and the current config count as ONE deployment.
-    Deterministic output: FAILED overlap lines and INCOMPLETE lines first,
-    then every readable deployment with repositories, capacity and locally
-    held slots; or the healthy line followed by that listing.
+    Deterministic output: FAILED overlap lines and INCOMPLETE lines first
+    (sorted by config path), then every readable deployment with
+    repositories, capacity and locally held slots; or the healthy line
+    followed by that listing. A deployment whose slot directory cannot be
+    listed is ``INCOMPLETE reason=unreadable_slots`` and is not listed.
     """
     this_config = Path(config.config_path).resolve()
     current = Deployment(
@@ -93,7 +96,13 @@ def source_pool_lines(
             f"fix={SOURCE_POOL_CONFIG_FIX}"
         )
     deployments.sort(key=lambda item: str(item.config_path))
-    listing = _deployment_lines(deployments, this_config)
+    unlistable, listing = _deployment_lines(deployments, this_config)
+    for config_path in unlistable:
+        incomplete.append(
+            f"source_pool: INCOMPLETE config={config_path} "
+            f"reason=unreadable_slots fix={SOURCE_POOL_SLOTS_FIX}"
+        )
+    incomplete.sort()
     if conflicts or incomplete:
         return [*conflicts, *incomplete, *listing]
     return [
