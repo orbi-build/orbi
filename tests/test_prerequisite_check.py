@@ -726,6 +726,51 @@ def test_cli_check_failure_prints_one_structured_line_and_exits_one(
     assert "Traceback" not in err
 
 
+def test_cli_check_fails_when_implementation_key_missing_and_review_resolves(
+    tmp_path, monkeypatch, capsys,
+):
+    """Issue #2687: a resolved review key no longer masks a missing
+    implementation key — the model step fails with the implementation key."""
+    home = make_world(tmp_path)
+    implement_key = "ORBI_CHECK_IMPLEMENT_KEY"
+    providers = {"providers": {
+        "implement": {
+            "baseUrl": "https://implement.example.test/v1",
+            "api": "openai-completions",
+            "apiKey": f"${implement_key}",
+            "models": [{"id": "m"}],
+        },
+        "review": {
+            "baseUrl": "https://review.example.test/v1",
+            "api": "openai-completions",
+            "apiKey": "review-literal",
+            "models": [{"id": "m"}],
+        },
+    }}
+    (home / "pi-providers.json").write_text(
+        json.dumps(providers), encoding="utf-8",
+    )
+    config_path = tmp_path / "run" / "orbi.toml"
+    config_path.write_text(
+        f'source_repos = ["{REPO}"]\n'
+        f'deploy_home = "{home}"\n'
+        'pi_provider = "implement"\n'
+        'pi_model = "m"\n'
+        'review_pi_provider = "review"\n'
+        'review_pi_model = "m"\n'
+        f'pi_providers = "{home / "pi-providers.json"}"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.delenv(implement_key, raising=False)
+    monkeypatch.setattr(cli_commands, "run_command", fake_run_factory({}))
+    assert cli.main(["check", "--config", str(config_path)]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.startswith("check_failed check=model_provider ")
+    assert implement_key in captured.err
+    assert "review-literal" not in captured.err
+
+
 def test_cli_check_missing_config_reports_prerequisites_before_config(
     tmp_path, monkeypatch, capsys,
 ):

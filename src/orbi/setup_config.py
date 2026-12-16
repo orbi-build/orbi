@@ -27,6 +27,7 @@ import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from orbi import config as config_domain
 from orbi import github, language
 from orbi import labels as label_data
 
@@ -272,14 +273,15 @@ def model_provider_status(config: RunnerConfig) -> dict:
             "provider": provider or "-", "model": model or "-",
             "auth": "unverified",
         }
-    finding = config.pi_provider_key_finding
+    findings = config_domain.pi_provider_key_findings(config)
     env_file = Path(config.deploy_home) / ".orbi" / "env"
     if not provider or not model or not config.pi_providers_data:
         return {
             "state": "NOT CONFIGURED", "provider_file": str(path),
             "env_file": str(env_file), "env_variable": PROVIDER_ENV_NAME,
         }
-    if finding:
+    if findings:
+        finding = findings[0]
         return {
             "state": "NOT CONFIGURED", "provider": provider, "model": model,
             "key": f"{finding['variable']}={finding['state']}",

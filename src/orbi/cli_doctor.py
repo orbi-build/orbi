@@ -192,8 +192,7 @@ def doctor_report(config: config_domain.RunnerConfig, installed_dir: Path | None
     # operator must pick one for the pool. Read-only: only `source_repos`
     # is read from the other configs (never their env/provider secrets).
     lines.extend(source_pool_lines(config, installed_dir))
-    finding = config.pi_provider_key_finding
-    if finding and finding.get("variable") != "-":
+    for finding in config_domain.pi_provider_key_findings(config):
         lines.append(
             "model_endpoint: provider="
             f"{finding['provider']} key={finding['variable']} "
