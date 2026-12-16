@@ -170,8 +170,17 @@ def acquire_slot(state_dir: Path, capacity: int, pid: int) -> Slot | None:
         except OSError:
             os.close(fd)
             return None
-        if sum(r.held and r.index != index
-               for r in slot_states(state_dir, capacity)) >= capacity:
+        # A live holder in a slot above ``capacity`` (after a limit
+        # reduction) takes one unit of the configured capacity. Admitting
+        # only the lowest ``capacity - extras`` slot indices keeps
+        # simultaneous starts from denying each other when one index is
+        # free: a candidate that loses the race for index N never steals
+        # capacity a lower index was admitted to.
+        extras = sum(
+            1 for r in slot_states(state_dir, capacity)
+            if r.held and r.index > capacity
+        )
+        if index > capacity - extras:
             os.close(fd)
             return None
         return Slot(path, fd)

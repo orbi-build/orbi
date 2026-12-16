@@ -848,7 +848,8 @@ def test_simultaneous_starts_with_live_holder_above_limit_stay_within_capacity(
     tmp_path,
 ):
     """Simultaneous candidates at capacity 2 with a live holder in slot 3
-    never produce two new holders: at most one acquires capacity."""
+    produce exactly one new holder: the one unit of free capacity is used,
+    and the contenders never deny each other out of that unit."""
     state = tmp_path / "slots"
     state.mkdir()
     held_fd = hold_foreign_slot(state, 3, 4242, "owner/repo#7")
@@ -867,7 +868,7 @@ def test_simultaneous_starts_with_live_holder_above_limit_stay_within_capacity(
         for thread in threads:
             thread.join(timeout=30)
         assert all(not thread.is_alive() for thread in threads)
-        assert len(taken) <= 1
+        assert [slot.path.name for slot in taken] == ["slot-1"]
         for slot in taken:
             slot.release()
     finally:
