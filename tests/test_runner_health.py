@@ -1980,12 +1980,12 @@ def test_tick_claiming_first_ticket_after_quiet_period_does_not_alarm(
     stale_pickup_state(tmp_path / "orbi")
     fake = stale_queue_fake(queue=[queue_issue(7)])
     fake.routes["gh issue list"] = "[]"
+    from tests.fakes.health_tick import stub_process_issue
+
     patch_seam(fake)
-    monkeypatch.setattr(
-        runner, "process_issue",
-        lambda *args, **kwargs: runner.IssueResult(
-            "pr", "https://github.com/owner/repo/pull/7",
-        ),
+    stub_process_issue(
+        monkeypatch,
+        runner.IssueResult("pr", "https://github.com/owner/repo/pull/7"),
     )
     with caplog.at_level("INFO"):
         assert runner.main(["--config", str(tmp_path / "orbi.toml")]) == 0
@@ -2004,19 +2004,14 @@ def test_tick_pickup_record_failure_is_bypass(
     stale_pickup_state(tmp_path / "orbi")
     fake = stale_queue_fake(queue=[queue_issue(7)])
     fake.routes["gh issue list"] = "[]"
+    from tests.fakes.health_tick import fail_pickup_record, stub_process_issue
+
     patch_seam(fake)
-    monkeypatch.setattr(
-        runner, "process_issue",
-        lambda *args, **kwargs: runner.IssueResult(
-            "pr", "https://github.com/owner/repo/pull/7",
-        ),
+    stub_process_issue(
+        monkeypatch,
+        runner.IssueResult("pr", "https://github.com/owner/repo/pull/7"),
     )
-    monkeypatch.setattr(
-        runner_health, "record_pickup",
-        lambda repo_dir: (_ for _ in ()).throw(
-            RuntimeError("state dir read-only"),
-        ),
-    )
+    fail_pickup_record(monkeypatch)
     with caplog.at_level("INFO"):
         assert runner.main(["--config", str(tmp_path / "orbi.toml")]) == 0
     assert "health_pickup_record_failed" in caplog.text
@@ -2033,11 +2028,10 @@ def test_tick_failed_claim_of_eligible_ticket_still_alarms_stale_pickup(
     stale_pickup_state(tmp_path / "orbi")
     fake = stale_queue_fake(queue=[queue_issue(7)])
     fake.routes["gh issue list"] = "[]"
+    from tests.fakes.health_tick import stub_process_issue
+
     patch_seam(fake)
-    monkeypatch.setattr(
-        runner, "process_issue",
-        lambda *args, **kwargs: runner.IssueResult("failed", None),
-    )
+    stub_process_issue(monkeypatch, runner.IssueResult("failed", None))
     with caplog.at_level("INFO"):
         assert runner.main(["--config", str(tmp_path / "orbi.toml")]) == 0
     assert "health_degraded check=stale_pickup" in caplog.text
@@ -2049,17 +2043,15 @@ def test_tick_unclaimed_eligible_ticket_after_quiet_period_still_alarms(
 ):
     """Issue #2726: when the tick picks nothing while an eligible Issue
     waits, stale_pickup still fires and files the alert Issue."""
-    import orbi.claim as claim
     import orbi.runner as runner
+    from tests.fakes.health_tick import stub_no_claim
 
     _write_config(tmp_path)
     stale_pickup_state(tmp_path / "orbi")
     fake = stale_queue_fake(queue=[queue_issue(7)])
     fake.routes["gh issue list"] = "[]"
     patch_seam(fake)
-    monkeypatch.setattr(
-        claim, "pick_next_delivery", lambda *args, **kwargs: None,
-    )
+    stub_no_claim(monkeypatch)
     with caplog.at_level("INFO"):
         assert runner.main(["--config", str(tmp_path / "orbi.toml")]) == 0
     assert "health_degraded check=stale_pickup" in caplog.text

@@ -200,6 +200,39 @@ def record_pickup(repo_dir: Path) -> None:
         os.close(lock_fd)
 
 
+def tick_pickup_recorded(kind: str) -> bool:
+    """Whether a `process_issue` result kind means this tick claimed a ticket.
+
+    A yield, a failed or unreadable claim, or a ticket the clarify gate
+    stopped without claiming leaves the Issue eligible; the stale-pickup
+    check must still see it. A delivered or dispatched ticket resets the
+    pickup clock.
+    """
+    return kind not in (
+        "failed", "claim-yielded", "claim-read-failed", "rate-limited",
+        "needs-detail",
+    )
+
+
+def run_tick_health_check(config: RunnerConfig, *, picked_up: bool,
+                          run_command) -> None:
+    """Record a successful pickup, then run the tick's self-health check.
+
+    Runs once per tick after the claim decision (Issue #2726), so a stale
+    pickup is judged after the same tick's claim. Pure bypass: every
+    failure logs and never fails the delivery.
+    """
+    if picked_up:
+        try:
+            record_pickup(config.repo_dir)
+        except Exception:
+            LOGGER.exception("health_pickup_record_failed")
+    try:
+        run_health_check(config, run_command=run_command)
+    except Exception:
+        LOGGER.exception("health_check_failed")
+
+
 def crash_journal_lines(
     run_command, since_minutes: int = CRASH_WINDOW_MINUTES,
     unit_name: str | None = None, *, max_concurrency: int,
