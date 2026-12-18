@@ -23,15 +23,14 @@ def stub_stream_pi(monkeypatch, answer) -> None:
     monkeypatch.setattr(seam, "stream_pi", answer)
 
 
-def stub_eof_stdin(monkeypatch, stdout=None) -> None:
+def stub_eof_stdin(monkeypatch, stdout) -> None:
     """An input stream at end of file (Ctrl-D): `input()` raises EOFError.
 
-    With `stdout` given, `input()` writes the prompt there, so the test
-    can assert the operator saw the question (Issue #2738).
+    `input()` writes the prompt to `stdout`, so the test can assert the
+    operator saw the question (Issue #2738).
     """
     monkeypatch.setattr(sys, "stdin", io.StringIO(""))
-    if stdout is not None:
-        monkeypatch.setattr(sys, "stdout", stdout)
+    monkeypatch.setattr(sys, "stdout", stdout)
 
 
 class GhRecorder:
