@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
-from orbi import gh_response, gitops
+from orbi import gh_rate_limit, gh_response, gitops
 from orbi.journal import GIT_NETWORK_TIMEOUT_SECONDS, event, run_command
 
 if TYPE_CHECKING:
@@ -204,27 +204,26 @@ def reclaim_merged_delivery_branches(
     """
     repo_dir = Path(config.repo_dir)
     source_repo = config.source_repos[0]
+    pr_read = False
     try:
         raw = run_command(
             ["git", "ls-remote", "--heads", "origin", "orbi/*"],
-            cwd=repo_dir, timeout=GIT_NETWORK_TIMEOUT_SECONDS,
-        )
+            cwd=repo_dir, timeout=GIT_NETWORK_TIMEOUT_SECONDS)
         heads = {
-            branch: oid
-            for branch, oid in _parse_remote_heads(raw).items()
+            branch: oid for branch, oid in _parse_remote_heads(raw).items()
             if gitops.is_delivery_branch(source_repo, branch)
         }
         if not heads:
             return
+        pr_read = True
         merged = _merged_pr_heads(list_prs(
             source_repo, state="merged", limit=1000,
-            json_fields="number,headRefName,headRefOid",
-        ))
+            json_fields="number,headRefName,headRefOid"))
     except Exception as exc:
-        event(
-            "branch_reclaim_failed", level=logging.WARNING,
-            reason=f"{exc} (deleting nothing)",
-        )
+        if pr_read and isinstance(exc, gh_rate_limit.GitHubRateLimited):
+            raise
+        event("branch_reclaim_failed", level=logging.WARNING,
+              reason=f"{exc} (deleting nothing)")
         return
     reclaimable = sorted(
         branch for branch, oid in heads.items()

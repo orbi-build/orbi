@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterator, Sequence
 from itertools import chain
 from pathlib import Path
 
-from orbi import base_ci_fix, check_permission, gitops, stopped_scans
+from orbi import base_ci_fix, check_permission, gh_rate_limit, gitops, stopped_scans
 from orbi import milestone as milestone_bookkeeping
 from orbi import claim_decision
 from orbi.claim_decision import is_epic, is_release
@@ -527,6 +527,8 @@ def _run_preclaim_sweeps(
     # mutation must never prevent the ordinary delivery scans.
     try:
         reconcile_open_epics(repo, tick_run_id, repo_language)
+    except gh_rate_limit.GitHubRateLimited:
+        raise
     except Exception:
         LOGGER.exception("epic_reconcile_failed repo=%s", repo)
     # Milestone reconciliation intentionally follows the Epic sweep so a
@@ -549,6 +551,8 @@ def _run_preclaim_sweeps(
             milestone_bookkeeping.record_milestone_reconcile_failure(
                 milestone_state_dir, repo, exc,
             )
+        except gh_rate_limit.GitHubRateLimited:
+            raise
         except Exception:
             LOGGER.exception("milestone_reconcile_failed repo=%s", repo)
     # Orphan-PR reconciliation follows the same bypass
@@ -560,6 +564,8 @@ def _run_preclaim_sweeps(
             language_code=repo_language,
             status_url=config.status_url if config is not None else None,
         )
+    except gh_rate_limit.GitHubRateLimited:
+        raise
     except Exception:
         LOGGER.exception("orphan_pr_reconcile_failed repo=%s", repo)
     # The two automatic-recovery scans run BEFORE the resume scan: an
@@ -570,6 +576,8 @@ def _run_preclaim_sweeps(
     # above: a failed scan never prevents the ordinary delivery scans.
     try:
         check_permission.recover(repo)
+    except gh_rate_limit.GitHubRateLimited:
+        raise
     except Exception:
         LOGGER.exception("check_permission_scan_failed repo=%s", repo)
     try:
@@ -577,6 +585,8 @@ def _run_preclaim_sweeps(
             repo, language_code=repo_language, milestone=milestone,
             dispatch_label=dispatch_label,
         )
+    except gh_rate_limit.GitHubRateLimited:
+        raise
     except Exception:
         LOGGER.exception("base_ci_red_scan_failed repo=%s", repo)
     # The stopped-ticket scans: `ai-needs-detail` carries the typed
@@ -588,6 +598,8 @@ def _run_preclaim_sweeps(
             repo, dispatch_label=dispatch_label,
             language_code=repo_language,
         )
+    except gh_rate_limit.GitHubRateLimited:
+        raise
     except Exception:
         LOGGER.exception("ticket_command_scan_failed repo=%s", repo)
 

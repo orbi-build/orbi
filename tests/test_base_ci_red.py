@@ -26,10 +26,12 @@ import pytest
 import orbi.base_ci_fix as base_ci_fix
 import orbi.base_ci_red as base_ci_red
 import orbi.runner as runner
-from orbi import failure, failure_report, ticket_command
+from orbi import failure, failure_report, gh_rate_limit, ticket_command
 from orbi.comment_kind import COMMENT_KIND_FAILURE, comment_kind_marker
 from orbi.progress import field_block, run_marker
-from tests.fakes.github import FakeGh, install_fake_gh_repositories
+from tests.fakes.github import (
+    FakeGh, command_is, install_fake_gh_repositories, install_run_command,
+)
 from seam import seam
 
 REPO = "acme/app"
@@ -1054,6 +1056,56 @@ def test_the_scan_recovers_a_green_base_without_a_human(monkeypatch):
     assert "ai-fix-needed" in labels
     assert "ai-blocked" not in labels
     assert base_ci_red.parse(_block_comment(gh)["body"]).state == "resuming"
+
+
+def _primary_limit(command, refused):
+    refused.append(list(command))
+    raise subprocess.CalledProcessError(
+        1, command,
+        stderr="GraphQL: API rate limit already exceeded for user ID 1.",
+    )
+
+
+def test_a_primary_rate_limit_in_the_recovery_read_ends_the_tick(
+    monkeypatch, caplog,
+):
+    """Issue #2717: the base-CI-red scan's PR read is a pre-claim sweep
+    read; its primary-limit refusal must reach the tick boundary instead of
+    being logged and followed by more reads."""
+    gh = _scan_gh(monkeypatch, base_runs=[base_run()])
+    refused: list = []
+
+    def run(command, **kwargs):
+        if command_is(command, "gh", "pr", "view"):
+            _primary_limit(command, refused)
+        return gh(command, **kwargs)
+
+    install_run_command(monkeypatch, run)
+    caplog.set_level("INFO")
+    with pytest.raises(gh_rate_limit.GitHubRateLimited):
+        base_ci_fix.recover(REPO, language_code="en")
+    assert len(refused) == 1, refused
+    assert "base_ci_red_pr_read_failed" not in caplog.text
+
+
+def test_a_primary_rate_limit_on_the_fix_issue_lookup_propagates(
+    monkeypatch,
+):
+    """Issue #2717: `/orbi fix-base`'s lookup read inside the recovery scan
+    lets the primary limit through instead of turning it into a failed-step
+    receipt comment."""
+    gh = _scan_gh(monkeypatch, base_runs=[base_run()])
+    refused: list = []
+
+    def run(command, **kwargs):
+        if command_is(command, "gh", "issue", "list"):
+            _primary_limit(command, refused)
+        return gh(command, **kwargs)
+
+    install_run_command(monkeypatch, run)
+    with pytest.raises(gh_rate_limit.GitHubRateLimited):
+        base_ci_fix.open_fix_issues(REPO, 1825, record(), language_code="en")
+    assert len(refused) == 1, refused
 
 
 def test_the_scan_recovery_ends_on_fix_needed_alone(monkeypatch):

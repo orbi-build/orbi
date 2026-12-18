@@ -23,10 +23,10 @@ import pytest
 import orbi.check_permission as check_permission
 import orbi.runner as runner
 from orbi import config as config_domain
-from orbi import failure, gh_response
+from orbi import failure, gh_rate_limit, gh_response
 from orbi.delivery_labels import FIX_NEEDED_LABEL
 from seam import seam
-from tests.fakes.github import FakeGh
+from tests.fakes.github import FakeGh, command_is, install_run_command
 
 REPO = "owner/repo"
 ISSUE_NUMBER = 7
@@ -396,6 +396,35 @@ def test_an_unexpected_read_failure_is_logged_and_skipped(
     assert check_permission.recover(REPO) == []
     assert "check_permission_read_failed" in caplog.text
     assert gh.issues[ISSUE_NUMBER]["labels"] == ["ai-blocked"]
+
+
+def test_a_primary_rate_limit_read_ends_the_tick(monkeypatch, caplog):
+    """Issue #2717: the recovery scan's PR read is a pre-claim sweep read.
+
+    A primary-limit refusal must reach the tick boundary instead of being
+    logged as `check_permission_read_failed` and followed by more reads.
+    """
+    gh = _scene(monkeypatch)
+    _blocked_issue(gh)
+    gh.set_check_read_failure(False)
+    refused: list = []
+
+    def run(command, **kwargs):
+        if command_is(command, "gh", "pr", "view"):
+            refused.append(list(command))
+            raise subprocess.CalledProcessError(
+                1, command,
+                stderr="GraphQL: API rate limit already exceeded for user ID 1.",
+            )
+        return gh(command, **kwargs)
+
+    install_run_command(monkeypatch, run)
+    caplog.set_level("INFO")
+    with pytest.raises(gh_rate_limit.GitHubRateLimited):
+        check_permission.recover(REPO)
+    assert len(refused) == 1, refused
+    assert gh.issues[ISSUE_NUMBER]["labels"] == ["ai-blocked"]
+    assert "check_permission_read_failed" not in caplog.text
 
 
 def test_the_recovery_edits_the_real_gh_comment_shape(monkeypatch):

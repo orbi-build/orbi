@@ -22,7 +22,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 
-from orbi import blocked_scan, failure, language, timestamps
+from orbi import blocked_scan, failure, gh_rate_limit, language, timestamps
 from orbi.base_ci_red import (
     PASSING_CONCLUSIONS, REMINDER_AFTER_SECONDS,
     STATE_MERGED, STATE_RESUMING, BaseCIRed, FailingCheck, comment_body,
@@ -144,6 +144,8 @@ def open_fix_issues(
         )]
     try:
         existing = open_triage_issue(repo, record.base_branch)
+    except gh_rate_limit.GitHubRateLimited:
+        raise
     except Exception as exc:
         # Never open a second Issue beside one this read could not
         # see: the caller fails its own step and reports the reason.
@@ -298,6 +300,8 @@ def recover(repo: str, *, language_code: str,
         try:
             pr_state, base_head = _base_head(
                 repo, record.pr, record.base_branch)
+        except gh_rate_limit.GitHubRateLimited:
+            raise
         except Exception:
             LOGGER.exception(
                 "base_ci_red_pr_read_failed issue=%s pr=%s repo=%s",

@@ -831,6 +831,8 @@ def reclaim_released_worktrees(config: config_domain.RunnerConfig, *,
                 json_fields="number,closedAt,labels", limit=1000,
             ):
                 closed[(repo, int(issue["number"]))] = issue
+    except gh_rate_limit.GitHubRateLimited:
+        raise
     except Exception as exc:
         event(
             "worktree_reclaim_failed", level=logging.WARNING,
@@ -1864,9 +1866,7 @@ def _preflight(config: config_domain.RunnerConfig) -> None:
     # The CLI self-update acts on the deployment home, never
     # on the delivery checkout (repo_dir may be a foreign repo X without
     # any orbi packaging input).
-    refresh_cli_install(
-        config.deploy_home, run_command=run_command,
-    )
+    refresh_cli_install(config.deploy_home, run_command=run_command)
     # Startup source freshness: BEFORE any slot or claim, prove that the
     # code THIS process executes is the fetched origin/main head (the
     # import source's checkout HEAD for an editable install, the installed
@@ -1897,11 +1897,9 @@ def _preflight(config: config_domain.RunnerConfig) -> None:
         )
     except UnitDriftError:
         sync_drifted_units(
-            config.deploy_home,
-            unit_name=config.unit_name,
+            config.deploy_home, unit_name=config.unit_name,
             max_concurrency=config.max_concurrency,
-            insights=config.insights_timer,
-            run_command=run_command,
+            insights=config.insights_timer, run_command=run_command,
         )
     # Task-worktree reclamation: closed-Issue worktrees past
     # the retention window are bounded garbage — reclaim them at the tick
@@ -1910,6 +1908,8 @@ def _preflight(config: config_domain.RunnerConfig) -> None:
     # failure is a `worktree_reclaim_failed` line, never a failed start.
     try:
         reclaim_released_worktrees(config)
+    except gh_rate_limit.GitHubRateLimited:
+        raise
     except Exception:
         LOGGER.exception("worktree_reclaim_failed")
     # Remote delivery-branch reclamation: a merged PR's `orbi/*` branch
@@ -1917,6 +1917,8 @@ def _preflight(config: config_domain.RunnerConfig) -> None:
     # Bounded, idempotent, never fatal: one delete failure is a warning.
     try:
         reclaim_merged_delivery_branches(config, list_prs=github.list_pull_requests)
+    except gh_rate_limit.GitHubRateLimited:
+        raise
     except Exception:
         LOGGER.exception("branch_reclaim_failed")
     # Notify bypass (Issue #1673): bind this tick's config and token once.
