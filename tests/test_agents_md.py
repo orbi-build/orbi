@@ -150,6 +150,35 @@ def test_agents_md_keeps_every_required_contract_item():
     assert not missing, f"AGENTS.md is missing contract items: {missing}"
 
 
+def test_agents_md_has_writing_requirements_class_rule():
+    """Issue #2666: tickets changing a delivery-label set must state their one
+    whole-set write through the transition table and the exact state they end
+    on; the rule stays class-level so any label, event, file or command works."""
+    lines = CONTRACT.read_text(encoding="utf-8").splitlines()
+    assert "## Writing requirements" in lines
+
+    start = lines.index("## Writing requirements")
+    end = next(
+        (i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")),
+        len(lines),
+    )
+    section = " ".join("\n".join(lines[start:end]).split()).lower()
+
+    for needle in (
+        "whole-set write",
+        "transition table",
+        "explicit event",
+        "single target stage label",
+        "stale stage label",
+        "ends on the new state label",
+        "add-then-remove",
+        "resume backfills",
+        "explicitly allowed exception",
+        "reason",
+    ):
+        assert needle in section, f"Writing requirements section is missing {needle!r}"
+
+
 def test_agents_md_states_the_repeated_key_write_rule():
     """Issue #2667: a requirement that can write the same keyed item more
     than once must say which write wins, at the level of the class.
