@@ -140,11 +140,7 @@ _CONFIRM_YES = frozenset({"y", "yes"})
 
 
 def _read_answer(prompt: str, ask: Callable[[str], str] | None) -> str | None:
-    """Read one prompt answer; end of input returns None (declined).
-
-    An empty line is a real answer (yes at the setup offer, no at the
-    per-suggestion `[y/N]`), so EOF stays distinct from `""` (Issue #2738).
-    """
+    """One prompt answer; EOF returns None (declined, not `""`, Issue #2738)."""
     try:
         return (ask or input)(prompt)
     except EOFError:

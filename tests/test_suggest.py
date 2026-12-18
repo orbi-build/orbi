@@ -13,7 +13,6 @@ import json
 import os
 import re
 import subprocess
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1248,9 +1247,8 @@ def test_suggest_interactive_eof_at_first_prompt_skips_everything(
     """Issue #2738: end of input at the first `[y/N]` declines, never
     crashes with EOFError, files no Issue and applies no label."""
     world, stub = _interactive_world(tmp_path, monkeypatch)
-    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
     out = Tty(True)
-    monkeypatch.setattr(sys, "stdout", out)
+    suggest_fakes.stub_eof_stdin(monkeypatch, out)
     assert suggest.run_suggest(
         _loaded(world), "o/r", json_output=False,
         dispatch_issue=cli_commands.dispatch_issue,
@@ -1258,6 +1256,7 @@ def test_suggest_interactive_eof_at_first_prompt_skips_everything(
     ) == 0
     assert world.gh.issues[5]["labels"] == []
     assert set(world.gh.issues) == {5}
+    assert "Label #5 custom-label? [y/N] " in out.text
     assert not any(
         line.startswith("gh issue edit") or line.startswith("gh issue create")
         for line in world.recorder.rendered()
@@ -1329,10 +1328,9 @@ def test_setup_offer_eof_at_prompt_declines_without_a_scan(
     an empty answer (yes) — so setup exits 0 and no scan starts."""
     world = _world(tmp_path, monkeypatch, provider=True)
     stub = PiStub(_answer_json())
-    monkeypatch.setattr(seam, "stream_pi", stub)
-    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    suggest_fakes.stub_stream_pi(monkeypatch, stub)
     out = Tty(True)
-    monkeypatch.setattr(sys, "stdout", out)
+    suggest_fakes.stub_eof_stdin(monkeypatch, out)
     result = {"setup": "ok", "repos": [{"repo": "o/r"}]}
     code = suggest.offer_setup_suggest(
         _loaded(world), result,
