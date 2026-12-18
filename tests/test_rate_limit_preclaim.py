@@ -13,7 +13,7 @@ import subprocess
 
 import pytest
 
-from orbi import claim, gh_rate_limit, tick_reads
+from orbi import claim, gh_rate_limit, ticket_command, tick_reads
 from orbi import runner
 from orbi.resume_scan import ResumeHooks
 from tests.fakes.github import (
@@ -151,3 +151,16 @@ def test_main_ends_cleanly_on_a_preclaim_primary_limit_without_any_side_effect(
     assert gh.issues[1]["comments"] == []
     assert not (tmp_path / ".worktrees").exists()
     assert "github_rate_limited" in caplog.text
+
+
+def test_a_command_step_primary_limit_is_not_a_failure_receipt():
+    """Issue #2717: a stopped-ticket command step's rate-limited read must
+    reach the tick boundary instead of becoming a failed-step comment."""
+    def action():
+        raise gh_rate_limit.GitHubRateLimited(
+            1, ["gh", "pr", "view"], status=403,
+            ratelimit_remaining=0, reset=RESET,
+        )
+
+    with pytest.raises(gh_rate_limit.GitHubRateLimited):
+        ticket_command.run_step("read the pull request", action)

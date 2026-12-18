@@ -63,7 +63,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import TypeVar
 
-from orbi import language, timestamps
+from orbi import gh_rate_limit, language, timestamps
 from orbi.comment_format import format_status_comment
 # One decision for engine output and its kind (Issue #2409): the command
 # layer, the steering poll and the answer gate all read it here.
@@ -265,6 +265,8 @@ def run_step(step: str, action: Callable[[], T]) -> T:
     """
     try:
         return action()
+    except gh_rate_limit.GitHubRateLimited:
+        raise
     except Exception as exc:
         raise TicketCommandError(step, failure_reason(exc)) from exc
 
