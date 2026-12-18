@@ -1966,3 +1966,120 @@ def test_tick_with_a_queue_of_blocked_tickets_files_no_alert(
     assert fake.commands("--label ai-ready") == []
     assert "health_degraded" not in caplog.text
     assert "no_ready_issue" in caplog.text
+
+
+def test_tick_claiming_first_ticket_after_quiet_period_does_not_alarm(
+    monkeypatch, patch_seam, tmp_path, caplog,
+):
+    """Issue #2726: a queue that sat longer than the stale threshold, then
+    got one eligible ticket claimed by the SAME tick, is not a stale pickup:
+    no health_degraded check=stale_pickup and no alert Issue."""
+    import orbi.runner as runner
+
+    _write_config(tmp_path)
+    stale_pickup_state(tmp_path / "orbi")
+    fake = stale_queue_fake(queue=[queue_issue(7)])
+    fake.routes["gh issue list"] = "[]"
+    patch_seam(fake)
+    monkeypatch.setattr(
+        runner, "process_issue",
+        lambda *args, **kwargs: runner.IssueResult(
+            "pr", "https://github.com/owner/repo/pull/7",
+        ),
+    )
+    with caplog.at_level("INFO"):
+        assert runner.main(["--config", str(tmp_path / "orbi.toml")]) == 0
+    assert fake.commands("gh issue create") == []
+    assert "health_degraded check=stale_pickup" not in caplog.text
+
+
+def test_tick_pickup_record_failure_is_bypass(
+    monkeypatch, patch_seam, tmp_path, caplog,
+):
+    """Issue #266/#2726: a health-state write failure at pickup never
+    fails the tick."""
+    import orbi.runner as runner
+
+    _write_config(tmp_path)
+    stale_pickup_state(tmp_path / "orbi")
+    fake = stale_queue_fake(queue=[queue_issue(7)])
+    fake.routes["gh issue list"] = "[]"
+    patch_seam(fake)
+    monkeypatch.setattr(
+        runner, "process_issue",
+        lambda *args, **kwargs: runner.IssueResult(
+            "pr", "https://github.com/owner/repo/pull/7",
+        ),
+    )
+    monkeypatch.setattr(
+        runner_health, "record_pickup",
+        lambda repo_dir: (_ for _ in ()).throw(
+            RuntimeError("state dir read-only"),
+        ),
+    )
+    with caplog.at_level("INFO"):
+        assert runner.main(["--config", str(tmp_path / "orbi.toml")]) == 0
+    assert "health_pickup_record_failed" in caplog.text
+
+
+def test_tick_failed_claim_of_eligible_ticket_still_alarms_stale_pickup(
+    monkeypatch, patch_seam, tmp_path, caplog,
+):
+    """Issue #2726: an eligible Issue that stays unclaimed because its claim
+    failed still emits stale_pickup and files the deduplicated alert."""
+    import orbi.runner as runner
+
+    _write_config(tmp_path)
+    stale_pickup_state(tmp_path / "orbi")
+    fake = stale_queue_fake(queue=[queue_issue(7)])
+    fake.routes["gh issue list"] = "[]"
+    patch_seam(fake)
+    monkeypatch.setattr(
+        runner, "process_issue",
+        lambda *args, **kwargs: runner.IssueResult("failed", None),
+    )
+    with caplog.at_level("INFO"):
+        assert runner.main(["--config", str(tmp_path / "orbi.toml")]) == 0
+    assert "health_degraded check=stale_pickup" in caplog.text
+    assert len(fake.commands("gh issue create")) == 1
+
+
+def test_tick_unclaimed_eligible_ticket_after_quiet_period_still_alarms(
+    monkeypatch, patch_seam, tmp_path, caplog,
+):
+    """Issue #2726: when the tick picks nothing while an eligible Issue
+    waits, stale_pickup still fires and files the alert Issue."""
+    import orbi.claim as claim
+    import orbi.runner as runner
+
+    _write_config(tmp_path)
+    stale_pickup_state(tmp_path / "orbi")
+    fake = stale_queue_fake(queue=[queue_issue(7)])
+    fake.routes["gh issue list"] = "[]"
+    patch_seam(fake)
+    monkeypatch.setattr(
+        claim, "pick_next_delivery", lambda *args, **kwargs: None,
+    )
+    with caplog.at_level("INFO"):
+        assert runner.main(["--config", str(tmp_path / "orbi.toml")]) == 0
+    assert "health_degraded check=stale_pickup" in caplog.text
+    assert len(fake.commands("gh issue create")) == 1
+
+
+def test_tick_empty_queue_after_quiet_period_logs_queue_empty(
+    patch_seam, tmp_path, caplog,
+):
+    """Issue #2726: an empty queue keeps logging health_check_queue_empty and
+    never files an alert."""
+    import orbi.runner as runner
+
+    _write_config(tmp_path)
+    stale_pickup_state(tmp_path / "orbi")
+    fake = stale_queue_fake(queue=[])
+    fake.routes["gh issue list"] = "[]"
+    patch_seam(fake)
+    with caplog.at_level("INFO"):
+        assert runner.main(["--config", str(tmp_path / "orbi.toml")]) == 0
+    assert "health_check_queue_empty" in caplog.text
+    assert "health_degraded" not in caplog.text
+    assert fake.commands("gh issue create") == []

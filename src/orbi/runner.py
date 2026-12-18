@@ -1953,17 +1953,10 @@ def _preflight(config: config_domain.RunnerConfig) -> None:
         ssh_reachable=transport.get("ssh_reachable", "-"),
         transport_reachable=transport.get("transport_reachable", "-"),
     )
-    # Self-health check: BEFORE any slot or claim the Runner
-    # actively looks for the incident patterns of 2026-09-04 — a service
-    # crash loop (>= 3 crashes in 60 min, the #262 scene), repeated
-    # same-fingerprint run failures on one Issue (>= 3, the #246 scene) and
-    # a stale pickup while the claim would pick a ticket (Issue #2663). It is
-    # a pure bypass: a check failure logs `health_check_failed` and
-    # never fails the delivery, takes no slot and changes no label.
-    try:
-        runner_health.run_health_check(config, run_command=run_command)
-    except Exception:
-        LOGGER.exception("health_check_failed")
+    # The self-health check runs once per tick after the claim decision
+    # (in `main`'s completion path): a stale pickup is judged after the
+    # same tick's claim, so the first ticket after a quiet queue is not
+    # reported stale (Issue #2726). It stays a pure bypass.
 
 
 def log_ready_outside_milestone(
@@ -2059,6 +2052,17 @@ def main(argv: list[str] | None = None) -> int:
     config = _load_valid_config(args.config)
     if config is None:
         return 1
+    # Self-health check: once per tick, after the tick's claim decision
+    # (Issue #2726) — crash loop (#262), repeated same-fingerprint
+    # failures (#246) and stale pickup while an eligible ticket stays
+    # unclaimed (#2663). Pure bypass: a check failure logs
+    # `health_check_failed` and never fails the delivery.
+    def run_health_check_once() -> None:
+        try:
+            runner_health.run_health_check(config, run_command=run_command)
+        except Exception:
+            LOGGER.exception("health_check_failed")
+
     try:
         _preflight(config)
     except gh_rate_limit.GitHubRateLimited:
@@ -2076,7 +2080,9 @@ def main(argv: list[str] | None = None) -> int:
         # No slot means no claim and no delivery: a runner that kept going
         # would work WITHOUT a slot (exceeding `max_concurrency`) and then
         # crash in the `finally` below on `None.release()`.
+        run_health_check_once()
         return 0
+    picked_up = False
     try:
         claim_lock = acquire_claim_lock(config.slot_dir)
         try:
@@ -2317,6 +2323,14 @@ def main(argv: list[str] | None = None) -> int:
             result = process_issue(
                 issue, config, source_repo, repo_policy,
             )
+            # A fresh claim that produced a real delivery outcome was a
+            # successful pickup; reset the stale-pickup clock even if the
+            # dispatch's own record was bypassed (Issue #2726).
+            if result.kind not in (
+                "failed", "claim-yielded", "claim-read-failed",
+                "rate-limited",
+            ):
+                picked_up = True
             # `process_issue` owns task dispatch and reports its outcome;
             # do not repeat task-type predicates here.
             if result.kind not in ("pr", "external-pr"):
@@ -2341,6 +2355,12 @@ def main(argv: list[str] | None = None) -> int:
     except gh_rate_limit.GitHubRateLimited:
         return 0
     finally:
+        if picked_up:
+            try:
+                runner_health.record_pickup(config.repo_dir)
+            except Exception:
+                LOGGER.exception("health_pickup_record_failed")
+        run_health_check_once()
         slot.release()
         # The delivery is over (merged, terminally failed, or the tick
         # found no work): a stop from here on is idle again.
