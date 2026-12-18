@@ -595,6 +595,38 @@ def test_opened_pr_checks_pending_is_waiting(tmp_path, monkeypatch, caplog):
     assert "delivery_ci_pending" in caplog.text
 
 
+def test_refused_pr_check_read_reports_the_resume_selection(
+    tmp_path, monkeypatch, capsys,
+):
+    """Issue #2724: a refused PR check read is not a failed read the
+    answer needs — explain reports the resume scan's selection, resumable."""
+    config = _config(tmp_path)
+    fake = _fake()
+    _issue(fake, (delivery_labels.PR_OPENED_LABEL,))
+    fake.comment(47, _opened_pr_body(), login="maintainer")
+    _add_pr(fake, checks=(CHECK_PENDING,))
+    _install(monkeypatch, fake)
+    assert cli.main([
+        "explain", "47", "--config", str(config.config_path), "--json",
+    ]) == 0
+    document = json.loads(capsys.readouterr().out)
+    assert document["resume"] == {
+        "state": "waiting",
+        "reasons": [{"code": "checks_pending"}],
+        "keep": {"pr_url": PR_URL, "worktree": False},
+    }
+    fake.set_check_read_failure()
+    assert cli.main([
+        "explain", "47", "--config", str(config.config_path), "--json",
+    ]) == 0
+    document = json.loads(capsys.readouterr().out)
+    assert document["resume"] == {
+        "state": "resumable",
+        "reasons": [],
+        "keep": {"pr_url": PR_URL, "worktree": False},
+    }
+
+
 def test_opened_pr_human_review_wait_preview_writes_nothing(
     tmp_path, monkeypatch, caplog,
 ):
