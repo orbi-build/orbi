@@ -489,9 +489,19 @@ def test_release_page_status_commands_use_flags_the_cli_accepts():
     for directory in (DOCS_DIR, DOCS_DIR / "zh"):
         for path in sorted(directory.glob("release-v*.mdx")):
             page = path.read_text(encoding="utf-8")
+            # Descriptions often write the command without code spans
+            # (docs/release-v0.7.8.mdx:3), so the rejected flag is banned
+            # outright, backticked or not.
+            assert "--read-only" not in page, (
+                f"{path} advertises the rejected --read-only flag"
+            )
             for match in re.finditer(r"`(orbi status(?: [^`]*)?)`", page):
                 argv = shlex.split(match.group(1))[1:]
-                assert parser.parse_args(argv).command == "status", (
+                try:
+                    command = parser.parse_args(argv).command
+                except SystemExit as rejected:
+                    command = f"rejected (exit {rejected.code})"
+                assert command == "status", (
                     f"{path} advertises an unsupported status command: "
                     f"{match.group(1)!r}"
                 )
