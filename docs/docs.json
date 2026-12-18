@@ -143,14 +143,15 @@
             "group": "Releases",
             "icon": "tag",
             "pages": [
+              "release-v0.7.93",
               "release-v0.7.92",
               "release-v0.7.91",
-              "release-v0.7.90",
               {
                 "group": "Earlier releases",
                 "icon": "history",
                 "expanded": false,
                 "pages": [
+                  "release-v0.7.90",
                   "release-v0.7.89",
                   "release-v0.7.88",
                   "release-v0.7.87",
@@ -426,14 +427,15 @@
             "group": "发布",
             "icon": "tag",
             "pages": [
+              "zh/release-v0.7.93",
               "zh/release-v0.7.92",
               "zh/release-v0.7.91",
-              "zh/release-v0.7.90",
               {
                 "group": "历史版本",
                 "icon": "history",
                 "expanded": false,
                 "pages": [
+                  "zh/release-v0.7.90",
                   "zh/release-v0.7.89",
                   "zh/release-v0.7.88",
                   "zh/release-v0.7.87",
