@@ -26,9 +26,9 @@ from pathlib import Path
 import pytest
 import dataclasses
 
-from orbi import claim, gitops, runner, run_state, worktree_retention
+from orbi import claim, gh_rate_limit, gitops, runner, run_state, worktree_retention
 from orbi.delivery_scene import RunContext
-from tests.fakes.github import FakeGh
+from tests.fakes.github import FakeGh, command_is, install_run_command
 import orbi.journal as journal
 from orbi.delivery_labels import (
     BLOCKED_LABEL,
@@ -387,6 +387,91 @@ def test_same_issue_number_in_two_source_repos_is_not_crossed(
     runner.reclaim_released_worktrees(config, now=NOW)
     assert str(closed_one) not in _registered(repo)
     assert str(open_two) in _registered(repo)
+
+
+def _rate_limited_closed_read(real_run, refused: list, reset_calls: list):
+    def run(command, **kwargs):
+        if command_is(command, "gh", "issue", "list"):
+            refused.append(list(command))
+            raise subprocess.CalledProcessError(
+                1, command,
+                stderr="GraphQL: API rate limit already exceeded for user ID 1.",
+            )
+        if command_is(command, "gh", "api", "rate_limit"):
+            reset_calls.append(list(command))
+            return json.dumps({"resources": {"core": {"reset": 1900000000}}})
+        return real_run(command, **kwargs)
+    return run
+
+
+def test_primary_rate_limit_on_the_closed_issue_read_propagates(
+    tmp_path, monkeypatch,
+):
+    """Issue #2717: the reclamation read is a preflight cleanup read; its
+    primary-limit refusal stops the tick instead of warning and returning."""
+    repo = _git_repo(tmp_path / "repo")
+    worktree = _register(repo, "orbi-owner-repo-issue-9-abcd1234")
+    real_run = seam.run_command
+    refused: list = []
+    reset_calls: list = []
+    install_run_command(
+        monkeypatch, _rate_limited_closed_read(real_run, refused, reset_calls),
+    )
+    with pytest.raises(gh_rate_limit.GitHubRateLimited) as caught:
+        runner.reclaim_released_worktrees(_config(repo), now=NOW)
+    assert len(refused) == 1, refused
+    assert reset_calls == [["gh", "api", "rate_limit"]]
+    assert caught.value.reset == 1900000000
+    assert str(worktree) in _registered(repo)
+
+
+def test_preflight_lets_a_worktree_reclaim_primary_limit_reach_the_tick(
+    tmp_path, monkeypatch,
+):
+    """Issue #2717: the preflight caller does not swallow the dedicated
+    failure after the reclamation re-raises it."""
+    repo = _git_repo(tmp_path / "repo")
+    worktree = _register(repo, "orbi-owner-repo-issue-9-abcd1234")
+    real_run = seam.run_command
+    refused: list = []
+    reset_calls: list = []
+    install_run_command(
+        monkeypatch, _rate_limited_closed_read(real_run, refused, reset_calls),
+    )
+    with pytest.raises(gh_rate_limit.GitHubRateLimited):
+        runner._preflight(_preflight_config(repo))
+    assert len(refused) == 1, refused
+    assert str(worktree) in _registered(repo)
+
+
+def test_main_ends_cleanly_when_preflight_worktree_read_is_rate_limited(
+    tmp_path, monkeypatch, caplog,
+):
+    """Issue #2717: the real tick exits 0 on a preflight cleanup refusal,
+    leaving the worktree and every Issue untouched."""
+    repo = _git_repo(tmp_path / "repo")
+    worktree = _register(repo, "orbi-owner-repo-issue-9-abcd1234")
+    prompts = tmp_path / "prompts"
+    prompts.mkdir()
+    for name in ("prompt.md", "prompt_review.md"):
+        (prompts / name).write_text("prompt", encoding="utf-8")
+    config = tmp_path / "orbi.toml"
+    config.write_text(
+        f'source_repos = ["owner/repo"]\nrepo_dir = "{repo}"\n'
+        f'deploy_home = "{tmp_path}"\n',
+        encoding="utf-8",
+    )
+    real_run = seam.run_command
+    refused: list = []
+    reset_calls: list = []
+    install_run_command(
+        monkeypatch, _rate_limited_closed_read(real_run, refused, reset_calls),
+    )
+    with caplog.at_level(logging.WARNING, logger=LOGGER_NAME):
+        assert runner.main(["--config", str(config)]) == 0
+    assert len(refused) == 1, refused
+    assert str(worktree) in _registered(repo)
+    assert "github_rate_limited" in caplog.text
 
 
 def test_read_failure_removes_nothing_and_warns(tmp_path, monkeypatch, caplog):

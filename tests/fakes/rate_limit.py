@@ -103,6 +103,30 @@ def bind_implementation_rate_limit(
     )
 
 
+def bind_preclaim_sweep_rate_limit(monkeypatch, sweep: str) -> None:
+    """Make one pre-claim sweep raise the dedicated primary-limit failure.
+
+    Issue #2717: every sweep runs as a bypass, so the dedicated failure must
+    escape its enclosing catch instead of starting the next sweep's reads.
+    """
+    from orbi import base_ci_fix, check_permission, milestone, stopped_scans
+
+    targets = {
+        "epic": (claim, "reconcile_open_epics"),
+        "milestone": (milestone, "reconcile_release_milestones"),
+        "orphan": (claim, "reconcile_orphan_prs"),
+        "check_permission": (check_permission, "recover"),
+        "base_ci": (base_ci_fix, "recover"),
+        "stopped": (stopped_scans, "run"),
+    }
+    module, name = targets[sweep]
+
+    def raise_rate_limit(*args, **kwargs):
+        raise github_rate_limited()
+
+    monkeypatch.setattr(module, name, raise_rate_limit)
+
+
 def bind_tick_rate_limit(monkeypatch, *, phase: str) -> None:
     """Make the runner tick hit the limit in `preflight` or its claim scan."""
     if phase == "preflight":

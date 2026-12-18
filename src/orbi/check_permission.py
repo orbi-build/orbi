@@ -44,7 +44,8 @@ import re
 import subprocess
 
 from orbi import (
-    blocked_scan, failure, gh_response, language, state_block, user_summary,
+    blocked_scan, delivery_labels, failure, gh_rate_limit, gh_response,
+    language, state_block, user_summary,
 )
 from orbi.blocked_comment import post_blocked_comment
 from orbi.comment_kind import (
@@ -52,11 +53,8 @@ from orbi.comment_kind import (
     parse_versioned_block,
 )
 from orbi.comment_rest_id import rest_comment_id
-from orbi import delivery_labels
 from orbi.comment_write import update_issue_comment
-from orbi.github import (
-    apply_label_patch, issue_labels, pr_number, run_gh_read_command,
-)
+from orbi.github import apply_label_patch, issue_labels, pr_number, run_gh_read_command
 from orbi.github_feedback import pr_delivery_rollup
 from orbi.journal import LOGGER, event
 from orbi.progress import run_marker
@@ -411,6 +409,8 @@ def recover(repo: str) -> list[int]:
         pr_url = f"https://github.com/{repo}/pull/{record.pr}"
         try:
             pr_delivery_rollup(pr_url, repo)
+        except gh_rate_limit.GitHubRateLimited:
+            raise
         except Exception as exc:
             if is_missing_permission(exc):
                 continue

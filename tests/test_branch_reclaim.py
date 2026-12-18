@@ -23,9 +23,11 @@ import pytest
 from orbi import branch_reclaim
 from orbi import claim
 from orbi import config as config_domain
+from orbi import gh_rate_limit
 from orbi import github
 from orbi import runner
 from seam import seam
+from tests.fakes.github import install_absent_repo_policy, install_run_command
 
 LOGGER_NAME = "orbi.bootstrap"
 
@@ -238,6 +240,79 @@ def test_single_delete_failure_warns_and_continues(monkeypatch, caplog):
 
 
 # --- Failure and edge paths -------------------------------------------------
+
+def _rate_limited_pr_read(remote: FakeRemote, refused: list,
+                           reset_calls: list):
+    def run(command, **kwargs):
+        if _starts_with(command, ["gh", "pr", "list"]):
+            refused.append(list(command))
+            raise subprocess.CalledProcessError(
+                1, command,
+                stderr="GraphQL: API rate limit already exceeded for user ID 1.",
+            )
+        if _starts_with(command, ["gh", "api", "rate_limit"]):
+            reset_calls.append(list(command))
+            return json.dumps({"resources": {"core": {"reset": 1900000000}}})
+        return remote(command, **kwargs)
+    return run
+
+
+def test_primary_rate_limit_on_the_merged_pr_read_propagates(
+    monkeypatch, tmp_path,
+):
+    """Issue #2717: the branch reclamation's merged-PR read is a preflight
+    cleanup read; its primary-limit refusal stops the tick."""
+    remote = FakeRemote({"orbi/owner-repo-issue-1": "a"}, [])
+    refused: list = []
+    reset_calls: list = []
+    install_run_command(
+        monkeypatch, _rate_limited_pr_read(remote, refused, reset_calls),
+    )
+    with pytest.raises(gh_rate_limit.GitHubRateLimited) as caught:
+        _reclaim(_config(tmp_path))
+    assert len(refused) == 1, refused
+    assert reset_calls == [["gh", "api", "rate_limit"]]
+    assert caught.value.reset == 1900000000
+    assert remote.deleted_branches() == []
+
+
+def test_ordinary_merged_pr_read_failure_still_warns_and_skips(
+    monkeypatch, caplog,
+):
+    """Issue #2717 control: an ordinary failure keeps the bypass warning
+    and deletes nothing."""
+    remote = FakeRemote({"orbi/owner-repo-issue-1": "a"}, [])
+
+    def run(command, **kwargs):
+        if _starts_with(command, ["gh", "pr", "list"]):
+            raise RuntimeError("gh is down")
+        return remote(command, **kwargs)
+
+    install_run_command(monkeypatch, run)
+    with caplog.at_level(logging.WARNING, logger=LOGGER_NAME):
+        _reclaim(_config())
+    assert "branch_reclaim_failed" in caplog.text
+    assert "gh is down" in caplog.text
+    assert remote.deleted_branches() == []
+
+
+def test_preflight_lets_a_branch_reclaim_primary_limit_reach_the_tick(
+    monkeypatch, tmp_path,
+):
+    """Issue #2717: the preflight caller re-raises the dedicated failure
+    from the branch reclamation."""
+    remote = FakeRemote({"orbi/owner-repo-issue-1": "a"}, [])
+    refused: list = []
+    reset_calls: list = []
+    install_run_command(
+        monkeypatch, _rate_limited_pr_read(remote, refused, reset_calls),
+    )
+    install_absent_repo_policy(monkeypatch)
+    with pytest.raises(gh_rate_limit.GitHubRateLimited):
+        runner._preflight(_config(tmp_path))
+    assert len(refused) == 1, refused
+    assert remote.deleted_branches() == []
+
 
 def test_read_failure_deletes_nothing_and_warns(monkeypatch, caplog):
     """A read failure (ls-remote or gh) deletes NOTHING and the tick
