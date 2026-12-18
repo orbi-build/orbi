@@ -99,6 +99,27 @@ newly added ticket belongs in the next milestone.
 - One Issue is **one runtime outcome**, in one of two shapes: a **fix** (when X, should Y, actually Z) or a **change** (when X, the user should be able to Y; today they cannot because Z) — one observable behavior, a handful of related files, tests included.
 - Open the Issue once the root cause is pinned.
 
+## Writing requirements
+
+When a ticket asks the system to change a state stored as a set of delivery
+labels, the ticket must state in its own text how that state is written:
+
+- **One whole-set write through the one transition table.** The change is one
+  whole-set write driven by an explicit event through the repository's single
+  transition table — the one entry point that maps an explicit event to the
+  resulting label set. The item ends on exactly the single target stage label
+  and every stale stage label of that set is cleared in that one write; no
+  label-by-label add/remove sequence is acceptable.
+- **End on the newly added state label last.** Every transition ends on the new
+  state label it adds last. No transition may write a state label it removes
+  later in the same tick — no add-then-remove pairs, resume backfills included.
+  Every explicitly allowed exception must be listed in the ticket together with
+  its reason.
+
+This applies to every ticket of that class, whatever label, event, file or
+command it names: the ticket carries the rule in its own text rather than
+leaving the write implicit.
+
 ## Outbound links carry their origin
 
 Every link to `orbi.build` that leaves this project — README, docs pages,
