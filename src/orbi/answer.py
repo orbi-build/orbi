@@ -87,6 +87,7 @@ from orbi.journal import event, run_command
 from orbi.progress import run_marker
 from orbi.question import QuestionError
 from orbi.ticket_command import (
+    NO_OP,
     CommandSpec,
     TicketCommandError,
     _post_command_receipt,
@@ -437,7 +438,7 @@ def _answer_apply(
     answer_problem: object = None,
     answer_stage: object = None, dispatch_label: str | None = None,
     language_code: str = language.DEFAULT_LANGUAGE, **_context: object,
-) -> None:
+) -> object:
     """Carry the answer out and post its ONE receipt (idempotent)."""
     dispatch_label = delivery_labels.queue_label(dispatch_label)
     comments = list(comments or [])
@@ -458,7 +459,7 @@ def _answer_apply(
         if decision.action == question.ACTION_CLOSE_ALL:
             run_step("close the Issue",
                      lambda: close_issue(issue_number, repo=repo))
-        return
+        return NO_OP
     issue = run_step(
         "read the ticket",
         lambda: issue_view(issue_number, ISSUE_FIELDS, repo=repo),
