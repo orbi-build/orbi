@@ -480,6 +480,15 @@ def test_docs_files_are_not_release_pages_with_unparseable_names():
             assert RELEASE_SLUG_PATTERN.fullmatch(path.stem), path
 
 
+def status_command_outcome(parser, command: str) -> str:
+    """Parse a documented `orbi status ...` command through the real CLI
+    parser: its resolved command, or the rejection exit code."""
+    try:
+        return parser.parse_args(shlex.split(command)[1:]).command
+    except SystemExit as rejected:
+        return f"rejected (exit {rejected.code})"
+
+
 def test_release_page_status_commands_use_flags_the_cli_accepts():
     """Issue #2720: release pages must not advertise flags the real status
     parser rejects (`orbi status --json --read-only` shipped on v0.7.91)."""
@@ -496,15 +505,12 @@ def test_release_page_status_commands_use_flags_the_cli_accepts():
                 f"{path} advertises the rejected --read-only flag"
             )
             for match in re.finditer(r"`(orbi status(?: [^`]*)?)`", page):
-                argv = shlex.split(match.group(1))[1:]
-                try:
-                    command = parser.parse_args(argv).command
-                except SystemExit as rejected:
-                    command = f"rejected (exit {rejected.code})"
-                assert command == "status", (
+                outcome = status_command_outcome(parser, match.group(1))
+                assert outcome == "status", (
                     f"{path} advertises an unsupported status command: "
-                    f"{match.group(1)!r}"
+                    f"{match.group(1)!r} ({outcome})"
                 )
-    with pytest.raises(SystemExit) as rejected:
-        parser.parse_args(["status", "--json", "--read-only"])
-    assert rejected.value.code == 2
+    assert (
+        status_command_outcome(parser, "orbi status --json --read-only")
+        == "rejected (exit 2)"
+    )
