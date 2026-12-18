@@ -1953,17 +1953,10 @@ def _preflight(config: config_domain.RunnerConfig) -> None:
         ssh_reachable=transport.get("ssh_reachable", "-"),
         transport_reachable=transport.get("transport_reachable", "-"),
     )
-    # Self-health check: BEFORE any slot or claim the Runner
-    # actively looks for the incident patterns of 2026-09-04 — a service
-    # crash loop (>= 3 crashes in 60 min, the #262 scene), repeated
-    # same-fingerprint run failures on one Issue (>= 3, the #246 scene) and
-    # a stale pickup while the claim would pick a ticket (Issue #2663). It is
-    # a pure bypass: a check failure logs `health_check_failed` and
-    # never fails the delivery, takes no slot and changes no label.
-    try:
-        runner_health.run_health_check(config, run_command=run_command)
-    except Exception:
-        LOGGER.exception("health_check_failed")
+    # The self-health check runs once per tick after the claim decision
+    # (in `main`'s completion path): a stale pickup is judged after the
+    # same tick's claim, so the first ticket after a quiet queue is not
+    # reported stale (Issue #2726). It stays a pure bypass.
 
 
 def log_ready_outside_milestone(
@@ -2073,10 +2066,9 @@ def main(argv: list[str] | None = None) -> int:
             "capacity_full", max_concurrency=config.max_concurrency,
             slot_dir=config.slot_dir,
         )
-        # No slot means no claim and no delivery: a runner that kept going
-        # would work WITHOUT a slot (exceeding `max_concurrency`) and then
-        # crash in the `finally` below on `None.release()`.
+        runner_health.run_tick_health_check(config, picked_up=False, run_command=run_command)
         return 0
+    picked_up = False
     try:
         claim_lock = acquire_claim_lock(config.slot_dir)
         try:
@@ -2317,6 +2309,7 @@ def main(argv: list[str] | None = None) -> int:
             result = process_issue(
                 issue, config, source_repo, repo_policy,
             )
+            picked_up = runner_health.tick_pickup_recorded(result.kind)
             # `process_issue` owns task dispatch and reports its outcome;
             # do not repeat task-type predicates here.
             if result.kind not in ("pr", "external-pr"):
@@ -2341,6 +2334,7 @@ def main(argv: list[str] | None = None) -> int:
     except gh_rate_limit.GitHubRateLimited:
         return 0
     finally:
+        runner_health.run_tick_health_check(config, picked_up=picked_up, run_command=run_command)
         slot.release()
         # The delivery is over (merged, terminally failed, or the tick
         # found no work): a stop from here on is idle again.
