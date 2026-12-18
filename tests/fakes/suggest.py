@@ -10,7 +10,9 @@ seams are installed the same way (``tests/fakes/draft.py``).
 from __future__ import annotations
 
 import contextlib
+import io
 import subprocess
+import sys
 from pathlib import Path
 
 from seam import seam
@@ -19,6 +21,16 @@ from seam import seam
 def stub_stream_pi(monkeypatch, answer) -> None:
     """Answer every `orbi suggest` Pi session through `answer`."""
     monkeypatch.setattr(seam, "stream_pi", answer)
+
+
+def stub_eof_stdin(monkeypatch, stdout) -> None:
+    """An input stream at end of file (Ctrl-D): `input()` raises EOFError.
+
+    `input()` writes the prompt to `stdout`, so the test can assert the
+    operator saw the question (Issue #2738).
+    """
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    monkeypatch.setattr(sys, "stdout", stdout)
 
 
 class GhRecorder:

@@ -137,6 +137,16 @@ _ASK_YES = frozenset({"", "y", "yes"})
 # empty answer (Enter, the shown default) therefore skips, never reaches
 # GitHub.
 _CONFIRM_YES = frozenset({"y", "yes"})
+
+
+def _read_answer(prompt: str, ask: Callable[[str], str] | None) -> str | None:
+    """One prompt answer; EOF returns None (declined, not `""`, Issue #2738)."""
+    try:
+        return (ask or input)(prompt)
+    except EOFError:
+        return None
+
+
 # The `--locale` language sentence appended to BOTH prompts (Issue
 # #1620): the caller's page language, never a detection. `--locale` is
 # absent by default, and then both prompts are byte-for-byte what they
@@ -840,7 +850,8 @@ def _interactive(config: RunnerConfig, repo: str, document: dict,
             prompt = f"Label #{item['issue']} {dispatch_label}? [y/N] "
         else:
             prompt = f"File this Issue as {dispatch_label}? [y/N] "
-        if ask(prompt).strip().lower() not in _CONFIRM_YES:
+        answer = _read_answer(prompt, ask)
+        if answer is None or answer.strip().lower() not in _CONFIRM_YES:
             continue
         if item["kind"] == "existing":
             apply_label_patch(item["issue"], repo=repo, event=delivery_labels.EVENT_QUEUE, ready_label=dispatch_label)
@@ -975,10 +986,10 @@ def offer_setup_suggest(config: RunnerConfig, result: object, *,
     except subprocess.CalledProcessError as exc:
         _log_failure(repo, exc)
         return json_output_shared.fail("suggest", exc)
-    answer = (ask or input)(
-        f"Scan {repo} and suggest three Issues to deliver? [Y/n] "
+    answer = _read_answer(
+        f"Scan {repo} and suggest three Issues to deliver? [Y/n] ", ask,
     )
-    if answer.strip().lower() not in _ASK_YES:
+    if answer is None or answer.strip().lower() not in _ASK_YES:
         return 0
     return run_suggest(
         config, repo, json_output=False, dispatch_issue=dispatch_issue,
