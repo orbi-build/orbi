@@ -601,7 +601,7 @@ def _delivery_checklist(
 
 def publish_human_review_checklist(
     worktree: Path, config: config_domain.RunnerConfig, *, run_id: str,
-    pr_url: str, repo: str, issue: int, rollup: list | None, title: str | None = None, publish: bool = True,
+    pr_url: str, repo: str, issue: int, rollup: list | None, title: str | None = None, publish: bool = True, comments: list[dict] | None = None,
 ) -> bool:
     """Put this run's acceptance checklist on the Issue, exactly once.
 
@@ -612,7 +612,7 @@ def publish_human_review_checklist(
     body), present appends nothing, a failed read journals
     `human_review_checklist_failed` and posts nothing (never a duplicate
     on an unknown outcome, #2338; the #2336 repair). Returns whether a
-    person must confirm, unchanged by a failed write. `publish=False` is the read-only preview (`orbi explain`, Issue #2691).
+    person must confirm, unchanged by a failed write. `publish=False` is the read-only preview (`orbi explain`, Issue #2691). `comments` is the complete history a scan already read (Issue #2725).
     """
     checklist = _delivery_checklist(worktree, config, rollup=rollup, pr_url=pr_url)
     if not publish: return bool(checklist["column2"])
@@ -623,8 +623,8 @@ def publish_human_review_checklist(
     )
     marker = run_marker(run_id)
     try:
-        bodies = [str(c.get("body") or "") for c in github.issue_comments(
-            issue, repo=repo)]
+        bodies = [str(c.get("body") or "") for c in (
+            comments if comments is not None else github.issue_comments(issue, repo=repo))]
         if not any(marker in posted and human_review.CHECKLIST_MARKER in posted
                    for posted in bodies):
             comment_write.comment_issue(issue, repo=repo, body=body)

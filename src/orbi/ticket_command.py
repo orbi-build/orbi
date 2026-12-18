@@ -719,6 +719,7 @@ def execute_command(
 
 def process_commands(
     repo: str, issue_number: int, commands: Iterable[CommandSpec],
+    comment_cache: dict[int, list[dict]] | None = None,
     **context: object,
 ) -> None:
     """Evaluate a pending ticket's comments and run the winning command.
@@ -726,9 +727,13 @@ def process_commands(
     The comment-scan entry: each spec in ``commands`` is run through
     `execute_command` over the SAME comments read, so its rejections get
     one receipt each and its winning occurrence reaches ``apply`` only
-    through the one execution path.
+    through the one execution path. `comment_cache` records this scan's
+    one complete read per Issue for a later step of the same scan (Issue
+    #2725).
     """
     comments = issue_comments(issue_number, repo=repo)
+    if comment_cache is not None:
+        comment_cache[issue_number] = comments
     for spec in commands:
         execute_command(
             repo, issue_number, spec, comments=comments, **context,
@@ -737,7 +742,8 @@ def process_commands(
 
 def process_labeled_commands(
     repo: str, label: str, *, commands: Iterable[CommandSpec],
-    limit: int = 200, **context: object,
+    limit: int = 200, comment_cache: dict[int, list[dict]] | None = None,
+    **context: object,
 ) -> None:
     """Run ``commands`` on every open ticket carrying ``label``.
 
@@ -757,4 +763,7 @@ def process_labeled_commands(
     for issue in list_issues(
         repo, state="open", label=label, json_fields="number", limit=limit,
     ):
-        process_commands(repo, int(issue["number"]), specs, **context)
+        process_commands(
+            repo, int(issue["number"]), specs,
+            comment_cache=comment_cache, **context,
+        )
