@@ -6,6 +6,7 @@ These tests compare those sources instead of freezing a release snapshot.
 """
 import json
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -477,3 +478,23 @@ def test_docs_files_are_not_release_pages_with_unparseable_names():
             assert RELEASE_SLUG_PATTERN.fullmatch(path.stem), path
         if path.parent == DOCS_DIR / "zh" and path.name.startswith("release-"):
             assert RELEASE_SLUG_PATTERN.fullmatch(path.stem), path
+
+
+def test_release_page_status_commands_use_flags_the_cli_accepts():
+    """Issue #2720: release pages must not advertise flags the real status
+    parser rejects (`orbi status --json --read-only` shipped on v0.7.91)."""
+    from orbi.cli_parser import build_parser
+
+    parser = build_parser("test")
+    for directory in (DOCS_DIR, DOCS_DIR / "zh"):
+        for path in sorted(directory.glob("release-v*.mdx")):
+            page = path.read_text(encoding="utf-8")
+            for match in re.finditer(r"`(orbi status(?: [^`]*)?)`", page):
+                argv = shlex.split(match.group(1))[1:]
+                assert parser.parse_args(argv).command == "status", (
+                    f"{path} advertises an unsupported status command: "
+                    f"{match.group(1)!r}"
+                )
+    with pytest.raises(SystemExit) as rejected:
+        parser.parse_args(["status", "--json", "--read-only"])
+    assert rejected.value.code == 2
