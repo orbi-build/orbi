@@ -1,0 +1,56 @@
+---
+title: "v0.7.92 release (latest)"
+description: "Orbi v0.7.92 release notes: Writing requirements: a requirement that can write the same keyed item more than once must say which and 10 more changes."
+---
+
+`v0.7.92` was published 2026-12-18T09:41:23Z as the GitHub Release [v0.7.92](https://github.com/orbi-build/orbi/releases/tag/v0.7.92) (release task: Issue #2722).
+
+## Tag state (verified against origin)
+
+| Ref | Object | Points at |
+|---|---|---|
+| `v0.7.92` | annotated tag `194cd2265519882ed464c743414c868e412c7c40` | commit `0373896dba8fff5e5ae781023e3adf9f30e9ecfd` |
+
+## Release notes
+
+## Changelog
+
+### Features
+
+- Writing requirements: a requirement that can write the same keyed item more than once must say which write wins ([Issue #2667](https://github.com/orbi-build/orbi/issues/2667); [PR #2729](https://github.com/orbi-build/orbi/pull/2729))
+- Pre-claim sweeps keep reading GitHub after a primary rate-limit refusal in the same tick ([Issue #2717](https://github.com/orbi-build/orbi/issues/2717); [PR #2727](https://github.com/orbi-build/orbi/pull/2727))
+- A headerless GraphQL rate-limit refusal reports the REST core reset time ([Issue #2718](https://github.com/orbi-build/orbi/issues/2718); [PR #2730](https://github.com/orbi-build/orbi/pull/2730))
+- Orbi v0.7.91 release notes advertise an unsupported status flag ([Issue #2720](https://github.com/orbi-build/orbi/issues/2720); [PR #2732](https://github.com/orbi-build/orbi/pull/2732))
+- orbi status links an active delivery to the REST endpoint instead of the Issue page ([Issue #2723](https://github.com/orbi-build/orbi/issues/2723); [PR #2734](https://github.com/orbi-build/orbi/pull/2734))
+- Human-review wait reads each Issue's comments once per scan ([Issue #2725](https://github.com/orbi-build/orbi/issues/2725); [PR #2736](https://github.com/orbi-build/orbi/pull/2736))
+
+### Reliability and recovery
+
+- Writing requirements: require every ticket that changes a label set to name its one whole-set write through the transition table and the exact state it ends on ([Issue #2666](https://github.com/orbi-build/orbi/issues/2666); [PR #2728](https://github.com/orbi-build/orbi/pull/2728))
+- Explain contract: a refused PR check read reports the resume scan's selection instead of explain_failed ([Issue #2724](https://github.com/orbi-build/orbi/issues/2724); [PR #2735](https://github.com/orbi-build/orbi/pull/2735))
+- stale_pickup alarms when the first ticket after a quiet period is claimed in the same tick ([Issue #2726](https://github.com/orbi-build/orbi/issues/2726); [PR #2737](https://github.com/orbi-build/orbi/pull/2737))
+
+### Deployment and operations
+
+- Resolve the installed deployment for read-only commands when exactly one repo_dir matches the current Git checkout ([Issue #2721](https://github.com/orbi-build/orbi/issues/2721); [PR #2733](https://github.com/orbi-build/orbi/pull/2733))
+
+### Observability
+
+- The journal reports an answer as applied again when a scan only finds its receipt ([Issue #2719](https://github.com/orbi-build/orbi/issues/2719); [PR #2731](https://github.com/orbi-build/orbi/pull/2731))
+
+## Contributors
+
+<a href="https://github.com/orbi-build"><img src="https://avatars.githubusercontent.com/in/4897724?v=4&s=48" width="32" height="32" alt="orbi-build" /></a>
+
+- tag: `v0.7.92`
+- release commit: `0373896dba8fff5e5ae781023e3adf9f30e9ecfd`
+- release task: Issue #2722
+
+## Tests
+
+- release tests gated by GitHub Actions CI on the release commit 0373896dba8fff5e5ae781023e3adf9f30e9ecfd (the #268 CI-wait gate; no local test execution)
+
+
+Released by [Orbi](https://orbi.build/?ref=prfoot-orbi-build)
+
+[![Download Orbi](https://a.fsdn.com/con/app/sf-download-button)](https://sourceforge.net/projects/orbi/files/v0.7.92/v0.7.92%20source%20code.zip/download)
