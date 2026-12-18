@@ -270,6 +270,83 @@ def test_the_receipt_is_the_counter_and_a_second_tick_does_nothing(
     assert len(successes(gh)) == 1
 
 
+def test_three_scans_of_the_same_answer_count_one_applied_event(
+    monkeypatch, caplog,
+):
+    """Issue #2719: a scan that finds the answer's receipt is a no-op and
+    emits no applied event; only the first scan applied the answer."""
+    gh = _gh(monkeypatch)
+    stopped_ticket(gh, labels=(PR_OPENED_LABEL,))
+    post(gh, value="Add the assumption")
+
+    with caplog.at_level("INFO"):
+        for _ in range(3):
+            stopped_scans.run(REPO, language_code="en")
+
+    assert gh.issues[TICKET]["body"].count(CRITERION) == 1
+    assert len(successes(gh)) == 1
+    applied = [
+        record for record in caplog.records
+        if "answer_command_applied" in record.getMessage()
+    ]
+    assert len(applied) == 1
+
+
+def test_a_later_distinct_answer_is_applied_with_its_own_event(
+    monkeypatch, caplog,
+):
+    """Issue #2719: the no-op receipt path must not swallow a newer answer
+    that replaces the earlier one on the same question."""
+    gh = _gh(monkeypatch)
+    stopped_ticket(gh, TWO_WAYS, labels=(PR_OPENED_LABEL,))
+    post(gh, value="Add the assumption")
+
+    with caplog.at_level("INFO"):
+        stopped_scans.run(REPO, language_code="en")
+        post(gh, value=SECOND_LABEL)
+        stopped_scans.run(REPO, language_code="en")
+
+    body = gh.issues[TICKET]["body"]
+    assert body.count(APPENDED_MARKER) == 1
+    assert f"- {SECOND_CRITERION}" in body
+    assert CRITERION not in body
+    assert len(successes(gh)) == 2
+    applied = [
+        record for record in caplog.records
+        if "answer_command_applied" in record.getMessage()
+    ]
+    assert len(applied) == 2
+
+
+def test_a_refused_write_emits_no_applied_event_and_names_the_failed_step(
+    monkeypatch, tmp_path, caplog,
+):
+    """Issue #2719: a refused step keeps its failed receipt and event, and
+    never reports the answer as applied."""
+    gh = _gh(monkeypatch)
+    stopped_ticket(gh, EXTERNAL_ONLY)
+    post(gh, value="Close the external PR")
+
+    with caplog.at_level("INFO"):
+        tick(monkeypatch, tmp_path, gh)
+
+    failures = [
+        body for body in bodies(gh) if "orbi-answer-command-failed" in body
+    ]
+    assert len(failures) == 1
+    assert "close the pull request" in failures[0]
+    assert "names no pull request" in failures[0]
+    assert gh.issues[TICKET]["state"] == "open"
+    assert [
+        record for record in caplog.records
+        if "answer_command_applied" in record.getMessage()
+    ] == []
+    assert [
+        record for record in caplog.records
+        if "answer_command_failed" in record.getMessage()
+    ]
+
+
 # --------------------------------------------------------------------------
 # Issue #2338: a failed confirmation read is never a verified absence
 # --------------------------------------------------------------------------

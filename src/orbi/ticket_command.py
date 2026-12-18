@@ -151,6 +151,12 @@ PERMISSION_LEVELS: dict[str, frozenset[str]] = {
 }
 
 
+# The handler result that says the command found its own success receipt and
+# changed nothing: the dispatcher reports a no-op and emits no applied event
+# (Issue #2719).
+NO_OP = object()
+
+
 @dataclass(frozen=True)
 class CommandSpec:
     """One in-ticket command: its spelling, its permission and its callbacks.
@@ -165,7 +171,8 @@ class CommandSpec:
     ``validate(argument, **context)`` is the command's own business rule: it
     returns a readable rejection reason, or ``None`` when the argument is
     accepted. ``apply(argument, **context)`` performs the command and raises
-    `TicketCommandError` naming the failed step. ``usage`` /
+    `TicketCommandError` naming the failed step; it returns `NO_OP` when the
+    command found its own success receipt and changed nothing. ``usage`` /
     ``description`` are the help reference the docs binding test pins.
     """
 
@@ -174,7 +181,7 @@ class CommandSpec:
     arity: int
     permission: str
     validate: Callable[..., str | None]
-    apply: Callable[..., None]
+    apply: Callable[..., object]
     usage: str
     description: str
     # The argument's human label is a message-catalog key (Issue #1704),
@@ -620,11 +627,14 @@ class CommandOutcome:
     ``applied`` is the result; ``receipt`` is the readable comment the run
     left on the ticket — the rejection reason or the failed step — or
     ``None`` when the command applied (its own success reply is the
-    receipt). The CLI entry prints the receipt and exits non-zero.
+    receipt). ``no_op`` is True when the handler found its success receipt
+    already on the ticket and changed nothing (Issue #2719). The CLI entry
+    prints the receipt and exits non-zero.
     """
 
     applied: bool
     receipt: str | None = None
+    no_op: bool = False
 
 
 def execute_command(
@@ -678,7 +688,7 @@ def execute_command(
         # The winning occurrence travels with the command: a handler
         # that must run at most once per occurrence keys its own receipt
         # on it (Issue #1825).
-        spec.apply(
+        result = spec.apply(
             argument, repo=repo, issue_number=issue_number,
             command_comment=comment, comments=comments, **context,
         )
@@ -698,6 +708,8 @@ def execute_command(
             **{spec.name: argument}, step=exc.step, reason=exc.reason,
         )
         return CommandOutcome(applied=False, receipt=receipt)
+    if result is NO_OP:
+        return CommandOutcome(applied=False, no_op=True)
     event(
         f"{spec.name}_command_applied", repo=repo,
         **{spec.name: argument}, issue=f"#{issue_number}",
