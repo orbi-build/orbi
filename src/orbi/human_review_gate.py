@@ -55,6 +55,7 @@ def holds(
     config: "RunnerConfig | None", source_repo: str, number: int,
     run_id: str, labels, *, pr_url: str, title: str | None,
     rollup: list | None, publish: bool = True,
+    comments: list[dict] | None = None,
 ) -> bool:
     """Whether the human acceptance gate holds this delivery (ONE decision).
 
@@ -85,6 +86,7 @@ def holds(
     return merge_exec.publish_human_review_checklist(
         worktree, config, run_id=run_id, pr_url=pr_url, repo=source_repo,
         issue=number, title=title, rollup=rollup, publish=publish,
+        comments=comments,
     )
 
 
@@ -111,7 +113,7 @@ def _repository_config(
 
 def wait_holds(
     config: "RunnerConfig | None", source_repo: str, issue: dict, found,
-    *, publish: bool = True,
+    *, publish: bool = True, comments: list[dict] | None = None,
 ) -> bool:
     """Whether the human acceptance gate holds this opened-PR candidate.
 
@@ -137,11 +139,13 @@ def wait_holds(
         config, source_repo, number, found.parsed.run_id,
         label_name_set(issue), pr_url=found.parsed.pr_url,
         title=issue.get("title"), rollup=rollup, publish=publish,
+        comments=comments,
     )
 
 
 def skip(
     config: "RunnerConfig | None", source_repo: str, issue: dict, found,
+    *, comments: list[dict] | None = None,
 ) -> bool:
     """Whether the opened-PR scan must skip this candidate as a known wait.
 
@@ -158,7 +162,8 @@ def skip(
     would use (see `_repository_config`). An unreadable policy is not a
     known wait either — the candidate proceeds and the dispatch blocks it.
     """
-    if not wait_holds(config, source_repo, issue, found):
+    if not wait_holds(
+            config, source_repo, issue, found, comments=comments):
         return False
     event("claim_yield", issue=int(issue["number"]),
           reason="scene_human_review_wait")

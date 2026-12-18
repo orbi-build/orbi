@@ -219,7 +219,7 @@ def opened_pr_candidate(
     issue: dict, *, repo: str, repo_dir: Path | None, hooks,
     language_code: str, ready_label: str | None,
     status_url: str | None, review_waiting: list[dict] | None,
-    config,
+    config, comment_cache: dict[int, list[dict]] | None = None,
 ) -> OpenedPrCandidate:
     """Run one opened-PR candidate through the scan's decision (Issue #2691).
 
@@ -228,7 +228,12 @@ def opened_pr_candidate(
     size-ratchet ceiling. Every write still goes through the scan hooks.
     """
     number = int(issue["number"])
-    comments = github.issue_comments(number, repo=repo)
+    if comment_cache is not None and number in comment_cache:
+        comments = comment_cache[number]
+    else:
+        comments = github.issue_comments(number, repo=repo)
+        if comment_cache is not None:
+            comment_cache[number] = comments
     # Issue #2299: another executor's live run owns this delivery.
     if claim_race.resume_yields_to_another_executor(
             issue=number, source_repo=repo, comments=comments):
@@ -273,7 +278,8 @@ def opened_pr_candidate(
             return _SKIP
     # Issue #2335: a known human wait must not take the tick (the restart
     # and ready scans still run; the dispatch gate still enforces it).
-    if human_review_gate.skip(config, repo, issue, found):
+    if human_review_gate.skip(
+            config, repo, issue, found, comments=comments):
         return _SKIP
     # Issue #1473's CI-pending skip (a failure still returns it),
     # Issue #2305's wait report and Issue #2304's note in one call.
@@ -461,7 +467,7 @@ def _opened_pr_reasons(
     # it is the only candidate.
     if (delivery_labels.AWAITING_MERGE_LABEL not in labels
             and human_review_gate.wait_holds(
-                config, repo, issue, found, publish=False,
+                config, repo, issue, found, publish=False, comments=comments,
             )):
         reasons.append({"code": "scene_human_review_wait"})
         return reasons, pr_url

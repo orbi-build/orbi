@@ -513,6 +513,7 @@ def _run_preclaim_sweeps(
     repo: str, *, tick_run_id: str, repo_language: str,
     milestone: str | None, dispatch_label: str, slot_dir: Path,
     config: RunnerConfig | None, hooks: ResumeHooks,
+    comment_cache: dict[int, list[dict]] | None = None,
 ) -> None:
     """The per-tick sweeps that run before the claim scans (bypasses).
 
@@ -596,7 +597,7 @@ def _run_preclaim_sweeps(
     try:
         stopped_scans.run(
             repo, dispatch_label=dispatch_label,
-            language_code=repo_language,
+            language_code=repo_language, comment_cache=comment_cache,
         )
     except gh_rate_limit.GitHubRateLimited:
         raise
@@ -652,10 +653,12 @@ def pick_next_delivery(
         milestone, dispatch_label, _policy = resolve_repo_context(
             config, repo, active_milestone,
         )
+        comment_cache: dict[int, list[dict]] = {}
         _run_preclaim_sweeps(
             repo, tick_run_id=tick_run_id, repo_language=repo_language,
             milestone=milestone, dispatch_label=dispatch_label,
             slot_dir=slot_dir, config=config, hooks=hooks,
+            comment_cache=comment_cache,
         )
         selected = pick_resumable_delivery(
             repo, slot_dir, max_concurrency,
@@ -664,6 +667,7 @@ def pick_next_delivery(
             ready_label=dispatch_label,
             status_url=config.status_url if config is not None else None,
             review_waiting=review_waiting, config=config,
+            comment_cache=comment_cache,
         )
         if selected is not None:
             issue, scene = selected

@@ -1523,7 +1523,7 @@ def _human_review_wait(fake, tmp_path, number, *,
     (Issue #2522's per-repository base).
     """
     _add_delivery(fake, number, PR_OPENED_LABEL, base_branch=base_branch)
-    _killed_run_worktree(tmp_path, number, run_id=f"{number:08d}")
+    _killed_run_worktree(tmp_path, number, run_id=f"{number:08x}")
     fake.changed_files = list(changed)
 
 
@@ -1600,6 +1600,71 @@ def test_tick_publishes_a_lost_checklist_on_the_waiting_tick_once(
     _tick(monkeypatch, tmp_path, config=_gate_config(tmp_path))
     assert checklists() == published
     assert fake.issues[1]["labels"] == [PR_OPENED_LABEL]
+
+
+def _comment_list_reads(fake):
+    """How many complete Issue-comment reads the fake answered per Issue."""
+    counts: dict[int, int] = {}
+    for command in fake.commands:
+        if (len(command) > 2 and command[1] == "api"
+                and command[2].startswith("repos/owner/repo/issues/")
+                and command[2].endswith("/comments")
+                and "--method" not in command):
+            number = int(command[2].split("/")[-2])
+            counts[number] = counts.get(number, 0) + 1
+    return counts
+
+
+def test_tick_reads_each_human_review_wait_comment_list_once(
+    monkeypatch, tmp_path,
+):
+    """Issue #2725: ten waiting Issues with their checklists already
+    posted cost ONE complete comment-list read per Issue per scan — the
+    scan's own scene read, shared with the checklist reconciliation."""
+    fake = _tick_queue(monkeypatch)
+    numbers = list(range(1, 11))
+    for number in numbers:
+        _human_review_wait(fake, tmp_path, number)
+        fake.comment(
+            number,
+            f"<!-- orbi:run={number:08x} -->\n"
+            f"{human_review.CHECKLIST_MARKER}\n"
+            "existing checklist",
+            login="orbi-bot", association="NONE",
+        )
+
+    def checklists(number):
+        return [
+            comment for comment in fake.issues[number]["comments"]
+            if human_review.CHECKLIST_MARKER in comment["body"]
+        ]
+
+    fake.commands.clear()
+    assert _tick(
+        monkeypatch, tmp_path, config=_gate_config(tmp_path),
+    ) is None
+    assert _comment_list_reads(fake) == {
+        number: 1 for number in numbers
+    }
+    assert [len(checklists(number)) for number in numbers] == [1] * 10
+
+    # Delete one checklist: the next scan posts it again exactly once
+    # from the complete read, and appends nothing to the other nine.
+    fake.issues[1]["comments"] = [
+        comment for comment in fake.issues[1]["comments"]
+        if human_review.CHECKLIST_MARKER not in comment["body"]
+    ]
+    fake.commands.clear()
+    assert _tick(
+        monkeypatch, tmp_path, config=_gate_config(tmp_path),
+    ) is None
+    assert [len(checklists(number)) for number in numbers] == [1] * 10
+    assert "https://github.com/owner/repo/pull/1" in (
+        checklists(1)[0]["body"]
+    )
+    assert _comment_list_reads(fake) == {
+        number: 1 for number in numbers
+    }
 
 
 def test_tick_reviews_the_wait_once_a_person_confirms(

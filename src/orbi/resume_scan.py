@@ -54,6 +54,7 @@ def pick_resumable_delivery(
     language_code: str, ready_label: str | None = None,
     status_url: str | None = None,
     review_waiting: list[dict] | None = None, config=None,
+    comment_cache: dict[int, list[dict]] | None = None,
 ) -> tuple[dict, dict] | None:
     """Return the oldest FREE reviewable opened-PR delivery and its scene.
 
@@ -100,6 +101,7 @@ def pick_resumable_delivery(
         search_labels=(delivery_labels.FIX_NEEDED_LABEL, delivery_labels.PR_OPENED_LABEL),
         hooks=hooks, language_code=language_code, ready_label=ready_label,
         status_url=status_url, review_waiting=review_waiting, config=config,
+        comment_cache=comment_cache,
     )
 
 
@@ -147,6 +149,7 @@ def _pick_opened_pr_delivery(
     hooks: ResumeHooks, language_code: str,
     ready_label: str | None = None, status_url: str | None = None,
     review_waiting: list[dict] | None = None, config=None,
+    comment_cache: dict[int, list[dict]] | None = None,
 ) -> tuple[dict, dict] | None:
     """Scan ONE opened-PR label set for the oldest FREE resumable delivery.
 
@@ -220,7 +223,7 @@ def _pick_opened_pr_delivery(
             issue, repo=repo, repo_dir=repo_dir, hooks=hooks,
             language_code=language_code, ready_label=ready_label,
             status_url=status_url, review_waiting=review_waiting,
-            config=config,
+            config=config, comment_cache=comment_cache,
         )
         if result.selected:
             return result.issue, result.scene

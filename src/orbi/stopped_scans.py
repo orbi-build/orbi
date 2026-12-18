@@ -31,6 +31,7 @@ def answer_labels() -> tuple[str, ...]:
 def run(
     repo: str, *, language_code: str, dispatch_label: str | None = None,
     limit: int = 200,
+    comment_cache: dict[int, list[dict]] | None = None,
 ) -> None:
     """Run every stopped-ticket scan for one repository."""
     dispatch_label = delivery_labels.queue_label(dispatch_label)
@@ -46,6 +47,7 @@ def run(
                 repo, label, commands=(ANSWER_COMMAND,),
                 answer_stage=label, dispatch_label=dispatch_label,
                 language_code=language_code, limit=limit,
+                comment_cache=comment_cache,
             )
             continue
         # `ai-blocked` is the tick's ONE read (Issue #2218): the permission
