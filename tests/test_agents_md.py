@@ -150,6 +150,64 @@ def test_agents_md_keeps_every_required_contract_item():
     assert not missing, f"AGENTS.md is missing contract items: {missing}"
 
 
+def test_agents_md_has_writing_requirements_class_rule():
+    """Issue #2666: tickets changing a delivery-label set must state their one
+    whole-set write through the transition table and the exact state they end
+    on; the rule stays class-level so any label, event, file or command works."""
+    lines = CONTRACT.read_text(encoding="utf-8").splitlines()
+    assert "## Writing requirements" in lines
+
+    start = lines.index("## Writing requirements")
+    end = next(
+        (i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")),
+        len(lines),
+    )
+    section = " ".join("\n".join(lines[start:end]).split()).lower()
+
+    for needle in (
+        "whole-set write",
+        "transition table",
+        "explicit event",
+        "single target stage label",
+        "stale stage label",
+        "ends on the new state label",
+        "add-then-remove",
+        "resume backfills",
+        "explicitly allowed exception",
+        "reason",
+    ):
+        assert needle in section, f"Writing requirements section is missing {needle!r}"
+
+
+def test_agents_md_states_the_repeated_key_write_rule():
+    """Issue #2667: a requirement that can write the same keyed item more
+    than once must say which write wins, at the level of the class.
+
+    The rule sits under `## Writing requirements` and names no concrete
+    option label, file name or command from the motivating evidence.
+    """
+    text = CONTRACT.read_text(encoding="utf-8")
+    heading = "## Writing requirements"
+    assert heading in text, "AGENTS.md is missing the Writing requirements section"
+    start = text.index(heading)
+    end = text.find("\n## ", start + len(heading))
+    assert end != -1, "Writing requirements section has no following section"
+    rule = " ".join(text[start:end].split()).lower()
+    for item in (
+        "same keyed item",
+        "answered or written more than once",
+        "which write wins",
+        "newest",
+        "replaces",
+        "second contradictory line",
+        "every stage",
+        "items written for other keys are kept",
+    ):
+        assert item in rule, f"AGENTS.md Writing requirements rule misses {item!r}"
+    for forbidden in ("amend_requeue", "/orbi amend", "question id", "criterion"):
+        assert forbidden not in rule, f"rule names a concrete occurrence {forbidden!r}"
+
+
 def test_agents_md_does_not_require_implementer_review_fix_loop():
     """Issue #78: the implementer only does plan -> TDD -> tests -> commit
     the delivery (the Runner pushes and opens the PR, Issue #186); the
