@@ -37,6 +37,7 @@ from orbi import (
     setup_config,
 )
 from orbi.cli_parser import build_parser
+from orbi.deployment_inventory import select_installed_config
 from orbi.runner import (
     RunIdFilter,
     configure_logging,
@@ -85,8 +86,11 @@ def resolve_config_path(args,
     """Resolve a missing default config from the installed units.
 
     A missing default in a read-only command can be resolved from the
-    installed units.  Never do this for an explicit path or a mutating
-    command: selecting another deployment must remain the user's decision.
+    installed units: one existing config keeps the existing behavior, and
+    several existing configs select the one whose ``repo_dir`` is this Git
+    checkout. Never do this for an explicit path or a mutating command:
+    selecting another deployment must remain the user's decision. Normal
+    ``insights`` can file Issues, so it never gets checkout-based selection.
     Returns the candidates the diagnostics name.
     """
     candidates: tuple[tuple[Path, str], ...] = ()
@@ -96,12 +100,14 @@ def resolve_config_path(args,
         candidates = _installed_unit_configs(
             getattr(args, "installed_dir", None),
         )
-        existing = tuple(item for item in candidates if item[0].is_file())
-        if len(existing) == 1:
-            args.config = existing[0][0]
+        selected = select_installed_config(
+            candidates, checkout_match=args.command != "insights",
+        )
+        if selected is not None:
+            args.config, units = selected
             LOGGER.info(
                 "config_resolved_from_unit path=%s unit=%s",
-                existing[0][0], existing[0][1],
+                args.config, units,
             )
     return candidates
 

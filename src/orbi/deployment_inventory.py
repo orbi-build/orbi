@@ -1,13 +1,16 @@
 """Read-only deployment inventory for `orbi doctor` (Issues #1519, #2689).
 
 Discovers every installed deployment from the user's Orbi scheduler units,
-compares task pools and lists each deployment with its local capacity and
-held slots. Reads only ``source_repos``, ``repo_dir`` and
-``max_concurrency`` from sibling configs — never their env/provider files —
-and runs no gh/git command per deployment.
+compares task pools, lists each deployment with its local capacity and held
+slots, and resolves a missing read-only config from the current Git checkout.
+Reads only ``source_repos``, ``repo_dir`` and ``max_concurrency`` from sibling
+configs — never their env/provider files — and runs no gh command or
+per-deployment git command (checkout selection only probes the current
+working-tree root locally).
 """
 from __future__ import annotations
 
+import subprocess
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -130,6 +133,71 @@ def _discovered_deployment(path: Path) -> Deployment:
 def _discovered_source_repos(path: Path) -> tuple[str, ...]:
     """The task-pool declaration of one sibling deployment (Issue #2002)."""
     return _discovered_deployment(path).source_repos
+
+
+GIT_CHECKOUT_ROOT_TIMEOUT_SECONDS = 5
+
+
+def git_checkout_root(cwd: Path | None = None) -> Path | None:
+    """Return ``cwd``'s canonical Git working-tree root, or None.
+
+    A local read-only Git probe; no network, GitHub or worker process.
+    """
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            cwd=cwd, capture_output=True, text=True, check=False,
+            timeout=GIT_CHECKOUT_ROOT_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    root = result.stdout.strip()
+    if result.returncode != 0 or not root:
+        return None
+    return Path(root).resolve()
+
+
+def select_installed_config(
+    candidates: tuple[tuple[Path, str], ...], *,
+    checkout_match: bool = True,
+    cwd: Path | None = None,
+) -> tuple[Path, str] | None:
+    """Pick the one installed config a missing implicit default may use.
+
+    One distinct existing config keeps the existing single-installed-config
+    behavior. Several distinct existing configs are disambiguated only when
+    ``checkout_match`` is true and exactly one config's resolved ``repo_dir``
+    equals the canonical Git working-tree root. Repeated unit references and
+    symlink aliases of one config are one deployment; any unreadable or invalid
+    existing candidate refuses the decision so uniqueness is proven, never
+    guessed.
+    """
+    grouped: dict[Path, list[str]] = {}
+    for path, units in candidates:
+        if not path.is_file():
+            continue
+        grouped.setdefault(path.resolve(), []).append(units)
+    if not grouped:
+        return None
+    if len(grouped) == 1:
+        path, units = next(iter(grouped.items()))
+        return path, ", ".join(units)
+    if not checkout_match:
+        return None
+    root = git_checkout_root(cwd)
+    if root is None:
+        return None
+    matches: list[tuple[Path, str]] = []
+    for path, units in grouped.items():
+        try:
+            deployment = _discovered_deployment(path)
+        except (OSError, ValueError):
+            return None
+        if deployment.repo_dir == root:
+            matches.append((path, ", ".join(units)))
+    if len(matches) != 1:
+        return None
+    return matches[0]
 
 
 def _deployment_lines(

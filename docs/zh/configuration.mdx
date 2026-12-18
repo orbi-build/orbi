@@ -4,7 +4,46 @@ sidebarTitle: "配置"
 description: "每个 orbi.toml 设置的作用和默认值是什么?"
 ---
 
-已安装 unit 读取 `<deploy_home>/orbi.toml`（它设置了 `ORBI_CONFIG`）；CLI 依次读 `--config PATH`、`$ORBI_CONFIG`、当前目录下的 `./orbi.toml`。只读命令（`status`、`config`、`explain`、`doctor`、`session`、`check`、`insights`）既没给 `--config` 也没设 `ORBI_CONFIG`、且 `./orbi.toml` 不存在时，改为解析唯一已安装 unit 的 config。相对路径相对该文件解析。启动 tick 前运行 `orbi check` 校验配置。
+已安装 unit 读取 `<deploy_home>/orbi.toml`（它设置了 `ORBI_CONFIG`）；CLI 依次读 `--config PATH`、`$ORBI_CONFIG`、当前目录下的 `./orbi.toml`。相对路径相对该文件解析。启动 tick 前运行 `orbi check` 校验配置。
+
+## 从 checkout 选择配置
+
+主机部署配置保留在部署目录中；`.github/orbi.toml` 仍是可选的，且只承载仓库策略。CLI 按以下顺序选择主机配置：
+
+1. `--config PATH`（写在子命令之后）。
+2. `$ORBI_CONFIG`。
+3. 当前目录下的 `./orbi.toml`。
+4. 只读命令（`status`、`config`、`explain`、`doctor`、`session`、`check`、`insights`）在以上均不存在时，从 systemd/launchd unit 发现的已安装 unit 配置：
+   - 只有一个去重后仍存在的配置时直接使用（保留原有单部署行为，`insights` 也一样）；
+   - 有多个不同配置时，只有只读检查命令（`status`、`config`、`explain`、`doctor`、`session`、`check`）会解析当前目录的规范 Git 工作树根目录，并与每个配置解析后的 `repo_dir` 比较。恰好一个不同配置匹配时使用它，并在 stderr 记录 `config_resolved_from_unit path=<config> unit=<unit>`。同一个配置被重复 unit 引用或通过符号链接别名引用算作一个部署。嵌套仓库或另一个 clone 绝不会按字符串前缀、目录名、远端名或仓库 slug 匹配。
+
+裸 `orbi`、会修改状态的命令以及普通 `orbi insights`（它可能创建 Issue）绝不使用基于 checkout 的选择。当前 checkout 无法唯一确定部署时——不在 Git checkout 中、零匹配、两个不同配置指向同一个 checkout，或任何候选不可读/无效——CLI 不会猜测：保留 `config_not_found` 失败并列出候选配置路径。显式给出的缺失路径与无效的本地 `orbi.toml` 保留各自错误，绝不会被另一个部署悄悄替换。
+
+遇到歧义或无法解析的选择时，显式指向目标部署（错误信息中的候选列表会给出路径）：
+
+```bash
+orbi config --json --config /opt/orbi/shop/orbi.toml
+ORBI_CONFIG=/opt/orbi/shop/orbi.toml orbi status --json
+```
+
+多部署机器示例（两个部署的 checkout 分别按项目命名）：
+
+```toml
+# /opt/orbi/shop/orbi.toml
+source_repos = ["acme/shop"]
+repo_dir = "/srv/checkouts/shop"
+
+# /opt/orbi/docs/orbi.toml
+source_repos = ["acme/docs"]
+repo_dir = "/srv/checkouts/docs"
+```
+
+```bash
+cd /srv/checkouts/shop/src && orbi status --json
+# 选择 /opt/orbi/shop/orbi.toml（stderr: config_resolved_from_unit ...）
+cd /srv/checkouts/docs && orbi config --json
+# 选择 /opt/orbi/docs/orbi.toml
+```
 
 ## 查看生效配置
 

@@ -4,7 +4,46 @@ sidebarTitle: "Configuration"
 description: "What does every orbi.toml setting do, and what is its default?"
 ---
 
-The installed unit reads `<deploy_home>/orbi.toml` (it sets `ORBI_CONFIG`); the CLI reads `--config PATH`, else `$ORBI_CONFIG`, else `./orbi.toml` in the current directory. A read-only command (`status`, `config`, `explain`, `doctor`, `session`, `check`, `insights`) given neither flag nor variable, with `./orbi.toml` absent, resolves the single installed unit's config instead. Relative paths are resolved from that file. Run `orbi check` to validate it before starting a tick.
+The installed unit reads `<deploy_home>/orbi.toml` (it sets `ORBI_CONFIG`); the CLI reads `--config PATH`, else `$ORBI_CONFIG`, else `./orbi.toml` in the current directory. Relative paths are resolved from that file. Run `orbi check` to validate it before starting a tick.
+
+## Choosing a config from a checkout
+
+The host deployment config stays in its deployment directory; `.github/orbi.toml` stays optional and limited to repository policy. The CLI selects the host config in this order:
+
+1. `--config PATH` (after the subcommand).
+2. `$ORBI_CONFIG`.
+3. `./orbi.toml` in the current directory.
+4. For a read-only command (`status`, `config`, `explain`, `doctor`, `session`, `check`, `insights`) given none of the above, the installed unit configs discovered from the systemd/launchd units:
+   - one distinct existing config is used directly (the existing single-deployment behavior, including for `insights`);
+   - with several distinct existing configs, only a read-only inspection command (`status`, `config`, `explain`, `doctor`, `session`, `check`) resolves the current directory's canonical Git working-tree root and compares it with every config's resolved `repo_dir`. When exactly one distinct config matches, it is used and the CLI logs `config_resolved_from_unit path=<config> unit=<unit>` on stderr. Repeated unit references and symlink aliases of the same config count as one deployment. A nested repository or a different clone never matches by string prefix, directory name, remote name or repository slug.
+
+Bare `orbi`, mutating commands and normal `orbi insights` (which can file Issues) never use checkout-based selection. When the checkout cannot identify exactly one deployment — outside a Git checkout, zero matches, two distinct configs targeting the same checkout, or any unreadable or invalid candidate — the CLI does not guess: it keeps the `config_not_found` failure and lists the candidate config paths. A missing explicit path and an invalid local `orbi.toml` keep their own errors and are never replaced by another deployment.
+
+To repair an ambiguous or unresolved selection, point at the intended deployment explicitly (the candidate list in the error names their paths):
+
+```bash
+orbi config --json --config /opt/orbi/shop/orbi.toml
+ORBI_CONFIG=/opt/orbi/shop/orbi.toml orbi status --json
+```
+
+A multi-deployment machine, for example two deployments with checkouts named by their projects:
+
+```toml
+# /opt/orbi/shop/orbi.toml
+source_repos = ["acme/shop"]
+repo_dir = "/srv/checkouts/shop"
+
+# /opt/orbi/docs/orbi.toml
+source_repos = ["acme/docs"]
+repo_dir = "/srv/checkouts/docs"
+```
+
+```bash
+cd /srv/checkouts/shop/src && orbi status --json
+# selects /opt/orbi/shop/orbi.toml (stderr: config_resolved_from_unit ...)
+cd /srv/checkouts/docs && orbi config --json
+# selects /opt/orbi/docs/orbi.toml
+```
 
 ## Show the effective configuration
 
