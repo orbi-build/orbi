@@ -13,6 +13,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1241,6 +1242,29 @@ def test_suggest_interactive_omits_a_closed_milestone(tmp_path, monkeypatch):
     assert world.gh.issues[5]["labels"] == ["custom-label"]
 
 
+def test_suggest_interactive_eof_at_first_prompt_skips_everything(
+    tmp_path, monkeypatch,
+):
+    """Issue #2738: end of input at the first `[y/N]` declines, never
+    crashes with EOFError, files no Issue and applies no label."""
+    world, stub = _interactive_world(tmp_path, monkeypatch)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    out = Tty(True)
+    monkeypatch.setattr(sys, "stdout", out)
+    assert suggest.run_suggest(
+        _loaded(world), "o/r", json_output=False,
+        dispatch_issue=cli_commands.dispatch_issue,
+        stdin=Tty(True), stdout=out,
+    ) == 0
+    assert world.gh.issues[5]["labels"] == []
+    assert set(world.gh.issues) == {5}
+    assert not any(
+        line.startswith("gh issue edit") or line.startswith("gh issue create")
+        for line in world.recorder.rendered()
+    )
+    assert stub.calls
+
+
 def test_suggest_interactive_enter_skips_every_suggestion(
     tmp_path, monkeypatch,
 ):
@@ -1296,6 +1320,29 @@ def _offer(world, config, *, tty, answers=()):
         ask=lambda prompt: asked.append(prompt) or next(answers_iter),
     )
     return code, asked, out
+
+
+def test_setup_offer_eof_at_prompt_declines_without_a_scan(
+    tmp_path, monkeypatch,
+):
+    """Issue #2738: end of input at the `[Y/n]` offer is declined — not
+    an empty answer (yes) — so setup exits 0 and no scan starts."""
+    world = _world(tmp_path, monkeypatch, provider=True)
+    stub = PiStub(_answer_json())
+    monkeypatch.setattr(seam, "stream_pi", stub)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    out = Tty(True)
+    monkeypatch.setattr(sys, "stdout", out)
+    result = {"setup": "ok", "repos": [{"repo": "o/r"}]}
+    code = suggest.offer_setup_suggest(
+        _loaded(world), result,
+        dispatch_issue=cli_commands.dispatch_issue,
+        stdin=Tty(True), stdout=out,
+    )
+    assert code == 0
+    assert "Scan o/r and suggest three Issues to deliver? [Y/n] " in out.text
+    assert "Traceback" not in out.text
+    assert stub.calls == []
 
 
 def test_setup_offer_asks_on_a_fresh_repository(tmp_path, monkeypatch):
