@@ -117,6 +117,23 @@ def test_delivery_from_issue_accepts_rest_html_url_and_uppercase_state():
     assert delivery.labels == ("ai-merged",)
 
 
+def test_delivery_from_issue_links_rest_and_gh_view_shapes_to_same_issue_page():
+    page = "https://github.com/acme/shop/issues/42"
+    common = dict(number=42, title="Example", labels=[{"name": "ai-in-progress"}],
+                  state="open")
+    rest = dict(common, url="https://api.github.com/repos/acme/shop/issues/42",
+                html_url=page)
+    gh_view = dict(common, url=page)
+    from_rest = observe.delivery_from_issue("acme/shop", rest)
+    from_view = observe.delivery_from_issue("acme/shop", gh_view)
+    assert from_rest.url == from_view.url == page
+    assert observe.read_active_deliveries(
+        "acme/shop", read_issues=lambda repo: [rest],
+    )[0].url == observe.confirmed_delivery(
+        "acme/shop", 42, read_issue=lambda *a, **k: gh_view,
+    ).url == page
+
+
 def test_delivery_from_issue_defaults_missing_optional_fields():
     delivery = observe.delivery_from_issue("acme/shop", {"number": 3})
     assert delivery.title == ""
@@ -2019,9 +2036,12 @@ def test_status_slots_and_ready_share_the_slot_observation(
 def test_status_json_matches_text_numbers_and_has_the_exact_shape(
     tmp_path, allow_external_commands,
 ):
+    active_page = "https://github.com/acme/shop/issues/42"
     active_issue = {
         "number": 42, "title": "Ship", "state": "open",
-        "url": "https://x/42", "labels": [{"name": "ai-in-progress"}],
+        "url": "https://api.github.com/repos/acme/shop/issues/42",
+        "html_url": active_page,
+        "labels": [{"name": "ai-in-progress"}],
     }
     ready_issue = {
         "number": 47, "title": "next", "state": "open",
@@ -2034,7 +2054,11 @@ def test_status_json_matches_text_numbers_and_has_the_exact_shape(
     checkout, config, env, _, _ = _status_world(
         tmp_path,
         {"issues": [ready_issue, result_issue], "active": [active_issue],
-         "issue_views": {"42": active_issue}},
+         "issue_views": {"42": {
+             "number": 42, "title": "Ship", "state": "open",
+             "url": active_page,
+             "labels": [{"name": "ai-in-progress"}],
+         }}},
         capacity=1,
     )
     session = (
@@ -2077,6 +2101,9 @@ def test_status_json_matches_text_numbers_and_has_the_exact_shape(
     assert set(repo["result"]) == {"number", "title", "url"}
     assert repo["confirmed"] is None
     delivery = repo["active"][0]
+    assert delivery["url"] == active_page
+    assert "api.github.com" not in active_line
+    assert active_page in active_line
     assert set(delivery) == {
         "number", "title", "url", "state", "labels", "observations",
     }
@@ -2109,6 +2136,7 @@ def test_status_json_matches_text_numbers_and_has_the_exact_shape(
         "number", "title", "url", "state", "labels", "observations",
     }
     assert scoped["confirmed"]["number"] == 42
+    assert scoped["confirmed"]["url"] == active_page
     assert scoped["confirmed"]["observations"][0]["run_id"] == "86b57234"
 
 

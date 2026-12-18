@@ -148,7 +148,7 @@ def delivery_from_issue(repo: str, issue: object) -> Delivery:
     if isinstance(number, bool) or not isinstance(number, int):
         raise ValueError(f"issue record has no numeric number for {repo}")
     title = issue.get("title")
-    url = issue.get("url") or issue.get("html_url")
+    url = issue.get("html_url") or issue.get("url")
     state = issue.get("state")
     return Delivery(
         repo=repo,
