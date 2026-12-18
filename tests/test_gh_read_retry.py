@@ -108,19 +108,56 @@ def test_gh_read_command_does_not_retry_a_primary_rate_limit(
     assert "reset=1900000000" in caplog.text
 
 
+def test_gh_read_command_rest_rate_limit_keeps_the_core_reset(monkeypatch):
+    """Issue #2718: a headerless REST primary-limit failure stays on core."""
+    calls = []
+    fail_on_sleep(monkeypatch)
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        if command[:3] == ["gh", "api", "rate_limit"]:
+            return (
+                '{"resources": {'
+                '"core": {"reset": 1900000000}, '
+                '"graphql": {"reset": 1900000600}}}'
+            )
+        raise subprocess.CalledProcessError(
+            1, command,
+            output=(
+                "HTTP/2.0 403 Forbidden\r\n"
+                "X-Ratelimit-Remaining: 0\r\n\r\n"
+                '{"message": "API rate limit exceeded for installation"}'
+            ),
+            stderr="gh: API rate limit exceeded (HTTP 403)",
+        )
+
+    with pytest.raises(gh_rate_limit.GitHubRateLimited) as caught:
+        runner.run_gh_read_command(
+            ["gh", "api", "repos/o/r/issues"],
+            command_runner=fake_run,
+        )
+    assert len(calls) == 2
+    assert caught.value.reset == 1900000000
+    assert caught.value.status == 403
+
+
 def test_gh_read_command_reads_the_reset_for_a_graphql_rate_limit(
     monkeypatch, caplog,
 ):
     """The incident shape: `gh pr list` prints no response headers, only
     `GraphQL: API rate limit already exceeded`. The exempt `rate_limit`
-    endpoint supplies the reset (Issue #2482)."""
+    endpoint supplies the GraphQL reset (Issues #2482, #2718)."""
     calls = []
     fail_on_sleep(monkeypatch)
 
     def fake_run(command, **kwargs):
         calls.append(command)
         if command == ["gh", "api", "rate_limit"]:
-            return '{"resources": {"core": {"reset": 1900000123}}}'
+            return (
+                '{"resources": {'
+                '"core": {"reset": 1900000123}, '
+                '"graphql": {"reset": 1900000600}}}'
+            )
         raise subprocess.CalledProcessError(
             1, command, stderr=(
                 "GraphQL: API rate limit already exceeded for user ID 1."
@@ -137,8 +174,39 @@ def test_gh_read_command_reads_the_reset_for_a_graphql_rate_limit(
         ["gh", "pr", "list", "--state", "open"],
         ["gh", "api", "rate_limit"],
     ]
-    assert caught.value.reset == 1900000123
+    assert caught.value.reset == 1900000600
     assert caught.value.status is None
+    assert "reset=1900000600" in caplog.text
+
+
+def test_gh_read_command_graphql_rate_limit_without_graphql_reset_is_unknown(
+    monkeypatch,
+):
+    """Issue #2718: a missing GraphQL reset is unknown, never core's reset;
+    the read still makes one probe and no retry."""
+    calls = []
+    fail_on_sleep(monkeypatch)
+
+    def fake_run(command, **kwargs):
+        calls.append(command)
+        if command == ["gh", "api", "rate_limit"]:
+            return '{"resources": {"core": {"reset": 1900000123}}}'
+        raise subprocess.CalledProcessError(
+            1, command, stderr=(
+                "GraphQL: API rate limit already exceeded for user ID 1."
+            ),
+        )
+
+    with pytest.raises(gh_rate_limit.GitHubRateLimited) as caught:
+        runner.run_gh_read_command(
+            ["gh", "pr", "list", "--state", "open"],
+            command_runner=fake_run,
+        )
+    assert calls == [
+        ["gh", "pr", "list", "--state", "open"],
+        ["gh", "api", "rate_limit"],
+    ]
+    assert caught.value.reset is None
 
 
 def test_gh_read_command_rate_limit_without_a_reset_probe(monkeypatch):

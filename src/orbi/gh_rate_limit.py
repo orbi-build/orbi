@@ -27,6 +27,10 @@ from orbi.journal import event, single_line
 #: uses for its status-less rules.
 PRIMARY_RATE_LIMIT_RE = re.compile(
     r"api rate limit (?:already )?exceeded", re.IGNORECASE)
+#: GitHub's explicit GraphQL primary-limit sentence (Issue #2718). A
+#: GraphQL refusal reports the GraphQL resource's reset, never core's.
+GRAPHQL_PRIMARY_RATE_LIMIT_RE = re.compile(
+    r"graphql\b.*api rate limit (?:already )?exceeded", re.IGNORECASE)
 RESET_HEADER_RE = re.compile(
     r"^x-ratelimit-reset:\s*(\d+)\s*$", re.IGNORECASE)
 #: The documented endpoint exempt from the primary rate limit.
@@ -58,6 +62,11 @@ class GitHubRateLimited(gh_response.GitHubRequestFailed):
         )
 
 
+def _failure_detail(failure: gh_response.GitHubRequestFailed) -> str:
+    return " ".join(
+        str(part or "") for part in (failure.stderr, failure.stdout))
+
+
 def primary_rate_limited(
     failure: gh_response.GitHubRequestFailed,
 ) -> bool:
@@ -69,9 +78,17 @@ def primary_rate_limited(
     """
     if failure.status in (403, 429) and failure.ratelimit_remaining == 0:
         return True
-    detail = " ".join(
-        str(part or "") for part in (failure.stderr, failure.stdout))
-    return PRIMARY_RATE_LIMIT_RE.search(detail) is not None
+    return PRIMARY_RATE_LIMIT_RE.search(_failure_detail(failure)) is not None
+
+
+def graphql_primary_rate_limited(
+    failure: gh_response.GitHubRequestFailed,
+) -> bool:
+    """Whether the failure is GitHub's explicit GraphQL primary-limit error."""
+    return (
+        GRAPHQL_PRIMARY_RATE_LIMIT_RE.search(_failure_detail(failure))
+        is not None
+    )
 
 
 def ratelimit_reset_header(output: str | None) -> int | None:
@@ -84,8 +101,17 @@ def ratelimit_reset_header(output: str | None) -> int | None:
     return reset
 
 
+def _reset_epoch(candidate: object) -> int | None:
+    if not isinstance(candidate, dict):
+        return None
+    reset = candidate.get("reset")
+    if isinstance(reset, int) and not isinstance(reset, bool):
+        return reset
+    return None
+
+
 def rate_limit_reset_payload(payload: object) -> int | None:
-    """The primary limit's reset epoch second from the `rate_limit` body."""
+    """The REST primary limit's reset from the `rate_limit` body."""
     if not isinstance(payload, dict):
         return None
     resources = payload.get("resources")
@@ -94,12 +120,24 @@ def rate_limit_reset_payload(payload: object) -> int | None:
         payload.get("rate"),
     ]
     for candidate in candidates:
-        if not isinstance(candidate, dict):
-            continue
-        reset = candidate.get("reset")
-        if isinstance(reset, int) and not isinstance(reset, bool):
+        reset = _reset_epoch(candidate)
+        if reset is not None:
             return reset
     return None
+
+
+def graphql_rate_limit_reset_payload(payload: object) -> int | None:
+    """The GraphQL primary limit's reset from the `rate_limit` body.
+
+    Only `resources.graphql` counts: another resource's deadline is never
+    substituted when the GraphQL field is absent or invalid (Issue #2718).
+    """
+    if not isinstance(payload, dict):
+        return None
+    resources = payload.get("resources")
+    if not isinstance(resources, dict):
+        return None
+    return _reset_epoch(resources.get("graphql"))
 
 
 def primary_rate_limit_reset(
@@ -107,12 +145,15 @@ def primary_rate_limit_reset(
 ) -> int | None:
     """The primary limit's reset epoch second, when GitHub reports one.
 
+    A valid response header wins. Otherwise an explicit GraphQL refusal reads
+    the GraphQL resource from the exempt probe; a REST refusal keeps core.
     A failed or unreadable `rate_limit` probe leaves the reset unknown
     instead of failing the tick twice.
     """
     reset = ratelimit_reset_header(failure.stdout)
     if reset is not None:
         return reset
+    graphql = graphql_primary_rate_limited(failure)
     try:
         output = execute(
             list(RATE_LIMIT_ENDPOINT), timeout=RESET_PROBE_TIMEOUT_SECONDS,
@@ -123,6 +164,8 @@ def primary_rate_limit_reset(
         payload = json.loads(output)
     except (TypeError, ValueError):
         return None
+    if graphql:
+        return graphql_rate_limit_reset_payload(payload)
     return rate_limit_reset_payload(payload)
 
 

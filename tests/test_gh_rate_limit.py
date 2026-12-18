@@ -111,6 +111,77 @@ def test_primary_rate_limit_reset_prefers_the_header_then_the_endpoint():
     ) is None
 
 
+def test_graphql_rate_limit_reset_uses_only_the_graphql_field():
+    """Issue #2718: a headerless GraphQL refusal reports the GraphQL reset;
+    another resource's deadline is never substituted."""
+    graphql_failure = gh_response.GitHubRequestFailed(
+        1, ["gh", "issue", "list"],
+        stderr="GraphQL: API rate limit already exceeded for user ID 1.",
+    )
+    payload = (
+        '{"resources": {'
+        '"core": {"reset": 1900000000}, '
+        '"graphql": {"reset": 1900000600}}}'
+    )
+    assert gh_rate_limit.primary_rate_limit_reset(
+        lambda *a, **k: payload, graphql_failure,
+    ) == 1900000600
+
+    # A valid header stays the first choice, even for a GraphQL refusal.
+    with_header = gh_response.GitHubRequestFailed(
+        1, ["gh", "issue", "list"],
+        output=(
+            "HTTP/2.0 403 Forbidden\r\n"
+            "X-Ratelimit-Reset: 1900000700\r\n\r\n{}"
+        ),
+        stderr="GraphQL: API rate limit already exceeded for user ID 1.",
+    )
+    assert gh_rate_limit.primary_rate_limit_reset(
+        lambda *a, **k: pytest.fail("header already answered"), with_header,
+    ) == 1900000700
+
+    # Absent or invalid GraphQL fields leave the reset unknown.
+    for payload in (
+        '{"resources": {"core": {"reset": 1900000000}}}',
+        '{"rate": {"reset": 1900000000}}',
+        '{"resources": {"graphql": {"reset": true}}}',
+        '{"resources": {"graphql": {"reset": "soon"}}}',
+        '{"resources": "x"}',
+        '{"resources": {}}',
+        "[]",
+    ):
+        assert gh_rate_limit.primary_rate_limit_reset(
+            lambda *a, **k: payload, graphql_failure,
+        ) is None
+
+    def unreachable(*args, **kwargs):
+        raise OSError("network down")
+
+    assert gh_rate_limit.primary_rate_limit_reset(
+        unreachable, graphql_failure,
+    ) is None
+
+
+def test_rest_rate_limit_reset_keeps_the_core_and_legacy_rate_fields():
+    """Issue #2718: the existing REST path stays on core/rate."""
+    rest_failure = gh_response.GitHubRequestFailed(
+        1, ["gh", "api"], status=403, ratelimit_remaining=0,
+        stderr="gh: API rate limit exceeded (HTTP 403)",
+    )
+    payload = (
+        '{"resources": {'
+        '"core": {"reset": 1900000000}, '
+        '"graphql": {"reset": 1900000600}}}'
+    )
+    assert gh_rate_limit.primary_rate_limit_reset(
+        lambda *a, **k: payload, rest_failure,
+    ) == 1900000000
+    assert gh_rate_limit.primary_rate_limit_reset(
+        lambda *a, **k: '{"resources": {"graphql": {"reset": 1900000600}}}',
+        rest_failure,
+    ) is None
+
+
 def test_rate_limit_failure_carries_the_reset_and_logs_one_event(caplog):
     failure = gh_response.GitHubRequestFailed(
         1, ["gh", "pr", "list"], status=403, ratelimit_remaining=0,
@@ -125,3 +196,19 @@ def test_rate_limit_failure_carries_the_reset_and_logs_one_event(caplog):
     assert raised.reset == 1900000003
     assert "github_rate_limited" in caplog.text
     assert "reset=1900000003" in caplog.text
+
+    graphql_failure = gh_response.GitHubRequestFailed(
+        1, ["gh", "issue", "list"],
+        stderr="GraphQL: API rate limit already exceeded for user ID 1.",
+    )
+    with caplog.at_level("WARNING"):
+        raised = gh_rate_limit.rate_limit_failure(
+            lambda *a, **k: (
+                '{"resources": {'
+                '"core": {"reset": 1900000000}, '
+                '"graphql": {"reset": 1900000600}}}'
+            ),
+            graphql_failure, ["gh", "issue", "list"],
+        )
+    assert raised.reset == 1900000600
+    assert "reset=1900000600" in caplog.text
