@@ -115,7 +115,7 @@ def test_gh_read_command_rest_rate_limit_keeps_the_core_reset(monkeypatch):
 
     def fake_run(command, **kwargs):
         calls.append(command)
-        if command[:3] == ["gh", "api", "rate_limit"]:
+        if command == ["gh", "api", "rate_limit"]:
             return (
                 '{"resources": {'
                 '"core": {"reset": 1900000000}, '
@@ -180,7 +180,7 @@ def test_gh_read_command_reads_the_reset_for_a_graphql_rate_limit(
 
 
 def test_gh_read_command_graphql_rate_limit_without_graphql_reset_is_unknown(
-    monkeypatch,
+    monkeypatch, caplog,
 ):
     """Issue #2718: a missing GraphQL reset is unknown, never core's reset;
     the read still makes one probe and no retry."""
@@ -197,16 +197,18 @@ def test_gh_read_command_graphql_rate_limit_without_graphql_reset_is_unknown(
             ),
         )
 
-    with pytest.raises(gh_rate_limit.GitHubRateLimited) as caught:
-        runner.run_gh_read_command(
-            ["gh", "pr", "list", "--state", "open"],
-            command_runner=fake_run,
-        )
+    with caplog.at_level("WARNING"):
+        with pytest.raises(gh_rate_limit.GitHubRateLimited) as caught:
+            runner.run_gh_read_command(
+                ["gh", "pr", "list", "--state", "open"],
+                command_runner=fake_run,
+            )
     assert calls == [
         ["gh", "pr", "list", "--state", "open"],
         ["gh", "api", "rate_limit"],
     ]
     assert caught.value.reset is None
+    assert "reset=None" in caplog.text
 
 
 def test_gh_read_command_rate_limit_without_a_reset_probe(monkeypatch):
