@@ -252,7 +252,10 @@ def _rate_limited_pr_read(remote: FakeRemote, refused: list,
             )
         if _starts_with(command, ["gh", "api", "rate_limit"]):
             reset_calls.append(list(command))
-            return json.dumps({"resources": {"core": {"reset": 1900000000}}})
+            return json.dumps({"resources": {
+                "core": {"reset": 1900000000},
+                "graphql": {"reset": 1900000000},
+            }})
         return remote(command, **kwargs)
     return run
 

@@ -399,7 +399,10 @@ def _rate_limited_closed_read(real_run, refused: list, reset_calls: list):
             )
         if command_is(command, "gh", "api", "rate_limit"):
             reset_calls.append(list(command))
-            return json.dumps({"resources": {"core": {"reset": 1900000000}}})
+            return json.dumps({"resources": {
+                "core": {"reset": 1900000000},
+                "graphql": {"reset": 1900000000},
+            }})
         return real_run(command, **kwargs)
     return run
 
