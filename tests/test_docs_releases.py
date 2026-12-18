@@ -6,6 +6,7 @@ These tests compare those sources instead of freezing a release snapshot.
 """
 import json
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -477,3 +478,39 @@ def test_docs_files_are_not_release_pages_with_unparseable_names():
             assert RELEASE_SLUG_PATTERN.fullmatch(path.stem), path
         if path.parent == DOCS_DIR / "zh" and path.name.startswith("release-"):
             assert RELEASE_SLUG_PATTERN.fullmatch(path.stem), path
+
+
+def status_command_outcome(parser, command: str) -> str:
+    """Parse a documented `orbi status ...` command through the real CLI
+    parser: its resolved command, or the rejection exit code."""
+    try:
+        return parser.parse_args(shlex.split(command)[1:]).command
+    except SystemExit as rejected:
+        return f"rejected (exit {rejected.code})"
+
+
+def test_release_page_status_commands_use_flags_the_cli_accepts():
+    """Issue #2720: release pages must not advertise flags the real status
+    parser rejects (`orbi status --json --read-only` shipped on v0.7.91)."""
+    from orbi.cli_parser import build_parser
+
+    parser = build_parser("test")
+    for directory in (DOCS_DIR, DOCS_DIR / "zh"):
+        for path in sorted(directory.glob("release-v*.mdx")):
+            page = path.read_text(encoding="utf-8")
+            # Descriptions often write the command without code spans
+            # (docs/release-v0.7.8.mdx:3), so the rejected flag is banned
+            # outright, backticked or not.
+            assert "--read-only" not in page, (
+                f"{path} advertises the rejected --read-only flag"
+            )
+            for match in re.finditer(r"`(orbi status(?: [^`]*)?)`", page):
+                outcome = status_command_outcome(parser, match.group(1))
+                assert outcome == "status", (
+                    f"{path} advertises an unsupported status command: "
+                    f"{match.group(1)!r} ({outcome})"
+                )
+    assert (
+        status_command_outcome(parser, "orbi status --json --read-only")
+        == "rejected (exit 2)"
+    )
