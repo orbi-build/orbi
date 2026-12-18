@@ -120,6 +120,12 @@ This applies to every ticket of that class, whatever label, event, file or
 command it names: the ticket carries the rule in its own text rather than
 leaving the write implicit.
 
+When a requirement allows the same keyed item to be answered or written more
+than once, the ticket must state which write wins: the newest write wins, it
+replaces what the earlier one wrote for that key instead of appending a second
+contradictory line, every stage that reads the item carries out that same
+newest write, and items written for other keys are kept.
+
 ## Outbound links carry their origin
 
 Every link to `orbi.build` that leaves this project — README, docs pages,
