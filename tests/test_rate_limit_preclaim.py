@@ -49,7 +49,10 @@ def _refusing_run(gh: FakeGh, refused: list, reset_calls: list):
     def run(command, **kwargs):
         if command_is(command, "gh", "api", "rate_limit"):
             reset_calls.append(list(command))
-            return json.dumps({"resources": {"core": {"reset": RESET}}})
+            return json.dumps({"resources": {
+                "core": {"reset": RESET},
+                "graphql": {"reset": RESET},
+            }})
         if (
             command_is(command, "gh", "issue", "list")
             or command_is(command, "gh", "pr", "list")
