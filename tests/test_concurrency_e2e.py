@@ -136,7 +136,8 @@ if args[:2] == ["issue", "list"]:
         # payload carries `state` (the resumable scan checks it).
         {"number": int(num), "state": "OPEN",
          "title": issue["title"],
-         "body": issue.get("body", "")}
+         "body": issue.get("body", ""),
+         "labels": [{"name": name} for name in issue["labels"]]}
         for num, issue in sorted(
             state["issues"].items(), key=lambda kv: int(kv[0])
         )
@@ -189,7 +190,20 @@ elif args[:2] == ["issue", "view"]:
         ]
         print(json.dumps({"comments": comments}))
 elif args[:2] == ["pr", "list"]:
+    if "--head" not in args:
+        print("[]")
+        sys.exit(0)
     branch = args[args.index("--head") + 1]
+    # A PR exists only with a delivery branch (pushed or local worktree).
+    if not git("ls-remote", "--heads", "origin", branch):
+        local = subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet",
+             f"refs/heads/{branch}"],
+            capture_output=True, text=True,
+        )
+        if local.returncode != 0:
+            print("[]")
+            sys.exit(0)
     head = git("rev-parse", "HEAD")
     # Stable delivery branch shape: orbi-owner-repo-issue-<n>.
     issue_num = branch.split("-issue-", 1)[1]

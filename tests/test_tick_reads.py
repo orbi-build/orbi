@@ -67,10 +67,14 @@ def _contents_reads(gh):
     ]
 
 
+def _issue_lists(gh):
+    return _commands(gh, ["gh", "issue", "list"])
+
+
 def _blocked_lists(gh):
     return [
-        command for command in _commands(gh, ["gh", "issue", "list"])
-        if BLOCKED_LABEL in command
+        command for command in _issue_lists(gh)
+        if any(BLOCKED_LABEL in argument for argument in command)
     ]
 
 
@@ -122,6 +126,7 @@ def test_an_idle_tick_reads_each_repository_and_blocked_issue_once(
     assert _idle_tick(monkeypatch, gh, tmp_path) is None
 
     assert len(_contents_reads(gh)) == 1, gh.commands
+    assert len(_issue_lists(gh)) == 1, gh.commands
     assert len(_blocked_lists(gh)) == 1, gh.commands
     assert sorted(_comments_issue(command) for command in _comments_reads(gh)) == ["11", "12"]
 
@@ -144,6 +149,7 @@ def test_every_tick_reads_the_shared_state_once_again(monkeypatch, tmp_path):
 
     # One read per tick, and one tick is one process: two ticks, two reads.
     assert len(_contents_reads(gh)) == 2, gh.commands
+    assert len(_issue_lists(gh)) == 2, gh.commands
     assert len(_blocked_lists(gh)) == 2, gh.commands
     assert len(_comments_reads(gh)) == 2, gh.commands
 
@@ -161,6 +167,19 @@ def test_a_scan_run_outside_a_tick_still_reads_for_itself(monkeypatch):
 
     assert len(_blocked_lists(gh)) == 2, gh.commands
     assert len(_comments_reads(gh)) == 2, gh.commands
+
+
+def test_an_empty_idle_tick_shows_one_open_issue_list_read(
+    monkeypatch, tmp_path,
+):
+    """Acceptance #2743: an idle tick on a repository with an empty queue
+    makes at most ONE open-Issue list read."""
+    gh = FakeGh(REPO)
+    gh.set_repo_config('dispatch_label = "repo-ready"\n')
+
+    assert _idle_tick(monkeypatch, gh, tmp_path) is None
+
+    assert len(_issue_lists(gh)) == 1, gh.commands
 
 
 # --------------------------------------------------------------------------

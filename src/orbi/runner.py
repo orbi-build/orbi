@@ -219,6 +219,7 @@ from orbi.cli_source import CliInstallError, refresh_cli_install
 from orbi.comment_trust import trusted_comments
 from orbi.epic_reconciliation import verify_epic_complete
 from orbi.comment_write import comment_issue
+from orbi import open_issue_read
 from orbi.github import (
     RESUME_PR_STATE_TIMEOUT_SECONDS,
     run_gh_read_command,
@@ -1977,10 +1978,9 @@ def log_ready_outside_milestone(
             config, repo, active_milestone,
         )
         try:
-            issues = list_issues(
-                repo, state="open", label=dispatch_label,
-                json_fields="number,milestone", limit=1000, timeout=30,
-            )
+            issues = open_issue_read.open_issues(
+                repo, dispatch_label=dispatch_label, timeout=30,
+            ).queue_candidates(limit=1000)
             outside = [
                 issue for issue in issues
                 if not isinstance(issue.get("milestone"), dict)

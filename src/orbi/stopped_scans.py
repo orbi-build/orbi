@@ -54,7 +54,9 @@ def run(
         # and base-branch-red scans already read this label and every
         # blocked Issue's comments, so the answer scan walks that same state
         # instead of listing the label and reading the comments again.
-        reads = blocked_scan.blocked_reads(repo)
+        reads = blocked_scan.blocked_reads(
+            repo, dispatch_label=dispatch_label,
+        )
         for issue in reads.blocked_issues():
             ticket_command.execute_command(
                 repo, int(issue["number"]), ANSWER_COMMAND,

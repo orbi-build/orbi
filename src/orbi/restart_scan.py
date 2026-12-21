@@ -23,11 +23,10 @@ import os
 import re
 from pathlib import Path
 
-from orbi import run_state
+from orbi import open_issue_read, run_state
 from orbi.delivery_labels import label_name_set
 from orbi import delivery_labels
 from orbi.delivery_scene import DeliveryScene, body_markers, classify
-from orbi.github import list_issues
 from orbi.journal import event
 from orbi.pilot_slots import slot_occupancy
 
@@ -188,6 +187,7 @@ def _this_deployments_run(
 def pick_in_progress_issue(
     repo: str, slot_dir: Path, max_concurrency: int,
     repo_dir: Path | None = None,
+    dispatch_label: str | None = None,
 ) -> dict | None:
     """Return one in-flight Issue THIS deployment started and must resume.
 
@@ -224,23 +224,13 @@ def pick_in_progress_issue(
     for _, holder in slot_occupancy(slot_dir, max_concurrency):
         if holder is not None and holder != mine:
             return None
-    # `labels`: a P0 a killed runner left behind keeps its priority in the
-    # progress comment on resume. `milestone`: a release run killed
-    # mid-release is resumed with THIS dict, and `process_release` scopes its
-    # leftover-delivery gate to the release's own Milestone — the Issue is
-    # the authority (never `active_milestone`: a resume is not gated by a
-    # Milestone change).
-    issues = list_issues(
-        repo, state="open",
-        search=(
-            f"label:{delivery_labels.IN_PROGRESS_LABEL} "
-            f"-label:{delivery_labels.PR_OPENED_LABEL} -label:{delivery_labels.FIX_NEEDED_LABEL} "
-            f"-label:{delivery_labels.MERGED_LABEL} -label:{delivery_labels.BLOCKED_LABEL} "
-            f"-label:{delivery_labels.EPIC_LABEL}"
-        ),
-        json_fields="number,title,body,labels,milestone",
-        limit=IN_FLIGHT_SCAN_LIMIT,
-    )
+    # The partition comes from the tick's one open-Issue read (Issue #2743);
+    # `labels`, `body` and `milestone` ride along (a P0 a killed runner left
+    # behind keeps its priority in the resume comment, and a release run
+    # killed mid-release is resumed with its own Milestone dict).
+    issues = open_issue_read.open_issues(
+        repo, dispatch_label=dispatch_label,
+    ).in_progress_candidates(limit=IN_FLIGHT_SCAN_LIMIT)
     for candidate in issues:
         number = int(candidate["number"])
         # The same pure classification the dispatch runs: this scan hands

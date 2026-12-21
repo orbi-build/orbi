@@ -288,17 +288,19 @@ def install_fake_gh(monkeypatch, comments: list[str],
                         ],
                     })
                 if command[2] == "list":
-                    # Both opened-PR states are scanned (Issue #70):
-                    # `ai-fix-needed` (Fixer work) and `ai-pr-opened`
-                    # (awaiting review). The opened-PR search string
-                    # carries `label:ai-fix-needed`, so it is
-                    # recognized here; every other scan is empty.
-                    if "label:ai-fix-needed" in " ".join(command):
+                    # One shared open-Issue read feeds every scan (Issue
+                    # #2743); this scene serves the opened-PR Issue.
+                    if any(arg.startswith("label:ai-ready,")
+                           for arg in command):
                         return json.dumps([{
                             "number": ISSUE_NUMBER,
                             "title": "Continue fixing the same PR",
                             "state": "OPEN",
+                            "body": "",
                             "url": f"https://github.com/{REPO}/issues/{ISSUE_NUMBER}",
+                            "labels": [
+                                {"name": name} for name in labels
+                            ],
                         }])
                     return "[]"
                 return ""
@@ -777,12 +779,14 @@ def test_e2e_pr_opened_without_fix_needed_never_starts_a_fixer(
         if command[:1] == ["gh"] and command[1] == "issue":
             if command[2] == "list":
                 search = " ".join(command)
-                if "label:ai-fix-needed" in search:
+                if "label:ai-ready," in search:
                     return json.dumps([{
                         "number": ISSUE_NUMBER,
                         "title": "Continue fixing the same PR",
                         "state": "OPEN",
+                        "body": "",
                         "url": f"https://github.com/{REPO}/issues/{ISSUE_NUMBER}",
+                        "labels": [{"name": "ai-pr-opened"}],
                     }])
                 raise AssertionError(f"unexpected command: {command}")
             if command[2] == "view":

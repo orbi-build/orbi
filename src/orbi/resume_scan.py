@@ -10,12 +10,11 @@ shared by the two label sets it runs for: the reviewable states
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
-from orbi import delivery_labels, resume_decision, run_state
-from orbi.github import list_issues
+from orbi import delivery_labels, open_issue_read, resume_decision, run_state
 from orbi.pilot_slots import slot_held_deliveries
 
 
@@ -98,7 +97,7 @@ def pick_resumable_delivery(
     ready_label = delivery_labels.queue_label(ready_label)
     return _pick_opened_pr_delivery(
         repo, slot_dir, max_concurrency, repo_dir,
-        search_labels=(delivery_labels.FIX_NEEDED_LABEL, delivery_labels.PR_OPENED_LABEL),
+        awaiting_merge=False,
         hooks=hooks, language_code=language_code, ready_label=ready_label,
         status_url=status_url, review_waiting=review_waiting, config=config,
         comment_cache=comment_cache,
@@ -137,7 +136,7 @@ def pick_awaiting_merge_delivery(
     ready_label = delivery_labels.queue_label(ready_label)
     return _pick_opened_pr_delivery(
         repo, slot_dir, max_concurrency, repo_dir,
-        search_labels=(delivery_labels.AWAITING_MERGE_LABEL,),
+        awaiting_merge=True,
         hooks=hooks, language_code=language_code, ready_label=ready_label,
         status_url=status_url,
     )
@@ -145,7 +144,7 @@ def pick_awaiting_merge_delivery(
 
 def _pick_opened_pr_delivery(
     repo: str, slot_dir: Path, max_concurrency: int,
-    repo_dir: Path | None, *, search_labels: Sequence[str],
+    repo_dir: Path | None, *, awaiting_merge: bool,
     hooks: ResumeHooks, language_code: str,
     ready_label: str | None = None, status_url: str | None = None,
     review_waiting: list[dict] | None = None, config=None,
@@ -153,11 +152,12 @@ def _pick_opened_pr_delivery(
 ) -> tuple[dict, dict] | None:
     """Scan ONE opened-PR label set for the oldest FREE resumable delivery.
 
-    `search_labels` is the label group the query matches (GitHub's OR
-    within one `label:` qualifier): the reviewable states for
-    `pick_resumable_delivery`, the single `ai-awaiting-merge` state for
-    `pick_awaiting_merge_delivery`. Everything else is shared, so the
-    two scans can never drift apart in candidate handling:
+    `awaiting_merge` selects the single `ai-awaiting-merge` partition
+    (`pick_awaiting_merge_delivery`); otherwise the partition is the two
+    reviewable opened-PR states (`pick_resumable_delivery`). Both come
+    from the tick's one open-Issue read (`orbi.open_issue_read`).
+    Everything else is shared, so the two scans can never drift apart in
+    candidate handling:
 
     Only the deliveries a live co-runner CURRENTLY holds are skipped:
     every holder names its (repo, issue) in its slot file
@@ -191,24 +191,18 @@ def _pick_opened_pr_delivery(
     """
     ready_label = delivery_labels.queue_label(ready_label)
     held = slot_held_deliveries(slot_dir, max_concurrency)
-    # `label:a,b` is GitHub's OR within one label qualifier (verified live:
-    # repeating the qualifier matches only the first label).
     # `ai-in-progress` is intentionally NOT excluded: a killed review runner
-    # leaves the backfilled in-flight label behind, and the positive
-    # qualifier above already keeps implement-phase Issues out. `labels`: a
-    # resumed P0 delivery keeps its priority in the progress comment through
-    # review/merge. `body`: the scene classification reads the delivery
-    # markers — without it the #726 external routing of a marker ticket with
-    # no trusted scene comment is unreachable in production (the probe read a
-    # body the query never fetched).
-    issues = list_issues(
-        repo, state="open",
-        search=(
-            f"label:{','.join(search_labels)} "
-            f"-label:{delivery_labels.BLOCKED_LABEL} -label:{delivery_labels.MERGED_LABEL} sort:created-asc"
-        ),
-        json_fields="number,title,state,url,labels,body",
-        limit=OPENED_PR_SCAN_LIMIT,
+    # leaves the backfilled in-flight label behind, and the positive opened-PR
+    # label partition already keeps implement-phase Issues out. The
+    # partition carries `labels`, `body`, `state` and `url` from the tick's
+    # one open-Issue read (`orbi.open_issue_read`, Issue #2743).
+    reader = open_issue_read.open_issues(
+        repo, dispatch_label=ready_label,
+    )
+    issues = (
+        reader.awaiting_merge_candidates(limit=OPENED_PR_SCAN_LIMIT)
+        if awaiting_merge
+        else reader.opened_pr_candidates(limit=OPENED_PR_SCAN_LIMIT)
     )
     for issue in issues:
         if issue.get("state") != "OPEN":

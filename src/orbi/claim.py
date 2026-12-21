@@ -11,11 +11,11 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from itertools import chain
 from pathlib import Path
 
-from orbi import base_ci_fix, check_permission, gh_rate_limit, gitops, stopped_scans
+from orbi import base_ci_fix, check_permission, gh_rate_limit, gitops, open_issue_read, stopped_scans
 from orbi import milestone as milestone_bookkeeping
 from orbi import claim_decision
 from orbi.claim_decision import is_epic, is_release
@@ -29,8 +29,9 @@ from orbi.comment_write import comment_issue
 from orbi.github import (
     close_issue,
     filter_same_repository_prs, issue_comments,
-    issue_view, list_issues, list_pull_requests, pr_comments,
+    issue_view, list_pull_requests, pr_comments,
 )
+from orbi.open_issue_read import SCAN_CEILING, SCAN_WINDOW, _scan_windows
 from orbi.journal import LOGGER, current_run_id, event, new_run_id, set_run_id
 from orbi.pilot_slots import slot_held_deliveries
 from orbi.restart_scan import pick_in_progress_issue
@@ -43,183 +44,17 @@ from orbi.effective_config import resolve_repo_context
 from orbi.repo_config import merged_repo_language
 
 
-# Ready scans: P0 urgent Issues are claimed before
-# bugs, bugs before new features — if the delivery loop is broken,
-# claiming enhancements only piles up unreviewed PRs, and a production
-# outage (P0) must not wait behind ordinary work. The P0 scan runs
-# first, then the bug scan, then the plain ready scan — each with the
-# exact same exclusions. No priority numbers, no separate queue, no
-# new state machine: three `gh issue list` searches with the same
-# blockedBy semantics. `p0` is a plain label, not a
-# delivery state: it only orders the pickup.
-#
-# Every ready-queue scan (these three plus the release and
-# external-takeover fallbacks) reads its candidates through THIS one
-# qualifier string, so none of them can drift out of the shared
-# contract: the five delivery-state exclusions AND the creation order.
-# `sort:created-asc` (Issue #1914) is GitHub's documented
-# advanced-search order qualifier — `gh issue list --help` ships it,
-# the opened-PR scans already use it (#1734, #1792). A search without
-# it returns the NEWEST-created Issue first, and
-# `claim_decision.pick_from_scan` claims the first claimable one: newer
-# tickets then overtook Issues that had waited hours in a busy queue.
-def ready_scan_qualifiers() -> str:
-    """The one shared qualifier string: the delivery-state exclusions."""
-    return (
-        " ".join(
-            f"-label:{label}"
-            for label in claim_decision.delivery_state_exclusions()
-        )
-        + " sort:created-asc"
-    )
+# Ready pickup order: P0 urgent Issues are claimed before bugs, bugs before
+# new features — if the delivery loop is broken, claiming enhancements only
+# piles up unreviewed PRs, and a production outage (P0) must not wait behind
+# ordinary work. The five pickup partitions (p0, bug, plain, release
+# fallback, external takeover) are ALL built in memory from the tick's one
+# open-Issue read (`orbi.open_issue_read`, Issue #2743), in this exact order.
+# The shared delivery-state exclusions, Milestone scope and creation order
+# live in that one reader, so no partition can drift out of the contract.
 
-
-def ready_searches(active_milestone: str | None = None,
-                   dispatch_label: str | None = None) -> tuple[str, str, str]:
-    """Return the three ready scans (p0, bug, plain) in pickup order.
-
-    With a configured `active_milestone` every scan
-    carries the `milestone:"<title>"` qualifier — the quoted form is
-    the contract because milestone titles may contain spaces or
-    special characters (verified against the live API). The scope is
-    part of the QUERY, so an Issue of another Milestone (or of no
-    Milestone) never enters the result set, and a `v0.2.0` Issue
-    without `ai-ready` never does either: the `label:ai-ready`
-    qualifier stays. The Milestone is a version scope, not a
-    replacement for the `ai-ready` execution switch. P0 does NOT
-    cross milestones: the active Milestone is
-    the claim scope of EVERY fresh claim, and `p0` only orders the
-    pickup inside it — one uniform rule, no special case. Without a
-    configured Milestone the scans carry no `milestone:` scope at all
-    (the pre-#139 queries, plus the Issue #1914 order qualifier).
-
-    Every scan reads its candidates oldest-created first
-    (`sort:created-asc`, Issue #1914): inside one scan the Issue that
-    has waited longest is claimed first, so a busy queue drains in the
-    order the maintainer queued it. The order BETWEEN the scans is
-    unchanged (p0, then bug, then plain).
-    """
-    dispatch_label = delivery_labels.queue_label(dispatch_label)
-    scope = (
-        f' milestone:"{active_milestone}"' if active_milestone else ""
-    )
-    # The queue label is a delivery-policy key; every other role comes
-    # from labels.toml (Issue #2347).
-    label = delivery_labels.queue_label(dispatch_label)
-    return (
-        f"label:{label} label:{delivery_labels.P0_LABEL}{scope} {ready_scan_qualifiers()}",
-        f"label:{label} label:{delivery_labels.BUG_LABEL}{scope} "
-        f"{ready_scan_qualifiers()}",
-        f"label:{label}{scope} {ready_scan_qualifiers()}",
-    )
-
-
-def release_fallback_search(active_milestone: str | None = None,
-                            dispatch_label: str | None = None) -> str:
-    """Return the release fallback scan query.
-
-    A Release task is a closing action and must never compete with an
-    ordinary delivery for the slot: it is claimed only after the three
-    ordinary ready scans (p0/bug/plain) found nothing claimable. The
-    query keeps `label:ai-ready` (the human execution switch — a release
-    Issue without it stays waiting, as before) plus `label:ai-release`
-    and the same five delivery-state exclusions and oldest-created
-    order as the ordinary scans (`READY_SCAN_QUALIFIERS`, Issue
-    #1914). With a configured `active_milestone` it
-    carries the same `milestone:"<title>"` scope (the quoted form is the
-    contract, same as `ready_searches`). `ai-epic` is excluded by the
-    code-layer Epic guard in `claim_decision.pick_from_scan`, not the
-    query.
-    """
-    dispatch_label = delivery_labels.queue_label(dispatch_label)
-    scope = (
-        f' milestone:"{active_milestone}"' if active_milestone else ""
-    )
-    label = delivery_labels.queue_label(dispatch_label)
-    return (
-        f"label:{label} label:{delivery_labels.RELEASE_LABEL}{scope} "
-        f"{ready_scan_qualifiers()}"
-    )
-
-
-def external_takeover_search(dispatch_label: str | None = None) -> str:
-    """Return the external-takeover scan query (Issue #842, decision D1).
-
-    The FIFTH and last ready scan: it runs only after the three
-    ordinary ready scans and the release fallback found nothing
-    claimable — an external review is supplementary capacity and never
-    competes with this version's deliveries for the slot. It is the
-    repository's FIRST scan WITHOUT the `milestone:"<title>"`
-    qualifier, and it takes no `active_milestone` argument at all: an
-    external contribution is not part of any version's delivery scope,
-    and scoping it into the active Milestone would let an external PR
-    block the release gate forever. The candidate set is the ready
-    queue whose body mentions the triage workflow's external-PR marker
-    (a body-text term — GitHub's search tokenizes the marker loosely,
-    verified against the live API, so the term is a candidate PREFILTER
-    only); the exact `EXTERNAL_PR_RE` marker check is the code-layer
-    guard in `claim_decision.pick_from_scan` (`external_only=True`).
-    `ai-epic` and `ai-release` stay excluded by the same code-layer
-    guards as every other scan. The candidate order is the ready queue's own: oldest
-    Issue first (`READY_SCAN_QUALIFIERS`, Issue #1914).
-    """
-    dispatch_label = delivery_labels.queue_label(dispatch_label)
-    label = delivery_labels.queue_label(dispatch_label)
-    return (
-        f'label:{label} "orbi:external-pr" in:body '
-        f"{ready_scan_qualifiers()}"
-    )
-
-
-# Every per-tick candidate scan reads past its first window (Issue #2488).
-# ONE window is the historical single list read — `--limit 200` — so a
-# repository with fewer candidates makes exactly the reads it always made.
-# A FULL window means there may be more, and the next window is the same
-# query with a doubled `--limit`: the first page stays the fast path, and the
-# candidates behind it are read only when the answer needs them (the pickup
-# asks for the next window when the current one held nothing claimable; the
-# Epic and open-PR sweeps iterate until the windows end). The ceiling is
-# GitHub's own: one search query serves at most 1000 results (verified with a
-# live call — `gh issue list --search ... --limit 1500` still returned 1000),
-# so a wider window would read nothing new.
-SCAN_WINDOW = 200
-SCAN_CEILING = 1000
-
-
-def _scan_windows(fetch: Callable[[int], list[dict]]) -> Iterator[list[dict]]:
-    """Yield one list query's candidates, one window at a time.
-
-    A window carries only the candidates no earlier window returned
-    (matched by `number`, a malformed item by itself), so a caller
-    processing candidates as they arrive never handles one twice — not even
-    when a wider window re-reads the same query in a different order, or
-    after the caller closed one of them.
-    """
-    limit = SCAN_WINDOW
-    seen: set = set()
-    while True:
-        items = fetch(limit)
-        keys = [item.get("number") if isinstance(item, dict) else item
-                for item in items]
-        yield [item for item, key in zip(items, keys) if key not in seen]
-        seen.update(keys)
-        if len(items) < limit or limit >= SCAN_CEILING:
-            return
-        limit = min(limit * 2, SCAN_CEILING)
-
-
-def issue_scan_windows(
-    repo: str, *, search: str, json_fields: str, timeout: int | None = None,
-) -> Iterator[list[dict]]:
-    """The ONE windowed read behind every per-tick Issue scan (Issue #2488).
-
-    The ready pickup, the open-Epic sweep and the release/external fallbacks
-    all ask this, so none of them can keep a cut-off of its own.
-    """
-    return _scan_windows(lambda limit: list_issues(
-        repo, state="open", search=search, json_fields=json_fields,
-        limit=limit, timeout=timeout,
-    ))
+# The one windowed open-Issue read lives in `orbi.open_issue_read`
+# (Issue #2743); the open-PR sweep keeps the same windowed read here.
 
 
 def open_pr_scan_windows(
@@ -232,12 +67,14 @@ def open_pr_scan_windows(
     ))
 
 
-def reconcile_open_epics(repo: str, run_id: str, language_code: str) -> list[str]:
+def reconcile_open_epics(
+    repo: str, run_id: str, language_code: str,
+    dispatch_label: str | None = None,
+) -> list[str]:
     """Sweep open Epics once per tick; ordinary pickup must not depend on it."""
-    epics = chain.from_iterable(issue_scan_windows(
-        repo, search=f"label:{delivery_labels.EPIC_LABEL}",
-        json_fields="number,body,labels",
-    ))
+    epics = open_issue_read.open_issues(
+        repo, dispatch_label=dispatch_label,
+    ).epics()
     evidence: list[str] = []
     for listed_epic in epics:
         number = listed_epic.get("number")
@@ -369,28 +206,18 @@ def _read_failed(
         raise
 
 
-def _pick_from_search(
-    repo: str, *, search: str, json_fields: str, timeout: int | None,
+def _pick_from_candidates(
+    repo: str, issues: list[dict], *,
     raise_on_read_failure: bool, allow_release: bool = False,
     active_milestone: str | None = None, ready_label: str | None = None,
     external_only: bool = False, held: frozenset = frozenset(),
 ) -> dict | None:
-    """Claim from ONE scan query, reading a further window only when needed.
-
-    The first window is the single `--limit 200` read this scan always made;
-    `claim_decision.pick_from_scan` asks for the next one only after a
-    window held nothing claimable (Issue #2488), so a queue its first
-    window answers costs exactly the one read it always cost. A failed read of ANY window raises to
-    `pick_issue`'s single fail-open, never a silent empty scan.
-    """
-    windows = issue_scan_windows(
-        repo, search=search, json_fields=json_fields, timeout=timeout,
-    )
+    """Claim from ONE in-memory partition of the tick's open-Issue read."""
     return claim_decision.pick_from_scan(
-        next(windows), repo, allow_release=allow_release,
+        issues, repo, allow_release=allow_release,
         active_milestone=active_milestone, ready_label=ready_label,
         external_only=external_only, held=held,
-        raise_on_read_failure=raise_on_read_failure, windows=windows,
+        raise_on_read_failure=raise_on_read_failure,
         read_failed=_read_failed,
     )
 
@@ -402,10 +229,9 @@ def pick_issue(repo: str, active_milestone: str | None = None,
                raise_on_read_failure: bool = False) -> dict | None:
     """The fresh claim: the five scans behind ONE fail-open read contract.
 
-    `_scan_searches` runs them in pickup order (p0, bug, plain, release
-    fallback, external takeover) and each reads its first window and a
-    further one only when the answer needs it (Issue #2488). A failed read
-    of ANY window lands here exactly once (`_read_failed`,
+    `_scan_searches` partitions the tick's ONE open-Issue read in pickup
+    order (p0, bug, plain, release fallback, external takeover; Issue
+    #2743). A failed read of ANY window lands here exactly once (`_read_failed`,
     `blocked_by_check_failed`): the claim fails open — this tick claims
     nothing from this repo and the next tick retries the query — while an
     OBSERVER (`orbi status` with `raise_on_read_failure`) is given the
@@ -439,8 +265,8 @@ def _scan_searches(
     three ordinary scans skip an `ai-release` one (`release_not_claimed`).
     The P0 scan runs first, then the bug scan, then the plain one, each with
     the same exclusions and, with a configured `active_milestone`, the same
-    `milestone:"<title>"` scope in the query (see `ready_searches`); a failed
-    scan still fails open, never a silent claim of the wrong version. `held`
+    `milestone:"<title>"` scope; a failed read still fails open, never a
+    silent claim of the wrong version. `held`
     carries the deliveries live co-runners work on RIGHT NOW, so a second
     runner re-scanning in the same tick yields instead of claiming the same
     Issue (#1319), and `timeout` is the CALLER's read bound (the status
@@ -450,45 +276,37 @@ def _scan_searches(
     external-takeover scan (FIFTH and last: the one scan without the
     Milestone qualifier, restricted by the code-layer marker guard) follow.
     """
-    for search in ready_searches(active_milestone, dispatch_label):
-        picked = _pick_from_search(
-            repo, search=search,
-            json_fields="number,title,body,labels,blockedBy,author",
-            timeout=timeout, held=held, ready_label=dispatch_label,
-            raise_on_read_failure=raise_on_read_failure,
+    reader = open_issue_read.open_issues(
+        repo, dispatch_label=dispatch_label, timeout=timeout,
+    )
+    for tier_label in (delivery_labels.P0_LABEL, delivery_labels.BUG_LABEL, None):
+        picked = _pick_from_candidates(
+            repo, reader.ready_candidates(
+                active_milestone, tier_label=tier_label,
+            ),
+            raise_on_read_failure=raise_on_read_failure, held=held,
+            ready_label=dispatch_label,
         )
         if picked is not None:
             return picked
-    # Release fallback: only when no ordinary delivery
-    # (p0/bug/plain) is claimable. The query keeps `label:ai-ready` +
-    # `label:ai-release` and the same delivery-state exclusions; the Epic
-    # and blockedBy guards still apply via `claim_decision.pick_from_scan`.
-    # Issue #663: the release candidate also passes the Milestone
-    # completeness gate there, so the query fetches `milestone`.
-    picked = _pick_from_search(
-        repo,
-        search=release_fallback_search(active_milestone, dispatch_label),
-        json_fields="number,title,body,labels,blockedBy,milestone",
-        timeout=timeout, held=held, allow_release=True,
-        active_milestone=active_milestone, ready_label=dispatch_label,
-        raise_on_read_failure=raise_on_read_failure,
+    # Release fallback: only when no ordinary delivery (p0/bug/plain) is
+    # claimable. The release candidate also passes the Milestone completeness
+    # gate inside `claim_decision.pick_from_scan`.
+    picked = _pick_from_candidates(
+        repo, reader.release_candidates(active_milestone),
+        raise_on_read_failure=raise_on_read_failure, held=held,
+        allow_release=True, active_milestone=active_milestone,
+        ready_label=dispatch_label,
     )
     if picked is not None:
         return picked
-    # External takeover fallback (Issue #842, decision D1): the FIFTH
-    # and last scan — after every ordinary delivery and the release
-    # fallback. It is the one scan WITHOUT the `milestone:"<title>"`
-    # qualifier (an external contribution belongs to no version's
-    # delivery scope, and the release gate must stay immune to external
-    # PRs), so the code layer keeps the scope: only a ticket whose body
-    # carries the exact triage marker is claimable here
-    # (`external_only`).
-    return _pick_from_search(
-        repo, search=external_takeover_search(dispatch_label),
-        json_fields="number,title,body,labels,blockedBy",
-        timeout=timeout, held=held, external_only=True,
-        ready_label=dispatch_label,
-        raise_on_read_failure=raise_on_read_failure,
+    # External takeover fallback (Issue #842, decision D1): the FIFTH and last
+    # scan — the one partition without a Milestone scope; the code layer keeps
+    # the scope with `external_only`.
+    return _pick_from_candidates(
+        repo, reader.external_candidates(),
+        raise_on_read_failure=raise_on_read_failure, held=held,
+        external_only=True, ready_label=dispatch_label,
     )
 
 
@@ -527,7 +345,9 @@ def _run_preclaim_sweeps(
     # Epic reconciliation is a per-tick bypass: a broken GitHub query or
     # mutation must never prevent the ordinary delivery scans.
     try:
-        reconcile_open_epics(repo, tick_run_id, repo_language)
+        reconcile_open_epics(
+            repo, tick_run_id, repo_language, dispatch_label=dispatch_label,
+        )
     except gh_rate_limit.GitHubRateLimited:
         raise
     except Exception:
@@ -576,7 +396,7 @@ def _run_preclaim_sweeps(
     # the base-branch-red scan (Issue #1825). Bypasses like the sweeps
     # above: a failed scan never prevents the ordinary delivery scans.
     try:
-        check_permission.recover(repo)
+        check_permission.recover(repo, dispatch_label=dispatch_label)
     except gh_rate_limit.GitHubRateLimited:
         raise
     except Exception:
@@ -675,9 +495,13 @@ def pick_next_delivery(
     # The restart scan keys on ai-in-progress alone (Issue #2309: the claim
     # removes the dispatch label), so it needs no repository policy read.
     for repo in repos:
+        _, dispatch_label, _ = resolve_repo_context(
+            config, repo, active_milestone,
+        )
         issue = pick_in_progress_issue(
             repo, slot_dir, max_concurrency,
             repo_dir=config.repo_dir if config is not None else None,
+            dispatch_label=dispatch_label,
         )
         if issue is not None:
             return repo, issue, None
@@ -775,7 +599,7 @@ def pick_ready_issue(
     loop (`pick_next_delivery`) and the observers — `orbi status`
     (`cli.ready_issue`) and the stale-pickup health check, both through
     `observe_ready_issue` — arrive here. It carries the claim's own
-    searches and delivery-state exclusions (see `ready_searches`), the
+    partitions and delivery-state exclusions (see `orbi.open_issue_read`), the
     repository policy's scan keys, the Epic/blockedBy/scene guards and
     the release + external-takeover fallbacks.
 
