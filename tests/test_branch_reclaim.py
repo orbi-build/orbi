@@ -88,7 +88,14 @@ class FakeRemote:
                 for branch, oid in sorted(self.heads.items())
             )
         if _starts_with(command, ["gh", "pr", "list"]):
-            return json.dumps(self.merged_prs)
+            head = (
+                command[command.index("--head") + 1]
+                if "--head" in command else None
+            )
+            return json.dumps([
+                pr for pr in self.merged_prs
+                if head is None or pr.get("headRefName") == head
+            ])
         if _starts_with(command, ["gh", "api", "-X", "DELETE"]):
             branch = command[4].split("/git/refs/heads/", 1)[1]
             failure = self.delete_failures.get(branch)
@@ -199,6 +206,45 @@ def test_reopened_issue_new_oid_is_not_deleted(monkeypatch):
     _reclaim(_config())
     assert remote.deleted_branches() == []
     assert remote.heads == {"orbi/owner-repo-issue-5": "new-oid"}
+
+
+def test_branch_candidate_lifecycle_reads_only_candidate_heads(
+    monkeypatch,
+):
+    """Issue #2744: the merged-PR read is scoped to each local candidate
+    branch and never issues the `--limit 1000` history list. The candidate
+    lifecycle — branch appears with no merged PR, its PR merges, the Issue
+    reopens with a new oid — reclaims the same branches as before."""
+    branch = "orbi/owner-repo-issue-7"
+    remote = FakeRemote(heads={branch: "oid-old"}, merged_prs=[])
+    monkeypatch.setattr(seam, "run_command", remote)
+
+    _reclaim(_config())
+    assert remote.heads == {branch: "oid-old"}
+
+    remote.merged_prs = [
+        {"number": 7, "headRefName": branch, "headRefOid": "oid-old"},
+    ]
+    _reclaim(_config())
+    assert remote.heads == {}
+    assert remote.deleted_branches() == [branch]
+
+    remote.heads = {branch: "oid-new"}
+    remote.merged_prs.append(
+        {"number": 8, "headRefName": branch, "headRefOid": "oid-newer"},
+    )
+    _reclaim(_config())
+    assert remote.heads == {branch: "oid-new"}
+    assert remote.deleted_branches() == [branch]
+
+    reads = [
+        command for command in remote.calls
+        if _starts_with(command, ["gh", "pr", "list"])
+    ]
+    assert reads, remote.calls
+    for command in reads:
+        assert command[command.index("--head") + 1] == branch, command
+        assert int(command[command.index("--limit") + 1]) < 1000, command
 
 
 # --- Acceptance 4: one DELETE failure does not stop the others --------------

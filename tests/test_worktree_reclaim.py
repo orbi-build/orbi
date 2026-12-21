@@ -110,20 +110,27 @@ def _closed(number: int, hours_ago: float, labels=()) -> dict:
     )
     return {
         "number": number,
+        "state": "CLOSED",
         "closedAt": closed_at,
         "labels": [{"name": name} for name in labels],
     }
 
 
 def _stub_closed(monkeypatch, *issues: dict) -> None:
-    """Stub the batched GitHub read; any repo answers with these Issues."""
+    """Stub the per-candidate Issue read; unlisted candidates read as open."""
+    by_number = {int(issue["number"]): issue for issue in issues}
 
-    def fake_list_issues(repo, *, state, json_fields, limit, **kwargs):
-        assert state == "closed"
-        assert "closedAt" in json_fields and "labels" in json_fields
-        return list(issues)
+    def fake_issue_view(number, fields, *, repo=None, **kwargs):
+        assert "closedAt" in fields and "labels" in fields
+        issue = by_number.get(int(number))
+        if issue is None:
+            return {
+                "number": int(number), "state": "OPEN",
+                "closedAt": None, "labels": [],
+            }
+        return issue
 
-    monkeypatch.setattr(seam, "list_issues", fake_list_issues)
+    monkeypatch.setattr(seam, "issue_view", fake_issue_view)
 
 
 def test_reclaims_closed_issue_worktree_past_window(tmp_path, monkeypatch, caplog):
@@ -348,6 +355,53 @@ def test_reclaims_closed_issue_with_terminal_label(
     assert str(worktree) not in _registered(repo)
 
 
+def test_candidate_lifecycle_never_reads_the_limit_1000_history(
+    tmp_path, monkeypatch,
+):
+    """Issue #2744: two ticks with the same local candidate set issue no
+    closed-Issue `--limit 1000` list — only the candidate Issue read. The
+    candidate appearing, closing past the window and reopening is still
+    reconciled exactly as before."""
+    repo = _git_repo(tmp_path / "repo")
+    worktree = _register(repo, "orbi-owner-repo-issue-9-abcd1234")
+    issue = {"number": 9, "state": "OPEN", "closedAt": None, "labels": []}
+    calls: list[list[str]] = []
+    real_run = seam.run_command
+
+    def run(command, **kwargs):
+        calls.append(list(command))
+        if command_is(command, "gh", "issue", "view"):
+            return json.dumps(issue)
+        return real_run(command, **kwargs)
+
+    monkeypatch.setattr(seam, "run_command", run)
+
+    runner.reclaim_released_worktrees(_config(repo), now=NOW)
+    runner.reclaim_released_worktrees(_config(repo), now=NOW)
+    assert str(worktree) in _registered(repo)
+    issue_reads = [
+        command for command in calls
+        if command_is(command, "gh", "issue", "view")
+    ]
+    assert len(issue_reads) == 2, calls
+    assert not any(
+        command_is(command, "gh", "issue", "list") for command in calls
+    ), calls
+
+    issue.update(
+        state="CLOSED",
+        closedAt=(NOW - timedelta(hours=100)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    )
+    runner.reclaim_released_worktrees(_config(repo), now=NOW)
+    assert str(worktree) not in _registered(repo)
+    assert not worktree.exists()
+
+    reopened = _register(repo, "orbi-owner-repo-issue-9-efgh5678")
+    issue["state"] = "OPEN"
+    runner.reclaim_released_worktrees(_config(repo), now=NOW)
+    assert str(reopened) in _registered(repo)
+
+
 def test_skips_unrecognized_names_and_unconfigured_slugs(
     tmp_path, monkeypatch,
 ):
@@ -374,14 +428,15 @@ def test_same_issue_number_in_two_source_repos_is_not_crossed(
     closed_one = _register(repo, "orbi-owner-one-issue-9-aaaaaaaa")
     open_two = _register(repo, "orbi-owner-two-issue-9-bbbbbbbb")
 
-    def fake_list_issues(repo, *, state, json_fields, limit, **kwargs):
-        assert state == "closed"
+    def fake_issue_view(number, fields, *, repo=None, **kwargs):
+        assert int(number) == 9
+        assert "closedAt" in fields and "labels" in fields
         if repo == "owner/one":
-            return [_closed(9, hours_ago=100)]
+            return _closed(9, hours_ago=100)
         assert repo == "owner/two"
-        return []
+        return {"number": 9, "state": "OPEN", "closedAt": None, "labels": []}
 
-    monkeypatch.setattr(seam, "list_issues", fake_list_issues)
+    monkeypatch.setattr(seam, "issue_view", fake_issue_view)
     config = _config(repo)
     config = dataclasses.replace(config, source_repos=["owner/one", "owner/two"])
     runner.reclaim_released_worktrees(config, now=NOW)
@@ -391,7 +446,7 @@ def test_same_issue_number_in_two_source_repos_is_not_crossed(
 
 def _rate_limited_closed_read(real_run, refused: list, reset_calls: list):
     def run(command, **kwargs):
-        if command_is(command, "gh", "issue", "list"):
+        if command_is(command, "gh", "issue", "view"):
             refused.append(list(command))
             raise subprocess.CalledProcessError(
                 1, command,
@@ -483,10 +538,10 @@ def test_read_failure_removes_nothing_and_warns(tmp_path, monkeypatch, caplog):
     repo = _git_repo(tmp_path / "repo")
     worktree = _register(repo, "orbi-owner-repo-issue-9-abcd1234")
 
-    def failing_list_issues(repo, **kwargs):
+    def failing_issue_view(number, fields, *, repo=None, **kwargs):
         raise RuntimeError("gh is down")
 
-    monkeypatch.setattr(seam, "list_issues", failing_list_issues)
+    monkeypatch.setattr(seam, "issue_view", failing_issue_view)
     with caplog.at_level(logging.WARNING, logger=LOGGER_NAME):
         runner.reclaim_released_worktrees(_config(repo), now=NOW)
     assert str(worktree) in _registered(repo)
@@ -566,7 +621,8 @@ def test_reclaims_a_closedat_written_in_another_offset(tmp_path, monkeypatch):
     closed_at = (NOW - timedelta(hours=100)).astimezone(
         timezone(timedelta(hours=8)),
     ).strftime("%Y-%m-%dT%H:%M:%S+08:00")
-    _stub_closed(monkeypatch, {"number": 21, "closedAt": closed_at, "labels": []})
+    _stub_closed(monkeypatch, {"number": 21, "state": "CLOSED",
+                                "closedAt": closed_at, "labels": []})
     runner.reclaim_released_worktrees(_config(repo), now=NOW)
     assert str(worktree) not in _registered(repo)
 
@@ -585,7 +641,7 @@ def test_keeps_worktree_with_unusable_closedat(
     worktree = _register(repo, "orbi-owner-repo-issue-14-abcd1234")
     _stub_closed(
         monkeypatch,
-        {"number": 14, "closedAt": closed_at, "labels": []},
+        {"number": 14, "state": "CLOSED", "closedAt": closed_at, "labels": []},
     )
     with caplog.at_level(logging.WARNING, logger=LOGGER_NAME):
         runner.reclaim_released_worktrees(_config(repo), now=NOW)
@@ -596,8 +652,8 @@ def test_noop_without_worktrees_directory(tmp_path, monkeypatch):
     """A deployment without any worktrees makes no GitHub read at all."""
     repo = _git_repo(tmp_path / "repo")
     called = []
-    monkeypatch.setattr(seam, "list_issues",
-        lambda *a, **k: called.append(a) or [],
+    monkeypatch.setattr(seam, "issue_view",
+        lambda *a, **k: called.append(a) or {},
     )
     runner.reclaim_released_worktrees(_config(repo), now=NOW)
     assert called == []
@@ -886,7 +942,8 @@ def test_reclaim_removes_a_retained_scene_of_a_closed_issue(
     assert wt.is_dir()
     _stub_closed(
         monkeypatch,
-        {"number": 4, "closedAt": (NOW - timedelta(hours=100)).isoformat(),
+        {"number": 4, "state": "CLOSED",
+         "closedAt": (NOW - timedelta(hours=100)).isoformat(),
          "labels": [{"name": BLOCKED_LABEL}]},
     )
 

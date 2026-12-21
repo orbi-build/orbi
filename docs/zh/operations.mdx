@@ -1337,9 +1337,9 @@ worktree 过去只增不减：每次交付都会留下
 机制删除它。现在每个 tick 开头——与启动前检查并列、在任何 slot 或
 领取之前——Runner 跑一次有界、幂等的回收（`reclaim_released_worktrees`）：
 只考虑 `repo_dir/.worktrees` 下、目录名匹配 orbi 命名且 slug 属于已
-配置 source repo 的**已注册** worktree，当 Issue 已关闭（每个涉及
-的 repo 一次批量 `gh issue list --state closed`）、且其 `closedAt`
-距今至少 `worktree_retain_hours`（部署 home 的 `orbi.toml`，默认
+配置 source repo 的**已注册** worktree，当 Issue 已关闭（每个本地候选
+Issue 号一次 `gh issue view` 直读，不再读取仓库的已关闭 Issue 历史
+列表，Issue #2744）、且其 `closedAt` 距今至少 `worktree_retain_hours`（部署 home 的 `orbi.toml`，默认
 168 小时即 7 天，Issue #2447）小时，就用 `git worktree remove
 --force` 移除。已关闭 Issue 的标签不再参与判断：关闭的 Issue 永远
 不会被恢复，所以人工关闭时留下的在途标签（`ai-ready`、
@@ -1388,7 +1388,8 @@ branch=<branch> head=<sha>`。保留从不改变 `ai-blocked` 的结果、从不
 回收，Runner 运行一个有界、幂等的扫描
 （`reclaim_merged_delivery_branches`）：它列出远端 `orbi/*` 头
 （`git ls-remote --heads origin 'orbi/*'`）与 source repo 的已合并 PR
-（`gh pr list --state merged`），仅当某个分支**当前**的远端 oid 等于
+（`gh pr list --state merged --head <branch>`，每个本地候选分支一页，
+不再读取已合并 PR 历史列表——Issue #2744），仅当某个分支**当前**的远端 oid 等于
 某个已合并 PR 的 `headRefOid` 时才删除它
 （`gh api -X DELETE repos/<repo>/git/refs/heads/<ref>`）。oid 匹配保护
 重新打开的 Issue 的新尝试：交付分支名按 Issue 固定，因此新尝试会推到

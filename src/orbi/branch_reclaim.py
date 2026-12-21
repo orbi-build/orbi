@@ -216,9 +216,10 @@ def reclaim_merged_delivery_branches(
         if not heads:
             return
         pr_read = True
-        merged = _merged_pr_heads(list_prs(
-            source_repo, state="merged", limit=1000,
-            json_fields="number,headRefName,headRefOid"))
+        merged = _merged_pr_heads([
+            pr for branch in sorted(heads)
+            for pr in list_prs(source_repo, state="merged", head=branch,
+                limit=100, json_fields="number,headRefName,headRefOid")])
     except Exception as exc:
         if pr_read and isinstance(exc, gh_rate_limit.GitHubRateLimited):
             raise

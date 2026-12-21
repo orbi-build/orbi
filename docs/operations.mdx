@@ -1564,9 +1564,10 @@ before any slot or claim — the Runner runs one bounded, idempotent
 reclamation pass (`reclaim_released_worktrees`): it considers ONLY
 registered worktrees under `repo_dir/.worktrees` whose name matches the
 orbi pattern for a CONFIGURED source repo, and removes one with
-`git worktree remove --force` when the Issue is closed (one batched
-`gh issue list --state closed` per involved repo) and its `closedAt` is
-at least `worktree_retain_hours` (deploy home's `orbi.toml`, default
+`git worktree remove --force` when the Issue is closed (one
+candidate-scoped `gh issue view` per local worktree's Issue number,
+never the repository's closed-Issue history list, Issue #2744) and its
+`closedAt` is at least `worktree_retain_hours` (deploy home's `orbi.toml`, default
 168 hours = seven days, Issue #2447) in the past. The labels of the
 closed Issue never matter: a closed Issue is never resumed, so a stale
 label (`ai-ready`, `ai-in-progress`, `ai-pr-opened`, `ai-fix-needed`)
@@ -1623,7 +1624,9 @@ the remote forever (255 such branches on 2026-09-28). At every tick
 start, beside the worktree reclamation, the Runner runs one bounded,
 idempotent pass (`reclaim_merged_delivery_branches`): it lists the
 remote `orbi/*` heads (`git ls-remote --heads origin 'orbi/*'`) and the
-source repo's MERGED PRs (`gh pr list --state merged`), and deletes a
+source repo's MERGED PRs for each local candidate branch
+(`gh pr list --state merged --head <branch>`, one page per candidate,
+never the merged-PR history list — Issue #2744), and deletes a
 branch only when its CURRENT remote oid equals a merged PR's
 `headRefOid` (`gh api -X DELETE repos/<repo>/git/refs/heads/<ref>`).
 The oid match protects a reopened Issue's new attempt: the delivery
