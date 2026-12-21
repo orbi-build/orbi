@@ -273,24 +273,42 @@ class FakeGh:
         return f"https://github.com/{REPO}/issues/{number}#issuecomment-1"
 
     def _issue_list(self, command, **_kwargs):
-        state = command[command.index("--state") + 1]
         limit = int(command[command.index("--limit") + 1])
+        fields = command[command.index("--json") + 1].split(",")
         search = (
             command[command.index("--search") + 1]
             if "--search" in command else ""
         )
+        wanted = {
+            name
+            for token in search.split()
+            if token.startswith("label:")
+            for name in token[len("label:"):].split(",")
+        }
         prefix = search.split('"')[1] if '"' in search else ""
         matches = [
             {
                 "number": number,
-                "url": f"https://github.com/{REPO}/issues/{number}",
                 "title": issue["title"],
+                "body": issue.get("body", ""),
+                "state": issue["state"],
+                "url": f"https://github.com/{REPO}/issues/{number}",
+                "labels": [
+                    {"name": name} for name in issue.get("labels", [])
+                ],
+                "milestone": issue.get("milestone"),
             }
             for number, issue in sorted(self.issues.items())
-            if issue["state"].lower() == state.lower()
-            and issue["title"].startswith(prefix)
+            if issue["title"].startswith(prefix)
+            and (not wanted or set(issue.get("labels", [])) & wanted)
         ]
-        return json.dumps(matches[:limit])
+        return json.dumps([
+            {
+                field: issue[field] for field in fields
+                if field in issue
+            }
+            for issue in matches
+        ][:limit])
 
     def _issue_create(self, command, **_kwargs):
         number = max(self.issues) + 1

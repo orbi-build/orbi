@@ -29,7 +29,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from urllib.parse import quote
 
-from orbi import checks, gh_rate_limit, gh_response, merge_gate_reads, notify
+from orbi import checks, gh_rate_limit, gh_response, merge_gate_reads, notify, tick_reads
 from orbi.delivery_labels import label_name_set, label_patch
 from orbi import delivery_labels
 from orbi.gh_read_surface import is_read_only
@@ -371,6 +371,7 @@ def close_issue(number: int, *, repo: str, reason: str | None = None,
         command, timeout=ISSUE_TIMEOUT_SECONDS,
         already_applied=already_closed if comment is not None else None,
     )
+    tick_reads.forget(("open_issues", repo))
 
 
 def reopen_issue(number: int, *, repo: str) -> None:
@@ -727,6 +728,7 @@ def apply_label_patch(number: int, *, repo: str, event: str,
     )
     if applied == current_labels:
         return None
+    tick_reads.forget(("open_issues", repo))
     # Notifying the person is a pure bypass owned by `notify` (Issues
     # #1673/#1691): it decides from the event, the added labels and the
     # current labels, and reads the title lazily through the callable --

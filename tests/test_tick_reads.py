@@ -16,8 +16,8 @@ import orbi.claim as claim
 import orbi.milestone as milestone
 import orbi.runner as runner
 from orbi import (
-    base_ci_fix, blocked_scan, config as config_domain, pilot_slots,
-    stopped_scans, tick_reads,
+    base_ci_fix, blocked_scan, config as config_domain, open_issue_read,
+    pilot_slots, stopped_scans, tick_reads,
 )
 from orbi.delivery_labels import BLOCKED_LABEL, FIX_NEEDED_LABEL
 from seam import resume_deps
@@ -308,3 +308,8 @@ def test_one_reader_lets_the_permission_scan_resume_and_retires_it(
     ).state == "resumed"
     assert len(_blocked_lists(gh)) == 1, gh.commands
     assert len(_comments_reads(gh)) == 1, gh.commands
+
+    # The label write invalidated the shared open-Issue snapshot, so the
+    # scans after it read the recovered label instead of the pre-write one.
+    reader = open_issue_read.open_issues(REPO)
+    assert [issue["number"] for issue in reader.opened_pr_candidates()] == [7]

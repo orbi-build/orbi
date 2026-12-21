@@ -230,12 +230,7 @@ class OpenIssueRead:
         active_milestone: str | None = None, require_external_marker: bool = False,
         apply_milestone: bool = True,
     ) -> list[dict]:
-        # Lazy import: `claim_decision` imports `restart_scan`, which imports
-        # this module; the shared exclusion set is still read from its one
-        # owner at call time.
-        from orbi import claim_decision
-
-        excluded = set(claim_decision.delivery_state_exclusions())
+        excluded = set(delivery_labels.delivery_state_exclusions())
         queue = self.dispatch_label
 
         def matches(issue: dict) -> bool:
