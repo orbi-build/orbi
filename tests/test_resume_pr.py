@@ -45,7 +45,7 @@ from tests.test_progress_wiring import make_fake_gh
 from tests.fakes.progress import (
     patched_comment_bodies, progress_comment_body,
 )
-from tests.fakes.github import FakeGh
+from tests.fakes.github import FakeGh, command_is
 from tests.fakes.gitops import FakeGit
 import tests.fakes.review_round as review_round_fakes
 from seam import resume_deps, seam
@@ -1054,25 +1054,15 @@ def test_pick_resumable_delivery_returns_issue_with_scene(
     # restricts the scan to opened-PR Issues (an implement-phase Issue has
     # `ai-ready`+`ai-in-progress` but neither opened-PR label, so it never
     # matches).
-    assert calls[0] == [
+    assert calls[0][:7] == [
         "gh", "issue", "list", "--repo", "owner/repo", "--state", "open",
-        "--search",
-        # Issue #1734: `sort:created-asc` is the documented advanced-search
-        # qualifier that makes GitHub return the OLDEST Issues first, so the
-        # page is the deliveries that have waited longest.
-        "label:ai-fix-needed,ai-pr-opened "
-        "-label:ai-blocked -label:ai-merged sort:created-asc",
-        # `labels` (Issue #101): a resumed P0 delivery keeps its
-        # priority in the progress comment through review/merge.
-        # `body` (Issue #787): the scene classification reads the
-        # delivery markers, so the #726 external routing of a marker
-        # ticket with no trusted scene comment is reachable.
-        # Issue #1792: one full GitHub result page. The page used to be
-        # `max_concurrency + 1` on the false premise that only held
-        # deliveries are skipped; CI-pending and routed candidates take a
-        # slot too, so a free one behind them was never read.
-        "--json", "number,title,state,url,labels,body", "--limit", "100",
     ]
+    search = calls[0][calls[0].index("--search") + 1]
+    assert search.startswith("label:ai-ready,p0,bug,")
+    assert "ai-fix-needed" in search and "ai-pr-opened" in search
+    # The shared windowed read (Issue #2743) partitions the opened-PR
+    # candidates in memory, oldest first, with the 100-candidate scan limit.
+    assert calls[0][calls[0].index("--limit") + 1] == "200"
     assert calls[1] == [
         "gh", "api", "repos/owner/repo/issues/9/comments",
         "--paginate", "--slurp", "--include",
@@ -1103,22 +1093,13 @@ def test_pick_resumable_delivery_scans_all_open_pr_states(
         "owner/repo", tmp_path / "slots", 1,
         hooks=resume_deps(), language_code="en",
     ) is None
-    assert calls == [[
-        "gh", "issue", "list", "--repo", "owner/repo", "--state", "open",
-        "--search",
-        "label:ai-fix-needed,ai-pr-opened "
-        "-label:ai-blocked -label:ai-merged sort:created-asc",
-        # `labels` (Issue #101): a resumed P0 delivery keeps its
-        # priority in the progress comment through review/merge.
-        # `body` (Issue #787): the scene classification reads the
-        # delivery markers, so the #726 external routing of a marker
-        # ticket with no trusted scene comment is reachable.
-        # Issue #1792: one full GitHub result page. The page used to be
-        # `max_concurrency + 1` on the false premise that only held
-        # deliveries are skipped; CI-pending and routed candidates take a
-        # slot too, so a free one behind them was never read.
-        "--json", "number,title,state,url,labels,body", "--limit", "100",
-    ]]
+    assert len(calls) == 1
+    command = calls[0]
+    assert command_is(command, "gh", "issue", "list")
+    search = command[command.index("--search") + 1]
+    assert search.startswith("label:ai-ready,p0,bug,")
+    assert "ai-fix-needed" in search and "ai-pr-opened" in search
+    assert command[command.index("--limit") + 1] == "200"
 
 
 def test_pick_resumable_delivery_resumes_delivery_that_carries_in_progress_label(
@@ -1304,12 +1285,13 @@ def _oldest_first_scan(monkeypatch, *, ci_pending=(),
     def recording(command, **kwargs):
         answer = fake(command, **kwargs)
         if command[1:3] == ["issue", "list"]:
-            # Issue #1792: the page is no longer sized from
-            # `max_concurrency` — a full GitHub result page is one
-            # request and carries a free candidate past any number of
-            # skipped ones.
-            assert command[command.index("--limit") + 1] == "100"
-            pages.append([issue["number"] for issue in json.loads(answer)])
+            # Issue #2743: the shared read uses the windowed read
+            # (200/400/...) and the opened-PR partition applies its own
+            # 100-candidate scan limit oldest first in memory.
+            assert command[command.index("--limit") + 1] == "200"
+            pages.append(sorted(
+                issue["number"] for issue in json.loads(answer)
+            ))
         elif command[1] == "api" and "/comments" in command[2]:
             # The one comments read (Issue #2406); a label/state view is
             # not a comment read. The scan and the claim both read the
@@ -2049,13 +2031,13 @@ def test_pick_awaiting_merge_delivery_queries_only_the_waiting_state(
         "owner/repo", tmp_path / "slots", 2,
         hooks=resume_deps(), language_code="en",
     ) is None
-    assert calls == [[
-        "gh", "issue", "list", "--repo", "owner/repo", "--state", "open",
-        "--search",
-        "label:ai-awaiting-merge "
-        "-label:ai-blocked -label:ai-merged sort:created-asc",
-        "--json", "number,title,state,url,labels,body", "--limit", "100",
-    ]]
+    assert len(calls) == 1
+    command = calls[0]
+    assert command_is(command, "gh", "issue", "list")
+    search = command[command.index("--search") + 1]
+    assert search.startswith("label:ai-ready,p0,bug,")
+    assert "ai-awaiting-merge" in search
+    assert command[command.index("--limit") + 1] == "200"
 
 
 def test_pick_resumable_delivery_ignores_holds_of_other_repos(
@@ -2596,10 +2578,7 @@ def test_pick_next_delivery_continues_after_scene_failure(
                 ])
             return "[]"
         if command[:3] == ["gh", "issue", "list"]:
-            search = command[command.index("--search") + 1]
-            if "label:ai-fix-needed,ai-pr-opened" in search:
-                return issue_payload(labels=["ai-pr-opened"])
-            return "[]"
+            return issue_payload(labels=["ai-pr-opened"])
         if command[:3] == ["gh", "issue", "view"]:
             if command[-1] == "labels":
                 return json.dumps(
@@ -3065,10 +3044,7 @@ def test_main_continues_to_ready_delivery_after_scene_failure(
                 ])
             return "[]"
         if command[:3] == ["gh", "issue", "list"]:
-            search = command[command.index("--search") + 1]
-            if "label:ai-fix-needed,ai-pr-opened" in search:
-                return issue_payload(labels=["ai-pr-opened"])
-            return "[]"
+            return issue_payload(labels=["ai-pr-opened"])
         if command[:3] == ["gh", "issue", "view"]:
             if command[-1] == "labels":
                 return json.dumps(

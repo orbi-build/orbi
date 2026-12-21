@@ -1264,12 +1264,18 @@ def test_a_failed_scan_never_stops_the_tick(monkeypatch, tmp_path, caplog):
     gh = _gh(monkeypatch)
     stopped_ticket(gh)
     reply(gh)
-    monkeypatch.setattr(seam, "run_command", fail_on(
-        gh, lambda command: (
-            command[1] == "issue" and command[2] == "list"
-            and NEEDS_DETAIL_LABEL in command
-        ),
-    ))
+    issue_lists = [0]
+
+    def fail_stopped_scan(command):
+        if not (command[1] == "issue" and command[2] == "list"):
+            return False
+        issue_lists[0] += 1
+        # The stopped-ticket scan is the fourth open-Issue read of the tick
+        # in this direct entry point (Epic sweep, permission, base-red,
+        # then stopped tickets); one failing scan must not stop the tick.
+        return issue_lists[0] == 4
+
+    monkeypatch.setattr(seam, "run_command", fail_on(gh, fail_stopped_scan))
     caplog.set_level("INFO")
 
     tick(monkeypatch, tmp_path, gh)

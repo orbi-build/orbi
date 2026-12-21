@@ -69,8 +69,8 @@ def milestone_listing(title: str, open_issues: int) -> str:
 
 
 def _release_scan_fake(api_result):
-    """Return a `run_command` fake: empty ordinary scans, the release
-    in the fallback scan, and `api_result` (the release Milestone's
+    """Return a `run_command` fake: the release candidate from the one
+    open-Issue read, and `api_result` (the release Milestone's
     `open_issues` counter or an exception) for the Milestone read."""
 
     def fake_run(command, **kwargs):
@@ -79,10 +79,7 @@ def _release_scan_fake(api_result):
                 raise api_result
             title = (RELEASE_663["milestone"] or {}).get("title")
             return milestone_listing(title, int(api_result))
-        search = command[command.index("--search") + 1]
-        if "label:ai-release" in search:
-            return json.dumps([RELEASE_663])
-        return json.dumps([])
+        return json.dumps([RELEASE_663])
 
     return fake_run
 

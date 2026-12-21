@@ -187,12 +187,18 @@ def test_the_claim_scan_uses_the_effective_label_and_milestone(
     policy_text, label, milestone, monkeypatch, tmp_path,
 ):
     fake, config = _policy_world(monkeypatch, tmp_path, policy_text)
+    other = 1 if milestone == REPO_MILESTONE else 2
+    fake.add_issue(7, title="other milestone", labels=(label,), milestone=other)
     assert claim.pick_ready_issue(
         REPO, config.active_milestone, config,
     ) is None
+    fake.add_issue(8, title="in scope", labels=(label,),
+                   milestone=2 if other == 1 else 1)
+    picked = claim.pick_ready_issue(REPO, config.active_milestone, config)
+    assert picked is not None and picked["number"] == 8
     searches = "\n".join(" ".join(command) for command in fake.commands)
-    assert f"label:{label} " in searches
-    assert f'milestone:"{milestone}"' in searches
+    assert f"label:{label}," in searches
+    assert "milestone:" not in searches
 
 
 @pytest.mark.parametrize(("policy_text", "label", "milestone"), CASES)
@@ -212,7 +218,7 @@ def test_the_idle_diagnostics_use_the_effective_label_and_milestone(
         if command_is(command, "gh", "issue", "list")
     ]
     assert listed
-    assert listed[0][listed[0].index("--label") + 1] == label
+    assert f"label:{label}," in listed[0][listed[0].index("--search") + 1]
     assert "ready_outside_milestone" in caplog.text
     assert f"active_milestone={milestone}" in caplog.text
 

@@ -14,23 +14,8 @@ from collections.abc import Callable, Iterator
 from itertools import chain
 
 from orbi import delivery_labels, delivery_scene, github, journal, release
-from orbi.delivery_labels import label_name_set
+from orbi.delivery_labels import delivery_state_exclusions, label_name_set
 from orbi.restart_scan import SCAN_CLAIMABLE_SCENES
-
-
-def delivery_state_exclusions() -> tuple[str, ...]:
-    """The five delivery-state labels the ready queries exclude.
-
-    The one source of that set: the ready search qualifiers and the
-    explanation's `in_delivery` reason both read it.
-    """
-    return (
-        delivery_labels.IN_PROGRESS_LABEL,
-        delivery_labels.PR_OPENED_LABEL,
-        delivery_labels.FIX_NEEDED_LABEL,
-        delivery_labels.MERGED_LABEL,
-        delivery_labels.BLOCKED_LABEL,
-    )
 
 
 def is_epic(issue: dict) -> bool:

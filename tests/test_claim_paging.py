@@ -70,9 +70,10 @@ def test_pickup_finds_a_p0_behind_200_blocked_plain_candidates(monkeypatch):
     monkeypatch.setattr(seam, "run_command", _search_fake(blocked + [p0], reads))
 
     assert claim.pick_issue("o/r") == p0
-    # Only the p0 scan ran (it found the p0): no plain scan claimed first.
+    # The one shared windowed read widened past the blocked first 200; the
+    # p0 partition of the same read claimed it.
     assert [read["limit"] for read in reads] == [200, 400]
-    assert all("label:p0" in read["search"] for read in reads)
+    assert all("p0" in read["search"] for read in reads)
 
 
 def test_a_failed_later_window_fails_the_claim_open(monkeypatch, caplog):
@@ -117,9 +118,12 @@ def _epic_sweep_fake(epics, reads, comments, closed):
         if command[1] == "issue" and command[2] == "list":
             limit = int(command[command.index("--limit") + 1])
             reads.append(limit)
+            seen = " ".join(command)
+            ordered = (list(reversed(epics))
+                       if "sort:created-asc" in seen else list(epics))
             return json.dumps([
                 {key: value for key, value in epic.items() if key != "complete"}
-                for epic in epics[:limit]
+                for epic in ordered[:limit]
             ])
         if command[1] == "api":
             target = command[2]
@@ -241,11 +245,8 @@ def _labelled_search_fake(candidates, reads):
 
 
 def test_pickup_under_200_candidates_keeps_todays_reads(monkeypatch):
-    """Acceptance 5: a queue under one window makes the reads it always made.
-
-    Three scans, one `--limit 200` read each: the p0 and bug scans are empty
-    and the plain scan claims, exactly as before the windowed read.
-    """
+    """Issue #2743: a queue under one window is ONE `--limit 200` read,
+    partitioned in memory (was three per-tier reads)."""
     reads = []
     candidates = [_candidate(7)]
     monkeypatch.setattr(
@@ -253,12 +254,9 @@ def test_pickup_under_200_candidates_keeps_todays_reads(monkeypatch):
     )
 
     assert claim.pick_issue("o/r") == _candidate(7)
-    assert [read["limit"] for read in reads] == [200, 200, 200]
-    assert [
-        "label:p0" in reads[0]["search"],
-        "label:bug" in reads[1]["search"],
-        "label:p0" not in reads[2]["search"],
-    ] == [True, True, True]
+    assert [read["limit"] for read in reads] == [200]
+    assert "label:p0" not in reads[0]["search"]
+    assert ",p0," in reads[0]["search"] and ",bug," in reads[0]["search"]
 
 
 def test_small_epic_and_pr_sweeps_read_one_window_each(monkeypatch):
@@ -357,17 +355,21 @@ def test_scan_windows_keeps_a_repeated_malformed_item_once():
 
 
 def test_the_per_tick_scans_share_the_one_windowed_read():
-    """One operation, one entry point (AGENTS.md): the pickup, the Epic sweep
-    and the PR sweep read through `issue_scan_windows`/`open_pr_scan_windows`,
-    so no per-tick scan can keep a cut-off of its own (Issue #2488)."""
+    """One operation, one entry point (AGENTS.md): every open-Issue scan
+    partitions the one windowed read in `orbi.open_issue_read`, and the PR
+    sweep keeps the one windowed PR read (Issues #2488, #2743)."""
     from pathlib import Path
 
-    source = Path(claim.__file__).read_text(encoding="utf-8")
+    claim_source = Path(claim.__file__).read_text(encoding="utf-8")
+    read_source = Path(claim.open_issue_read.__file__).read_text(
+        encoding="utf-8",
+    )
 
-    # No scan keeps its own `--limit` read: the module has ONE of each gh
-    # list read, and it is the windowed one.
-    assert source.count("limit=200") == 0
-    assert source.count("list_issues(") == 1
-    assert source.count("list_pull_requests(") == 1
+    # No scan keeps its own `--limit` read: one open-Issue read module and
+    # one open-PR read in claim.
+    assert claim_source.count("limit=200") == 0
+    assert claim_source.count("list_issues(") == 0
+    assert claim_source.count("list_pull_requests(") == 1
+    assert read_source.count("list_issues(") == 1
     assert claim.SCAN_WINDOW == 200
     assert claim.SCAN_CEILING == 1000

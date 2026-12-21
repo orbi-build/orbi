@@ -281,7 +281,7 @@ def recover(repo: str, *, language_code: str,
     """
     dispatch_label = delivery_labels.queue_label(dispatch_label)
     stamp = now or datetime.now(timezone.utc)
-    reads = blocked_scan.blocked_reads(repo)
+    reads = blocked_scan.blocked_reads(repo, dispatch_label=dispatch_label)
     resumed: list[int] = []
     for issue in reads.blocked_issues():
         number = issue["number"]

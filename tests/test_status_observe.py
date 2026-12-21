@@ -1326,7 +1326,7 @@ def _search_failing_gh(tmp_path):
         "#!/bin/sh\n"
         'for arg in "$@"; do\n'
         '  case "$arg" in\n'
-        '    *-label:ai-in-progress*)\n'
+        '    *label:ai-ready,p0,bug,*)\n'
         '      echo "error: HTTP 422: Validation Failed" >&2\n'
         "      exit 1\n"
         "      ;;\n"
@@ -1775,6 +1775,13 @@ if args[:2] == ["issue", "list"]:
         while not os.path.exists(trigger["ready_file"]) and time.time() < deadline:
             time.sleep(0.02)
     tokens = search.split()
+    include_groups = []
+    excludes = []
+    for token in tokens:
+        if token.startswith("-label:"):
+            excludes.append(token[7:])
+        elif token.startswith("label:"):
+            include_groups.append(token[6:].split(","))
     issues = []
     for issue in state.get("issues", []):
         names = [
@@ -1783,15 +1790,9 @@ if args[:2] == ["issue", "list"]:
         ]
         if wanted == "open" and issue.get("state", "open") != "open":
             continue
-        if any(
-            token.startswith("label:") and token[6:] not in names
-            for token in tokens
-        ):
+        if any(not (set(group) & set(names)) for group in include_groups):
             continue
-        if any(
-            token.startswith("-label:") and token[7:] in names
-            for token in tokens
-        ):
+        if any(name in names for name in excludes):
             continue
         issues.append(issue)
     issues.sort(key=lambda item: item["number"])
@@ -2155,7 +2156,7 @@ def test_status_json_empty_queue_failed_read_and_follow_conflict(
     assert doc["repositories"][0]["confirmed"] is None
 
     state = json.loads(state_file.read_text(encoding="utf-8"))
-    state["fail_contains"] = "-label:ai-in-progress"
+    state["fail_contains"] = "label:ai-ready,p0,bug,"
     state_file.write_text(json.dumps(state), encoding="utf-8")
     failed = _run_cli_status(config, env, "--json")
     assert failed.returncode != 0

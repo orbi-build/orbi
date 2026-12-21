@@ -86,6 +86,14 @@ def queue_label(ready_label: str | None = None) -> str:
     return label_data.active().with_queue(ready_label).name("queue")
 
 
+def delivery_state_exclusions() -> tuple[str, ...]:
+    """The five delivery-state labels the ready scans exclude."""
+    table = label_data.active()
+    return tuple(table.name(role) for role in (
+        "in_progress", "pr_opened", "fix_needed", "merged", "blocked",
+    ))
+
+
 # --- Events that drive label transitions ---
 EVENT_CLAIM = "claim"
 EVENT_PR_OPENED = "pr_opened"

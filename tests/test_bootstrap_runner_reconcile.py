@@ -72,7 +72,10 @@ def _sweep_github(children, items, epic=None, history=None):
                 return json.dumps({31: {"merged": True}}[number])
             return json.dumps(items[number])
         if command[1] == "issue" and command[2] == "list":
-            return json.dumps([{"number": 20}])
+            listed = dict(epic or EPIC_DETAILS)
+            listed.setdefault("labels", [{"name": "ai-epic"}])
+            listed.setdefault("body", "")
+            return json.dumps([listed])
         if command[1] == "issue" and command[2] == "view":
             fields = command[command.index("--json") + 1]
             if fields == "comments":
@@ -610,7 +613,7 @@ def test_reconcile_open_epics_runs_on_a_fresh_tick(
     monkeypatch.setattr(seam, "new_run_id", lambda: "a1b2c3d4")
     monkeypatch.setattr(
         claim, "reconcile_open_epics",
-        lambda repo, run_id, language_code: calls.append(
+        lambda repo, run_id, language_code, **kwargs: calls.append(
             (repo, run_id, language_code)),
     )
     monkeypatch.setattr(milestone, "reconcile_release_milestones", lambda *args, **kwargs: None)

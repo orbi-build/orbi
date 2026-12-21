@@ -29,7 +29,7 @@ from seam import resume_deps, seam
 from orbi import tick_reads
 from orbi.delivery_scene import RunContext
 from conftest import rendered_prompt
-from tests.fakes.github import install_run_command
+from tests.fakes.github import command_is, install_run_command
 
 
 def _b64(text: str) -> str:
@@ -772,8 +772,10 @@ def test_pick_next_delivery_in_flight_scan_ignores_the_dispatch_label(
     def fake_run(command, **kwargs):
         if command[:2] == ["gh", "api"]:
             return _record('dispatch_label = "repo-ready"\n')(command)
-        searches.append(command[command.index("--search") + 1])
-        return json.dumps([in_flight] if "in-progress" in searches[-1] else [])
+        if command_is(command, "gh", "issue", "list"):
+            searches.append(command[command.index("--search") + 1])
+            return json.dumps([in_flight])
+        return "[]"
 
     monkeypatch.setattr(seam, "run_command", fake_run)
     monkeypatch.setattr(claim, "reconcile_open_epics", lambda *a, **k: None)
@@ -789,17 +791,19 @@ def test_pick_next_delivery_in_flight_scan_ignores_the_dispatch_label(
         worktree=worktree, source_repo="owner/repo",
     ))
     config = config_domain.RunnerConfig(repo_dir=tmp_path)
-    assert claim.pick_next_delivery(
-        ["owner/repo"], tmp_path / "slots", 1, config=config,
-        hooks=resume_deps(),
-    ) == ("owner/repo", in_flight, None)
-    # The resumable-PR scan ran first, then the in-flight scan; the ready
-    # scan was never reached. The in-flight query carries no queue label at
-    # all — the same query serves every repository.
-    assert len(searches) == 2
-    assert searches[-1].startswith("label:ai-in-progress ")
-    assert "ai-ready" not in searches[-1]
-    assert "repo-ready" not in searches[-1]
+    tick_reads.begin()
+    try:
+        assert claim.pick_next_delivery(
+            ["owner/repo"], tmp_path / "slots", 1, config=config,
+            hooks=resume_deps(),
+        ) == ("owner/repo", in_flight, None)
+    finally:
+        tick_reads.end()
+    # One shared read serves the whole tick; the in-flight partition keys
+    # on the `ai-in-progress` stage label even under a custom queue label.
+    assert len(searches) == 1
+    assert "ai-in-progress" in searches[-1]
+    assert "repo-ready" in searches[-1]
 
 
 def test_pick_next_delivery_in_flight_scan_falls_back_on_a_malformed_file(
@@ -813,7 +817,8 @@ def test_pick_next_delivery_in_flight_scan_falls_back_on_a_malformed_file(
     def fake_run(command, **kwargs):
         if command[:2] == ["gh", "api"]:
             return json.dumps({"sha": "x", "content": _b64("nope = 1\n")})
-        searches.append(command[command.index("--search") + 1])
+        if command_is(command, "gh", "issue", "list"):
+            searches.append(command[command.index("--search") + 1])
         return json.dumps([])
 
     monkeypatch.setattr(seam, "run_command", fake_run)
@@ -826,9 +831,7 @@ def test_pick_next_delivery_in_flight_scan_falls_back_on_a_malformed_file(
         config=config_domain.RunnerConfig(),
         hooks=resume_deps(),
     ) is None
-    assert any(
-        search.startswith("label:ai-in-progress ") for search in searches
-    )
+    assert any("ai-in-progress" in search for search in searches)
 
 
 def test_repository_config_path_defaults_and_honors_the_entry():
@@ -930,8 +933,9 @@ def test_pick_ready_issue_uses_repo_scan_keys(monkeypatch):
     config = config_domain.RunnerConfig()
     assert claim.pick_ready_issue("owner/repo", "v1.0.0", config) is None
     searched = "\n".join(" ".join(command) for command in commands)
-    assert "label:repo-ready" in searched
-    assert 'milestone:"v9.9.9"' in searched
+    assert "label:repo-ready," in searched
+    assert "milestone:" not in searched
+    assert "milestone" in searched
 
 
 def test_pick_ready_issue_ignores_a_malformed_file(monkeypatch):

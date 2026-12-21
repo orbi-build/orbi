@@ -61,9 +61,12 @@ def test_idle_diagnostic_logs_ready_outside_active_milestone(
     monkeypatch, caplog,
 ):
     issues = [
-        {"number": 834, "milestone": None},
-        {"number": 828, "milestone": {"title": "v0.5.37"}},
-        {"number": 827, "milestone": {"title": "v0.5.38"}},
+        {"number": 834, "labels": [{"name": "ai-ready"}],
+         "milestone": None},
+        {"number": 828, "labels": [{"name": "ai-ready"}],
+         "milestone": {"title": "v0.5.37"}},
+        {"number": 827, "labels": [{"name": "ai-ready"}],
+         "milestone": {"title": "v0.5.38"}},
     ]
     monkeypatch.setattr(seam, "list_issues", lambda *args, **kwargs: issues)
     with caplog.at_level(logging.INFO):
