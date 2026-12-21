@@ -778,11 +778,13 @@ def reclaim_released_worktrees(config: config_domain.RunnerConfig, *,
       matched by run id and by the stop-scene path (an
       external takeover checks out a head branch whose directory name
       is not run-id-derived);
-    - the Issue must be closed (ONE batched `gh issue list` per involved
-      repo) and past `worktree_retain_hours` since its `closedAt`. Labels
-      never decide: a closed Issue is never resumed, so a stale in-flight
-      label left by a human closing the Issue would keep the scene on
-      disk forever (Issue #2447 — one rule, seven days after close).
+    - the Issue must be closed and past `worktree_retain_hours` since
+      its `closedAt`. Each local candidate Issue is read by number
+      (`gh issue view`), never the broad closed-Issue history list
+      (Issue #2744). Labels never decide: a closed Issue is never
+      resumed, so a stale in-flight label left by a human closing the
+      Issue would keep the scene on disk forever (Issue #2447 — one
+      rule, seven days after close).
 
     A closed Issue is never resumed (`pick_resumable_delivery` scans
     open Issues only) and nothing reads the task worktree after the
@@ -816,21 +818,26 @@ def reclaim_released_worktrees(config: config_domain.RunnerConfig, *,
         candidates.append((match["slug"], int(match["number"]), path))
     if not candidates:
         return
-    # ONE batched closed-Issue read per involved source repo, keyed by
-    # (repo, number): two source repos can carry the same Issue number,
-    # and one repo's closed Issue never answers for the other's. Any
-    # read or parse failure removes NOTHING (the safe direction: 宁可
-    # 不删).
+    # ONE candidate-scoped Issue read per unique (repo, number) — never
+    # the broad closed-Issue history list (Issue #2744), because the
+    # local worktree names already name every candidate and an Issue can
+    # close or reopen while that candidate set stays unchanged. Two
+    # source repos can carry the same Issue number, and one repo's
+    # Issue never answers for the other's. Any read or parse failure
+    # removes NOTHING (the safe direction: 宁可不删).
     closed: dict[tuple[str, int], dict] = {}
     try:
-        for repo in sorted({
-            repo_of_slug[slug] for slug, _number, _path in candidates
+        for repo, number in sorted({
+            (repo_of_slug[slug], number)
+            for slug, number, _path in candidates
         }):
-            for issue in list_issues(
-                repo, state="closed",
-                json_fields="number,closedAt,labels", limit=1000,
-            ):
-                closed[(repo, int(issue["number"]))] = issue
+            issue = issue_view(
+                number, "number,state,closedAt,labels", repo=repo,
+            )
+            state = issue.get("state")
+            if isinstance(state, str) and state.upper() != "CLOSED":
+                continue
+            closed[(repo, number)] = issue
     except gh_rate_limit.GitHubRateLimited:
         raise
     except Exception as exc:
