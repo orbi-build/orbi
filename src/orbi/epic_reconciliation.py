@@ -61,6 +61,13 @@ def verify_epic_complete(repo: str, listed_epic: dict) -> list[EpicChild]:
     a cross-repository item is identified by its ``repository.full_name`` and
     is rejected.  A PR-shaped item is identified by a non-null
     ``pull_request`` field and is checked through the PR endpoint.
+
+    The list response already carries every child's ``state`` (Issue #2745):
+    an open child fails the verification from the list alone, so an open
+    Epic costs one sub-issues read and zero per-child reads however many
+    closed children precede the open one. Only a closed child (whose
+    outcome needs the live labels/merge state) or a child whose list item
+    carries no state falls back to ``_epic_child``.
     """
     epic = epic_issue_with_blockers(repo, listed_epic)
     number = epic.get("number")
@@ -88,7 +95,7 @@ def verify_epic_complete(repo: str, listed_epic: dict) -> list[EpicChild]:
     children = parse_paginated_issue_array(raw)
     if not children:
         raise ValueError("Epic child scope is missing or empty")
-    verified: list[EpicChild] = []
+    scope: list[tuple[str, int]] = []
     for child in children:
         child_number = child.get("number")
         if not isinstance(child_number, int) or isinstance(child_number, bool):
@@ -98,9 +105,17 @@ def verify_epic_complete(repo: str, listed_epic: dict) -> list[EpicChild]:
             raise ValueError(f"child #{child_number} repository state is malformed")
         if child_repo["full_name"].lower() != repo.lower():
             raise ValueError(f"cross-repository child #{child_number}")
-        if child.get("state") not in {"open", "closed"}:
+        state = child.get("state")
+        if state is not None and state not in {"open", "closed"}:
             raise ValueError(f"child #{child_number} state is malformed")
         kind = "pr" if child.get("pull_request") is not None else "issue"
+        if state == "open":
+            if kind == "pr":
+                raise ValueError(f"child PR #{child_number} is not merged")
+            raise ValueError(f"child Issue #{child_number} is not closed")
+        scope.append((kind, child_number))
+    verified: list[EpicChild] = []
+    for kind, child_number in scope:
         verified.append(_epic_child(repo, kind, child_number))
     return verified
 

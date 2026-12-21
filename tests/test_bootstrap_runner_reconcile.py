@@ -12,6 +12,7 @@ is owned by `tests/test_bootstrap_runner_outcome.py` and imported here.
 
 from orbi import config as config_domain
 import json
+import subprocess
 
 import os
 from pathlib import Path
@@ -256,6 +257,84 @@ def test_reconcile_open_epics_keeps_incomplete_without_comment(monkeypatch, capl
     assert result == ["Epic #20 kept open: open blockers: #3"]
     assert state["posted"] == [] and state["closed"] == []
     assert "epic_kept_open issue=20 repo=o/r reason=\"open blockers: #3\"" in caplog.text
+
+
+def test_reconcile_open_epics_reads_no_child_when_a_listed_child_is_open(
+    monkeypatch, caplog,
+):
+    """Acceptance 1 (#2745): 41 closed children before an open one cost
+    one sub-issues list read and zero per-child reads in the tick, and the
+    journal records the Epic kept open."""
+    caplog.set_level("INFO")
+    children = [_child(number) for number in range(100, 141)]
+    opened = _child(142)
+    opened["state"] = "open"
+    fake_run, state = _sweep_github(children + [opened], {})
+    monkeypatch.setattr(seam, "run_command", fake_run)
+
+    result = claim.reconcile_open_epics("o/r", "abc12345", "en")
+
+    assert result == ["Epic #20 kept open: child Issue #142 is not closed"]
+    assert state["posted"] == [] and state["closed"] == []
+    api = [command[2] for command in state["commands"] if command[1] == "api"]
+    assert [target for target in api if "/sub_issues" in target] == [
+        "repos/o/r/issues/20/sub_issues?per_page=100",
+    ]
+    assert [target for target in api if "/sub_issues" not in target] == []
+    assert (
+        'epic_kept_open issue=20 repo=o/r '
+        'reason="child Issue #142 is not closed"'
+    ) in caplog.text
+
+
+def test_reconcile_open_epics_keeps_epic_open_when_a_child_reopens(
+    monkeypatch,
+):
+    """A child reopened externally between ticks keeps the next tick open
+    instead of completing the Epic again."""
+    children = [_child(21)]
+    fake_run, state = _sweep_github(children, DELIVERED_EPIC_ITEMS)
+    monkeypatch.setattr(seam, "run_command", fake_run)
+
+    assert claim.reconcile_open_epics("o/r", "abc12345", "en") == [
+        "Epic #20 closed after verification (#21 delivered)",
+    ]
+    assert len(state["closed"]) == 1
+
+    children[0]["state"] = "open"
+    assert claim.reconcile_open_epics("o/r", "def67890", "en") == [
+        "Epic #20 kept open: child Issue #21 is not closed",
+    ]
+    assert len(state["closed"]) == 1
+    assert len(state["posted"]) == 1
+
+
+def test_reconcile_open_epics_does_not_close_on_a_failed_sub_issues_read(
+    monkeypatch,
+):
+    """Acceptance 3 (#2745): a failed sub-issues list read raises and no
+    Epic is completed (no comment, no close)."""
+    commands = []
+
+    def fake_run(command, **kwargs):
+        commands.append(command)
+        if command[1] == "issue" and command[2] == "list":
+            return json.dumps([dict(EPIC_DETAILS)])
+        if command[1] == "api" and "/sub_issues" in command[2]:
+            raise subprocess.CalledProcessError(
+                1, command, stderr="gh: Validation Failed (HTTP 422)",
+            )
+        raise AssertionError(command)
+
+    monkeypatch.setattr(seam, "run_command", fake_run)
+    with pytest.raises(subprocess.CalledProcessError):
+        claim.reconcile_open_epics("o/r", "abc12345", "en")
+    assert not any(
+        command[1] == "issue" and command[2] in {"comment", "close"}
+        for command in commands
+    )
+    with pytest.raises(AssertionError):
+        fake_run(["gh", "api", "repos/o/r/unexpected"])
 
 
 def test_milestone_reconcile_classified_failures_are_throttled_across_ticks(
