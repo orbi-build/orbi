@@ -621,7 +621,8 @@ def test_reclaims_a_closedat_written_in_another_offset(tmp_path, monkeypatch):
     closed_at = (NOW - timedelta(hours=100)).astimezone(
         timezone(timedelta(hours=8)),
     ).strftime("%Y-%m-%dT%H:%M:%S+08:00")
-    _stub_closed(monkeypatch, {"number": 21, "closedAt": closed_at, "labels": []})
+    _stub_closed(monkeypatch, {"number": 21, "state": "CLOSED",
+                                "closedAt": closed_at, "labels": []})
     runner.reclaim_released_worktrees(_config(repo), now=NOW)
     assert str(worktree) not in _registered(repo)
 
@@ -640,7 +641,7 @@ def test_keeps_worktree_with_unusable_closedat(
     worktree = _register(repo, "orbi-owner-repo-issue-14-abcd1234")
     _stub_closed(
         monkeypatch,
-        {"number": 14, "closedAt": closed_at, "labels": []},
+        {"number": 14, "state": "CLOSED", "closedAt": closed_at, "labels": []},
     )
     with caplog.at_level(logging.WARNING, logger=LOGGER_NAME):
         runner.reclaim_released_worktrees(_config(repo), now=NOW)
@@ -941,7 +942,8 @@ def test_reclaim_removes_a_retained_scene_of_a_closed_issue(
     assert wt.is_dir()
     _stub_closed(
         monkeypatch,
-        {"number": 4, "closedAt": (NOW - timedelta(hours=100)).isoformat(),
+        {"number": 4, "state": "CLOSED",
+         "closedAt": (NOW - timedelta(hours=100)).isoformat(),
          "labels": [{"name": BLOCKED_LABEL}]},
     )
 

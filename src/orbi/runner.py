@@ -834,8 +834,7 @@ def reclaim_released_worktrees(config: config_domain.RunnerConfig, *,
             issue = issue_view(
                 number, "number,state,closedAt,labels", repo=repo,
             )
-            state = issue.get("state")
-            if isinstance(state, str) and state.upper() != "CLOSED":
+            if issue.get("state") != "CLOSED":
                 continue
             closed[(repo, number)] = issue
     except gh_rate_limit.GitHubRateLimited:
