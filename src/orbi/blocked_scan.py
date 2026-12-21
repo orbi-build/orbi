@@ -24,9 +24,9 @@ from __future__ import annotations
 
 import dataclasses
 
-from orbi import comment_trust, tick_reads
+from orbi import comment_trust, open_issue_read, tick_reads
 from orbi import delivery_labels
-from orbi.github import issue_comments, list_issues
+from orbi.github import issue_comments
 
 # One bounded page per tick: `ai-blocked` Issues are few, and an unbounded
 # scan would multiply the per-tick read cost.
@@ -38,16 +38,24 @@ class BlockedReads:
     """One repository's open `ai-blocked` Issues, and their comments."""
 
     repo: str
+    dispatch_label: str | None = None
+    _reader: open_issue_read.OpenIssueRead | None = None
     _issues: list[dict] | None = None
     _comments: dict[int, list[dict]] = dataclasses.field(default_factory=dict)
     _trusted: dict[int, list[dict]] = dataclasses.field(default_factory=dict)
 
+    def _open_read(self) -> open_issue_read.OpenIssueRead:
+        if self._reader is None:
+            self._reader = open_issue_read.OpenIssueRead(
+                self.repo, dispatch_label=self.dispatch_label,
+            )
+        return self._reader
+
     def blocked_issues(self) -> list[dict]:
         """Every open `ai-blocked` Issue, read once for the tick."""
         if self._issues is None:
-            self._issues = list_issues(
-                self.repo, state="open", label=delivery_labels.BLOCKED_LABEL,
-                json_fields="number,title", limit=SCAN_LIMIT,
+            self._issues = self._open_read().labelled(
+                delivery_labels.BLOCKED_LABEL, limit=SCAN_LIMIT,
             )
         return self._issues
 
@@ -82,10 +90,22 @@ class BlockedReads:
             ]
 
 
-def blocked_reads(repo: str) -> BlockedReads:
+def blocked_reads(
+    repo: str, *, dispatch_label: str | None = None,
+) -> BlockedReads:
     """The tick's ONE `ai-blocked` read for `repo`.
 
-    Outside a tick every caller gets its own reader, which is the
-    pre-#2218 behavior of a scan run on its own.
+    The list itself is the tick's one open-Issue read (`orbi.open_issue_read`,
+    Issue #2743); outside a tick every caller gets its own reader, which is
+    the pre-#2218 behavior of a scan run on its own.
     """
-    return tick_reads.once(("blocked", repo), lambda: BlockedReads(repo))
+    queue = delivery_labels.queue_label(dispatch_label)
+    return tick_reads.once(
+        ("blocked", repo, queue),
+        lambda: BlockedReads(
+            repo, dispatch_label,
+            _reader=open_issue_read.open_issues(
+                repo, dispatch_label=dispatch_label,
+            ),
+        ),
+    )

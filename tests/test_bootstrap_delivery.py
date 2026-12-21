@@ -128,45 +128,16 @@ def test_pick_issue_uses_github_queue(monkeypatch):
 
     def fake_run(command, **kwargs):
         calls.append(command)
-        search = command[command.index("--search") + 1]
-        if "label:p0" in search or "label:bug" in search:
-            return json.dumps([])
         return json.dumps([issue])
 
     monkeypatch.setattr(seam, "run_command", fake_run)
     assert claim.pick_issue("owner.invalid/repo-backlog") == issue
-    # Issue #101: the P0 scan runs first, then the bug scan (Issue
-    # #71); with nothing in either queue the plain ready scan decides.
-    # All three keep the same exclusions.
-    assert calls == [
-        [
-            "gh", "issue", "list", "--repo", "owner.invalid/repo-backlog",
-            "--state", "open", "--search",
-            "label:ai-ready label:p0 -label:ai-in-progress "
-            "-label:ai-pr-opened -label:ai-fix-needed -label:ai-merged "
-            "-label:ai-blocked sort:created-asc",
-            "--json", "number,title,body,labels,blockedBy,author",
-            "--limit", "200",
-        ],
-        [
-            "gh", "issue", "list", "--repo", "owner.invalid/repo-backlog",
-            "--state", "open", "--search",
-            "label:ai-ready label:bug -label:ai-in-progress "
-            "-label:ai-pr-opened -label:ai-fix-needed -label:ai-merged "
-            "-label:ai-blocked sort:created-asc",
-            "--json", "number,title,body,labels,blockedBy,author",
-            "--limit", "200",
-        ],
-        [
-            "gh", "issue", "list", "--repo", "owner.invalid/repo-backlog",
-            "--state", "open", "--search",
-            "label:ai-ready -label:ai-in-progress -label:ai-pr-opened "
-            "-label:ai-fix-needed -label:ai-merged -label:ai-blocked "
-            "sort:created-asc",
-            "--json", "number,title,body,labels,blockedBy,author",
-            "--limit", "200",
-        ],
-    ]
+    assert len(calls) == 1
+    command = calls[0]
+    assert command_is(command, "gh", "issue", "list")
+    search = command[command.index("--search") + 1]
+    assert search.startswith("label:ai-ready,p0,bug,")
+    assert command[command.index("--limit") + 1] == "200"
 
 
 def test_open_blocker_numbers_returns_only_open_blockers():
@@ -210,6 +181,7 @@ def test_pick_issue_skips_blocked_issue_and_claims_next(monkeypatch, caplog):
     the next ready Issue of the same repo."""
     blocked = {
         "number": 54, "title": "blocked task", "body": "",
+        "labels": [{"name": "ai-ready"}],
         "blockedBy": {"nodes": [
             {"number": 31, "title": "base"},
             {"number": 32, "title": "retry"},
@@ -217,6 +189,7 @@ def test_pick_issue_skips_blocked_issue_and_claims_next(monkeypatch, caplog):
     }
     ready = {
         "number": 55, "title": "free task", "body": "",
+        "labels": [{"name": "ai-ready"}],
         "blockedBy": {"nodes": [], "totalCount": 0},
     }
     monkeypatch.setattr(seam, "run_command",
@@ -235,10 +208,12 @@ def test_pick_issue_returns_none_when_all_ready_issues_blocked(
 ):
     blocked_a = {
         "number": 1, "title": "a", "body": "",
+        "labels": [{"name": "ai-ready"}],
         "blockedBy": {"nodes": [{"number": 9}], "totalCount": 1},
     }
     blocked_b = {
         "number": 2, "title": "b", "body": "",
+        "labels": [{"name": "ai-ready"}],
         "blockedBy": {"nodes": [{"number": 8}], "totalCount": 1},
     }
     monkeypatch.setattr(seam, "run_command",
@@ -256,6 +231,7 @@ def test_pick_issue_claims_issue_whose_blocker_is_closed(monkeypatch):
     claims the Issue without any runner-side bookkeeping."""
     issue = {
         "number": 54, "title": "unblocked task", "body": "",
+        "labels": [{"name": "ai-ready"}],
         "blockedBy": {"nodes": [
             {"number": 31, "state": "CLOSED", "title": "done"},
         ], "totalCount": 1},
@@ -269,6 +245,7 @@ def test_pick_issue_claims_issue_whose_blocker_is_closed(monkeypatch):
 def test_pick_issue_claims_issue_with_empty_blocked_by(monkeypatch):
     issue = {
         "number": 54, "title": "free task", "body": "",
+        "labels": [{"name": "ai-ready"}],
         "blockedBy": {"nodes": [], "totalCount": 0},
     }
     monkeypatch.setattr(seam, "run_command",
@@ -280,6 +257,7 @@ def test_pick_issue_claims_issue_with_empty_blocked_by(monkeypatch):
 def test_pick_issue_stays_blocked_while_any_blocker_is_open(monkeypatch):
     blocked = {
         "number": 54, "title": "mixed", "body": "",
+        "labels": [{"name": "ai-ready"}],
         "blockedBy": {"nodes": [
             {"number": 31, "state": "CLOSED", "title": "done"},
             {"number": 32, "state": "OPEN", "title": "pending"},
@@ -294,7 +272,8 @@ def test_pick_issue_stays_blocked_while_any_blocker_is_open(monkeypatch):
 def test_pick_issue_fails_open_when_blocked_by_field_missing(monkeypatch):
     # Older gh versions or a changed API shape omit the field: the
     # Issue must still be claimable (fail open, Issue #54).
-    issue = {"number": 9, "title": "task", "body": "body"}
+    issue = {"number": 9, "title": "task", "body": "body",
+             "labels": [{"name": "ai-ready"}]}
     monkeypatch.setattr(seam, "run_command",
         lambda command, **kwargs: json.dumps([issue]),
     )
@@ -342,25 +321,21 @@ def test_pick_issue_reraises_a_failed_scan_for_the_observation(
 def test_pick_ready_issue_reraises_the_release_scan_failure(
     monkeypatch,
 ):
-    """The flag reaches every scan, not only the three ordinary ones: a
-    failed release-fallback read is named too instead of ending the
-    observation as an empty queue."""
+    """The flag reaches the shared open-Issue read: a failed read is named
+    to the observer instead of ending the observation as an empty queue."""
     calls = []
 
     def fake_run(command, **kwargs):
         calls.append(command)
-        if any("label:ai-release" in arg for arg in command):
-            raise subprocess.CalledProcessError(
-                1, ["gh"], output="", stderr="error: HTTP 422: Validation",
-            )
-        return json.dumps([])
+        raise subprocess.CalledProcessError(
+            1, ["gh"], output="", stderr="error: HTTP 422: Validation",
+        )
 
     monkeypatch.setattr(seam, "run_command", fake_run)
     with pytest.raises(subprocess.CalledProcessError):
         claim.pick_ready_issue("owner.invalid/repo", raise_on_read_failure=True)
-    assert any(
-        "label:ai-release" in arg for command in calls for arg in command
-    )
+    assert len(calls) == 1
+    assert "ai-release" in calls[0][calls[0].index("--search") + 1]
 
 
 def test_validate_active_milestone_none_is_unchanged(monkeypatch):
@@ -420,126 +395,100 @@ def test_validate_active_milestone_open_is_valid(monkeypatch):
     milestone.validate_active_milestone("owner/repo", "v1")
 
 
-def test_pick_issue_scopes_all_three_ready_scans_to_active_milestone(
-    monkeypatch,
-):
-    """Issue #139: with `active_milestone = "v0.2.0"` the ready scans
-    only see the active Milestone: every one of the three gh searches
-    (p0, bug, plain) carries the `milestone:"v0.2.0"` qualifier (the
-    quoted form is the contract — milestone titles may contain spaces
-    or special characters; verified against the live API). A
-    `v0.1.2 + ai-ready` Issue therefore never enters the queue of a
-    `v0.2.0` Runner, and a `v0.2.0` Issue without `ai-ready` never
-    enters it either (the `label:ai-ready` qualifier stays)."""
-    issue = {
+def test_pick_issue_scopes_ready_pickup_to_active_milestone(monkeypatch):
+    """Issue #139: the active Milestone scopes every fresh-claim partition
+    in memory from the tick's one open-Issue read."""
+    outside = {
+        "number": 138, "title": "old", "body": "",
+        "labels": [{"name": "ai-ready"}],
+        "milestone": {"title": "v0.1.2"},
+        "blockedBy": {"nodes": [], "totalCount": 0},
+    }
+    inside = {
         "number": 139, "title": "task", "body": "body",
         "labels": [{"name": "ai-ready"}],
+        "milestone": {"title": "v0.2.0"},
         "blockedBy": {"nodes": [], "totalCount": 0},
     }
     calls = []
 
     def fake_run(command, **kwargs):
         calls.append(command)
-        search = command[command.index("--search") + 1]
-        if "label:p0" in search or "label:bug" in search:
-            return json.dumps([])
-        return json.dumps([issue])
+        return json.dumps([outside, inside])
 
     monkeypatch.setattr(seam, "run_command", fake_run)
     assert claim.pick_issue(
         "owner.invalid/repo-backlog", active_milestone="v0.2.0",
-    ) == issue
-    scope = ' milestone:"v0.2.0"'
-    qualifiers = (
-        "-label:ai-in-progress -label:ai-pr-opened -label:ai-fix-needed "
-        "-label:ai-merged -label:ai-blocked sort:created-asc"
+    ) == inside
+    assert len(calls) == 1
+    search = calls[0][calls[0].index("--search") + 1]
+    assert "label:ai-ready,p0,bug," in search
+    assert "milestone:" not in search
+
+
+def test_pick_issue_p0_does_not_cross_milestones(monkeypatch):
+    """Issue #139 (explicit decision): P0 does NOT cross milestones, and
+    the p0 partition is still the first tier."""
+    old_p0 = {
+        "number": 7, "title": "old p0", "body": "",
+        "labels": [{"name": "ai-ready"}, {"name": "p0"}],
+        "milestone": {"title": "v0.1.2"},
+        "blockedBy": {"nodes": [], "totalCount": 0},
+    }
+    current_p0 = {
+        "number": 8, "title": "current p0", "body": "",
+        "labels": [{"name": "ai-ready"}, {"name": "p0"}],
+        "milestone": {"title": "v0.2.0"},
+        "blockedBy": {"nodes": [], "totalCount": 0},
+    }
+    install_run_command(
+        monkeypatch,
+        lambda command, **kwargs: json.dumps([old_p0, current_p0]),
     )
-    assert calls == [
-        [
-            "gh", "issue", "list", "--repo", "owner.invalid/repo-backlog",
-            "--state", "open", "--search",
-            f"label:ai-ready label:p0{scope} {qualifiers}",
-            "--json", "number,title,body,labels,blockedBy,author",
-            "--limit", "200",
-        ],
-        [
-            "gh", "issue", "list", "--repo", "owner.invalid/repo-backlog",
-            "--state", "open", "--search",
-            f"label:ai-ready label:bug{scope} {qualifiers}",
-            "--json", "number,title,body,labels,blockedBy,author",
-            "--limit", "200",
-        ],
-        [
-            "gh", "issue", "list", "--repo", "owner.invalid/repo-backlog",
-            "--state", "open", "--search",
-            f"label:ai-ready{scope} {qualifiers}",
-            "--json", "number,title,body,labels,blockedBy,author",
-            "--limit", "200",
-        ],
-    ]
+    assert claim.pick_issue(
+        "owner.invalid/repo", active_milestone="v0.2.0",
+    ) == current_p0
 
 
-def test_pick_issue_p0_scan_keeps_the_milestone_scope():
-    """Issue #139 (explicit decision): P0 does NOT cross milestones.
-    The active milestone is the claim scope of every fresh claim —
-    `p0` only orders the pickup inside the active milestone, so a P0
-    sitting in an old milestone never enters the current version's
-    queue (one uniform rule, no special case). The scan order itself
-    is unchanged: the p0 scan is still the FIRST one."""
-    p0_search, bug_search, plain_search = claim.ready_searches("v0.2.0")
-    for search in (p0_search, bug_search, plain_search):
-        assert 'milestone:"v0.2.0"' in search
-    assert "label:p0" in p0_search
-    assert "label:p0" not in bug_search
-    assert "label:p0" not in plain_search
-
-
-def test_ready_searches_without_milestone_are_the_compat_scans():
-    """Issue #139 compat: without a configured Milestone the three
-    ready scans carry no `milestone:` qualifier — a config without
-    `active_milestone` scopes nothing (the Issue #1914 order qualifier
-    every ready-queue scan carries is the only addition since)."""
-    p0_search, bug_search, plain_search = claim.ready_searches(None)
-    assert p0_search == (
-        "label:ai-ready label:p0 -label:ai-in-progress "
-        "-label:ai-pr-opened -label:ai-fix-needed -label:ai-merged "
-        "-label:ai-blocked sort:created-asc"
+def test_ready_read_without_milestone_has_no_milestone_filter(monkeypatch):
+    """Without a configured Milestone the one read is unscoped; it carries
+    every delivery label the pickup partitions need."""
+    calls = []
+    install_run_command(
+        monkeypatch,
+        lambda command, **kwargs: calls.append(command) or "[]",
     )
-    assert bug_search == (
-        "label:ai-ready label:bug -label:ai-in-progress "
-        "-label:ai-pr-opened -label:ai-fix-needed -label:ai-merged "
-        "-label:ai-blocked sort:created-asc"
-    )
-    assert plain_search == (
-        "label:ai-ready -label:ai-in-progress -label:ai-pr-opened "
-        "-label:ai-fix-needed -label:ai-merged -label:ai-blocked "
-        "sort:created-asc"
-    )
-    # The default (no argument) is the same compat behavior.
-    assert claim.ready_searches() == claim.ready_searches(None)
+    assert claim.pick_issue("owner.invalid/repo") is None
+    search = calls[0][calls[0].index("--search") + 1]
+    assert "milestone:" not in search
+    for label in ("ai-ready", "p0", "bug", "ai-release", "ai-epic",
+                  "ai-in-progress", "ai-awaiting-merge", "ai-needs-detail"):
+        assert label in search.split(",") or label in search
+    fields = calls[0][calls[0].index("--json") + 1].split(",")
+    for field in ("labels", "body", "blockedBy", "milestone", "author"):
+        assert field in fields
 
 
-def test_every_ready_queue_scan_reads_the_oldest_issue_first():
-    """Issue #1914: every search that starts a NEW delivery carries the
-    documented `sort:created-asc` advanced-search qualifier.
-
-    A search without an order qualifier returns the NEWEST-created Issue
-    first, and `_pick_from_scan` claims the first claimable one — the
-    production scene where a fresh ticket overtook Issues queued hours
-    earlier. The opened-PR scans already read oldest-first (#1734,
-    #1792); these five were the remaining newest-first searches. All
-    five share one qualifier string, so a scan added later cannot drift
-    back out of the order."""
-    searches = (
-        *claim.ready_searches(None),
-        *claim.ready_searches("v0.2.0"),
-        claim.release_fallback_search(None),
-        claim.release_fallback_search("v0.2.0"),
-        claim.external_takeover_search(),
+def test_every_ready_queue_partition_reads_the_oldest_issue_first(
+    monkeypatch,
+):
+    """Issue #1914: the in-memory ready partitions reverse the newest-first
+    GitHub answer, so the oldest ready Issue is claimed first."""
+    newer = {
+        "number": 20, "title": "newer", "body": "",
+        "labels": [{"name": "ai-ready"}],
+        "blockedBy": {"nodes": [], "totalCount": 0},
+    }
+    older = {
+        "number": 10, "title": "older", "body": "",
+        "labels": [{"name": "ai-ready"}],
+        "blockedBy": {"nodes": [], "totalCount": 0},
+    }
+    install_run_command(
+        monkeypatch,
+        lambda command, **kwargs: json.dumps([older, newer]),
     )
-    assert len(searches) == 9
-    for search in searches:
-        assert search.endswith(" sort:created-asc"), search
+    assert claim.pick_issue("owner.invalid/repo") == older
 
 
 def test_pick_issue_keeps_epic_and_blocked_by_guards_with_milestone(
@@ -552,18 +501,22 @@ def test_pick_issue_keeps_epic_and_blocked_by_guards_with_milestone(
     epic = {
         "number": 141, "title": "epic", "body": "body",
         "labels": [{"name": "ai-ready"}, {"name": "ai-epic"}],
+        "milestone": {"title": "v0.2.0"},
         "blockedBy": {"nodes": [], "totalCount": 0},
     }
     blocked = {
         "number": 142, "title": "blocked", "body": "body",
         "labels": [{"name": "ai-ready"}],
+        "milestone": {"title": "v0.2.0"},
         "blockedBy": {"nodes": [{"number": 9}], "totalCount": 1},
     }
     ready = {
         "number": 143, "title": "free", "body": "body",
         "labels": [{"name": "ai-ready"}],
+        "milestone": {"title": "v0.2.0"},
         "blockedBy": {"nodes": [], "totalCount": 0},
     }
+    # The oldest Issue (the Epic) is first in the sorted response.
     monkeypatch.setattr(seam, "run_command",
         lambda command, **kwargs: json.dumps([epic, blocked, ready]),
     )
@@ -615,18 +568,13 @@ def test_pick_issue_prefers_bug_labeled_issues(monkeypatch):
 
     def fake_run(command, **kwargs):
         searches.append(command[command.index("--search") + 1])
-        if "label:bug" in searches[-1]:
-            return json.dumps([bug])
-        return json.dumps([])
+        return json.dumps([bug])
 
     monkeypatch.setattr(seam, "run_command", fake_run)
     assert claim.pick_issue("owner.invalid/repo") == bug
-    # The P0 scan ran first and found nothing; the bug scan found the
-    # bug: the plain ready scan never ran.
-    assert len(searches) == 2
-    assert "label:p0" in searches[0]
-    assert "label:bug" in searches[1]
-    assert "label:ai-ready" in searches[1]
+    # One read feeds every tier; the bug partition claims before plain.
+    assert len(searches) == 1
+    assert "label:ai-ready,p0,bug," in searches[0]
 
 
 def test_pick_issue_bug_scan_keeps_existing_exclusions(monkeypatch):
@@ -642,22 +590,14 @@ def test_pick_issue_bug_scan_keeps_existing_exclusions(monkeypatch):
 
     def fake_run(command, **kwargs):
         searches.append(command[command.index("--search") + 1])
-        if "label:bug" in searches[-1]:
-            return json.dumps([bug])
-        return json.dumps([])
+        return json.dumps([bug])
 
     monkeypatch.setattr(seam, "run_command", fake_run)
     assert claim.pick_issue("owner.invalid/repo") == bug
-    assert searches[0] == (
-        "label:ai-ready label:p0 -label:ai-in-progress "
-        "-label:ai-pr-opened -label:ai-fix-needed -label:ai-merged "
-        "-label:ai-blocked sort:created-asc"
-    )
-    assert searches[1] == (
-        "label:ai-ready label:bug -label:ai-in-progress "
-        "-label:ai-pr-opened -label:ai-fix-needed -label:ai-merged "
-        "-label:ai-blocked sort:created-asc"
-    )
+    # One shared read carries every delivery label; the exclusions are
+    # applied in memory to every tier.
+    assert len(searches) == 1
+    assert "label:ai-ready,p0,bug," in searches[0]
 
 
 def test_pick_issue_falls_back_to_ready_scan_when_no_bug(monkeypatch):
@@ -672,17 +612,11 @@ def test_pick_issue_falls_back_to_ready_scan_when_no_bug(monkeypatch):
 
     def fake_run(command, **kwargs):
         searches.append(command[command.index("--search") + 1])
-        if "label:p0" in searches[-1] or "label:bug" in searches[-1]:
-            return json.dumps([])
         return json.dumps([feature])
 
     monkeypatch.setattr(seam, "run_command", fake_run)
     assert claim.pick_issue("owner.invalid/repo") == feature
-    assert len(searches) == 3
-    assert "label:p0" in searches[0]
-    assert "label:bug" in searches[1]
-    assert "label:bug" not in searches[2]
-    assert "label:p0" not in searches[2]
+    assert len(searches) == 1
 
 
 def test_pick_issue_bug_blocked_by_open_blocker_falls_back(monkeypatch):
@@ -703,15 +637,11 @@ def test_pick_issue_bug_blocked_by_open_blocker_falls_back(monkeypatch):
 
     def fake_run(command, **kwargs):
         searches.append(command[command.index("--search") + 1])
-        if "label:p0" in searches[-1]:
-            return json.dumps([])
-        if "label:bug" in searches[-1]:
-            return json.dumps([blocked_bug])
-        return json.dumps([feature])
+        return json.dumps([blocked_bug, feature])
 
     monkeypatch.setattr(seam, "run_command", fake_run)
     assert claim.pick_issue("owner.invalid/repo") == feature
-    assert len(searches) == 3
+    assert len(searches) == 1
 
 
 def test_pick_issue_bug_scan_failure_fails_open(monkeypatch, caplog):
@@ -755,18 +685,13 @@ def test_pick_issue_prefers_p0_over_bug_and_plain(monkeypatch, caplog):
 
     def fake_run(command, **kwargs):
         searches.append(command[command.index("--search") + 1])
-        # All three Issues exist in the repo; the P0 scan (the only
-        # scan that runs) sees them all and must pick the P0.
-        return json.dumps([p0, bug, feature])
+        return json.dumps([feature, bug, p0])
 
     monkeypatch.setattr(seam, "run_command", fake_run)
     with caplog.at_level("INFO"):
         assert claim.pick_issue("owner.invalid/repo") == p0
-    # The P0 scan ran first and found the P0: the bug and plain ready
-    # scans never ran.
     assert len(searches) == 1
-    assert "label:p0" in searches[0]
-    assert "label:ai-ready" in searches[0]
+    assert "label:ai-ready,p0,bug," in searches[0]
     # The pickup log carries the explicit priority field.
     assert "priority=p0" in caplog.text
     assert "issue=7" in caplog.text
@@ -786,50 +711,35 @@ def test_pick_issue_p0_scan_keeps_existing_exclusions(monkeypatch):
 
     def fake_run(command, **kwargs):
         searches.append(command[command.index("--search") + 1])
-        # Only the P0 scan runs (it finds the P0): it must carry the
-        # exact exclusions.
         return json.dumps([p0])
 
     monkeypatch.setattr(seam, "run_command", fake_run)
     assert claim.pick_issue("owner.invalid/repo") == p0
-    assert searches[0] == (
-        "label:ai-ready label:p0 -label:ai-in-progress "
-        "-label:ai-pr-opened -label:ai-fix-needed -label:ai-merged "
-        "-label:ai-blocked sort:created-asc"
-    )
+    assert len(searches) == 1
+    assert "label:ai-ready,p0,bug," in searches[0]
 
 
 # --- Issue #255: release fallback scan ------------------------------------
 
 
-def test_release_fallback_search_query():
-    """Issue #255: the release fallback scan keeps `label:ai-ready`
-    (the human execution switch) plus `label:ai-release` and the same
-    five delivery-state exclusions as the ordinary scans. Without a
-    configured Milestone it is the plain query; with one it carries the
-    same quoted `milestone:"<title>"` scope."""
-    exclusions = (
-        "-label:ai-in-progress -label:ai-pr-opened -label:ai-fix-needed "
-        "-label:ai-merged -label:ai-blocked sort:created-asc"
-    )
-    assert claim.release_fallback_search(None) == (
-        f"label:ai-ready label:ai-release {exclusions}"
-    )
-    assert claim.release_fallback_search() == (
-        f"label:ai-ready label:ai-release {exclusions}"
-    )
-    assert claim.release_fallback_search("v0.3.0") == (
-        f'label:ai-ready label:ai-release milestone:"v0.3.0" {exclusions}'
-    )
+def test_the_one_read_carries_every_delivery_label():
+    """Issue #255/#2743: the one open-Issue read carries the queue label
+    plus every delivery/routing label the partitions need (release, epic,
+    priority, bug, blocked, ...), so no partition needs its own query."""
+    names = claim.open_issue_read.delivery_label_names()
+    for label in (
+        "ai-ready", "p0", "bug", "ai-in-progress", "ai-pr-opened",
+        "ai-fix-needed", "ai-merged", "ai-blocked", "ai-awaiting-merge",
+        "ai-needs-detail", "ai-epic", "ai-release",
+    ):
+        assert label in names
 
 
 def test_release_issue_not_claimed_when_ordinary_delivery_exists(
     monkeypatch, caplog,
 ):
-    """Issue #255: with an ordinary delivery ready (here in the plain
-    scan), the release Issue is skipped there (`release_not_claimed`) —
-    the ordinary delivery is claimed first and the release fallback
-    scan never runs (only three gh searches)."""
+    """Issue #255: the plain partition sees the release Issue first and
+    yields it (`release_not_claimed`), so the ordinary delivery wins."""
     feature = {
         "number": 10, "title": "feature", "body": "",
         "labels": [{"name": "ai-ready"}],
@@ -844,17 +754,12 @@ def test_release_issue_not_claimed_when_ordinary_delivery_exists(
 
     def fake_run(command, **kwargs):
         searches.append(command[command.index("--search") + 1])
-        if "label:p0" in searches[-1] or "label:bug" in searches[-1]:
-            return json.dumps([])
-        # The plain scan sees both (release listed first); the release
-        # is skipped and the ordinary delivery wins. The release
-        # fallback scan never runs (only three searches).
         return json.dumps([release, feature])
 
     monkeypatch.setattr(seam, "run_command", fake_run)
     with caplog.at_level("INFO"):
         assert claim.pick_issue("owner.invalid/repo") == feature
-    assert len(searches) == 3
+    assert len(searches) == 1
     assert "release_not_claimed" in caplog.text
     assert "issue=254" in caplog.text
 
@@ -862,9 +767,8 @@ def test_release_issue_not_claimed_when_ordinary_delivery_exists(
 def test_release_issue_claimed_when_no_ordinary_delivery(
     monkeypatch, caplog,
 ):
-    """Issue #255: when all three ordinary ready scans are empty, the
-    release fallback scan runs and claims the release Issue — it then
-    flows into the release state machine downstream."""
+    """Issue #255: when no ordinary delivery is claimable, the release
+    partition claims the release Issue."""
     release = {
         "number": 254, "title": "release", "body": "",
         "labels": [{"name": "ai-ready"}, {"name": "ai-release"}],
@@ -874,57 +778,53 @@ def test_release_issue_claimed_when_no_ordinary_delivery(
 
     def fake_run(command, **kwargs):
         searches.append(command[command.index("--search") + 1])
-        if "label:ai-release" in searches[-1]:
-            return json.dumps([release])
-        return json.dumps([])
+        return json.dumps([release])
 
     monkeypatch.setattr(seam, "run_command", fake_run)
     with caplog.at_level("INFO"):
         assert claim.pick_issue("owner.invalid/repo") == release
-    # Three ordinary scans + one release fallback scan.
-    assert len(searches) == 4
-    assert "label:ai-release" in searches[3]
-    assert "label:ai-ready" in searches[3]
+    assert len(searches) == 1
     assert "picked issue=254" in caplog.text
 
 
 def test_release_fallback_scoped_to_active_milestone(monkeypatch):
-    """Issue #255: with a configured `active_milestone` the release
-    fallback scan carries the same `milestone:"<title>"` scope as the
-    ordinary scans — a release of another Milestone is never claimed."""
+    """Issue #255: the release partition keeps the active Milestone
+    scope in memory — a release of another Milestone is never claimed."""
+    wrong = {
+        "number": 253, "title": "old release", "body": "",
+        "labels": [{"name": "ai-ready"}, {"name": "ai-release"}],
+        "milestone": {"title": "v0.2.9"},
+        "blockedBy": {"nodes": [], "totalCount": 0},
+    }
     release = {
         "number": 254, "title": "release", "body": "",
         "labels": [{"name": "ai-ready"}, {"name": "ai-release"}],
+        "milestone": {"title": "v0.3.0"},
         "blockedBy": {"nodes": [], "totalCount": 0},
     }
     searches = []
 
     def fake_run(command, **kwargs):
-        # Issue #663: with `active_milestone` the release candidate now
-        # passes the Milestone completeness gate; this Milestone has only
-        # the release ticket itself.
         if command[1] == "api":
             return milestone_listing("v0.3.0", 1)
         searches.append(command[command.index("--search") + 1])
-        if "label:ai-release" in searches[-1]:
-            return json.dumps([release])
-        return json.dumps([])
+        return json.dumps([release, wrong])
 
     monkeypatch.setattr(seam, "run_command", fake_run)
     assert claim.pick_issue(
         "owner.invalid/repo", active_milestone="v0.3.0",
     ) == release
-    assert 'milestone:"v0.3.0"' in searches[3]
-    assert "label:ai-release" in searches[3]
+    assert len(searches) == 1
+    assert "milestone:" not in searches[0]
 
 
 def test_release_fallback_excludes_epic_and_blocked(
     monkeypatch, caplog,
 ):
-    """Issue #255: the release fallback scan keeps the Epic and
-    blockedBy guards — an `ai-epic` release Issue is skipped with
-    `epic_not_claimed`, and a release Issue with open native blockers
-    is skipped with `blocked_by` (nothing is claimed)."""
+    """Issue #255: the release partition keeps the Epic and blockedBy
+    guards — an `ai-epic` release Issue is skipped with `epic_not_claimed`,
+    and a release Issue with open native blockers is skipped with
+    `blocked_by` (nothing is claimed)."""
     epic_release = {
         "number": 260, "title": "epic release", "body": "",
         "labels": [
@@ -939,13 +839,9 @@ def test_release_fallback_excludes_epic_and_blocked(
         "blockedBy": {"nodes": [{"number": 9}], "totalCount": 1},
     }
 
-    def fake_run(command, **kwargs):
-        search = command[command.index("--search") + 1]
-        if "label:ai-release" in search:
-            return json.dumps([epic_release, blocked_release])
-        return json.dumps([])
-
-    monkeypatch.setattr(seam, "run_command", fake_run)
+    monkeypatch.setattr(seam, "run_command",
+        lambda command, **kwargs: json.dumps([blocked_release, epic_release]),
+    )
     with caplog.at_level("INFO"):
         assert claim.pick_issue("owner.invalid/repo") is None
     assert "epic_not_claimed" in caplog.text
@@ -953,18 +849,12 @@ def test_release_fallback_excludes_epic_and_blocked(
 
 
 def test_release_fallback_scan_failure_fails_open(monkeypatch, caplog):
-    """Issue #255: a failed release fallback query fails open like any
-    other scan (Issue #54) — the tick claims nothing, the error is
-    logged, never raised."""
+    """Issue #255: a failed read fails open like any other scan (Issue
+    #54) — the tick claims nothing, the error is logged, never raised."""
     error = subprocess.CalledProcessError(1, ["gh"], output="boom")
-
-    def fake_run(command, **kwargs):
-        search = command[command.index("--search") + 1]
-        if "label:ai-release" in search:
-            raise error
-        return json.dumps([])
-
-    monkeypatch.setattr(seam, "run_command", fake_run)
+    monkeypatch.setattr(seam, "run_command",
+        lambda command, **kwargs: (_ for _ in ()).throw(error),
+    )
     with caplog.at_level("INFO"):
         assert claim.pick_issue("owner.invalid/repo") is None
     assert "blocked_by_check_failed" in caplog.text
@@ -973,32 +863,12 @@ def test_release_fallback_scan_failure_fails_open(monkeypatch, caplog):
 # --- Issue #842 (D1): external takeover scan -------------------------------
 
 
-def test_external_takeover_search_query():
-    """Issue #842 (D1): the fifth scan is the repository's FIRST scan
-    WITHOUT the `milestone:"<title>"` qualifier — an external
-    contribution is not part of any version's delivery scope, and
-    writing it into the active milestone would let an external PR block
-    the release gate (`release_milestone_incomplete`). The query keeps
-    `label:ai-ready` (the human execution switch), the same five
-    delivery-state exclusions, and a body-text term for the triage
-    marker. The text term is a candidate PREFILTER only (verified
-    against the live search: GitHub tokenizes the marker loosely) —
-    the exact marker check is the code-layer guard in
-    `_pick_from_scan`."""
-    exclusions = (
-        "-label:ai-in-progress -label:ai-pr-opened -label:ai-fix-needed "
-        "-label:ai-merged -label:ai-blocked sort:created-asc"
-    )
-    query = claim.external_takeover_search()
-    assert query == f'label:ai-ready "orbi:external-pr" in:body {exclusions}'
-    assert "milestone:" not in query
-    # The default (no argument) is the same query; a repository's
-    # custom dispatch label keys the scan the same way.
-    assert claim.external_takeover_search() \
-        == claim.external_takeover_search(None)
-    assert claim.external_takeover_search("go") == (
-        f'label:go "orbi:external-pr" in:body {exclusions}'
-    )
+def test_external_takeover_partition_uses_the_resolved_queue_label():
+    """Issue #842: the external partition uses the repository's resolved
+    queue label in the one read."""
+    names = claim.open_issue_read.delivery_label_names("go")
+    assert "go" in names
+    assert "ai-ready" not in names
 
 
 def test_pick_issue_claims_milestone_less_external_ticket(
@@ -1007,10 +877,9 @@ def test_pick_issue_claims_milestone_less_external_ticket(
     """Issue #842 (D1), the root-cause scene: `active_milestone`
     configured, the external triage ticket requeued to `ai-ready` with
     NO milestone (an external contributor cannot set one — and the
-    runner must never write one). The three ordinary scans are
-    milestone-scoped and see nothing, the release fallback sees
-    nothing, and the FIFTH scan (no milestone qualifier) claims the
-    ticket so the claim's takeover probe can review the external PR."""
+    runner must never write one). The ordinary and release partitions are
+    milestone-scoped and see nothing, and the external partition (the one
+    without milestone scope) claims it."""
     ticket = {
         "number": 842, "title": "external contribution", "body": (
             "please review\n\n<!-- orbi:external-pr:838 -->"
@@ -1021,50 +890,34 @@ def test_pick_issue_claims_milestone_less_external_ticket(
     searches = []
 
     def fake_run(command, **kwargs):
-        search = command[command.index("--search") + 1]
-        searches.append(search)
-        if "orbi:external-pr" in search:
-            return json.dumps([ticket])
-        return json.dumps([])
+        searches.append(command[command.index("--search") + 1])
+        return json.dumps([ticket])
 
     monkeypatch.setattr(seam, "run_command", fake_run)
     with caplog.at_level("INFO"):
         assert claim.pick_issue(
             "owner.invalid/repo", active_milestone="v0.5.4",
         ) == ticket
-    # p0, bug, plain, release fallback — all scoped; the fifth scan is
-    # not.
-    assert len(searches) == 5
-    for scoped in searches[:4]:
-        assert 'milestone:"v0.5.4"' in scoped
-    assert "milestone:" not in searches[4]
-    assert "orbi:external-pr" in searches[4]
+    assert len(searches) == 1
+    assert "milestone:" not in searches[0]
     assert "picked issue=842" in caplog.text
 
 
 def test_pick_issue_external_scan_never_claims_a_plain_ticket(
     monkeypatch, caplog,
 ):
-    """Issue #842: the fifth scan is milestone-free, so the code layer
-    must keep the claim scope: a loose body-text prefilter match
-    WITHOUT the exact `<!-- orbi:external-pr:N -->` marker is skipped
-    with `claim_yield reason=no_external_marker` — never claimed. A
-    plain milestone-less Issue must never enter the queue of a runner
-    with a configured `active_milestone`."""
+    """Issue #842: the external partition's prefilter is not the exact
+    marker — a body carrying only the loose text is skipped with
+    `claim_yield reason=no_external_marker`, never claimed."""
     plain = {
         "number": 10, "title": "task",
-        "body": "talking about an external PR review",
+        "body": "talking about orbi:external-pr without the comment marker",
         "labels": [{"name": "ai-ready"}],
         "blockedBy": {"nodes": [], "totalCount": 0},
     }
-
-    def fake_run(command, **kwargs):
-        search = command[command.index("--search") + 1]
-        if "orbi:external-pr" in search:
-            return json.dumps([plain])
-        return json.dumps([])
-
-    monkeypatch.setattr(seam, "run_command", fake_run)
+    monkeypatch.setattr(seam, "run_command",
+        lambda command, **kwargs: json.dumps([plain]),
+    )
     with caplog.at_level("INFO"):
         assert claim.pick_issue(
             "owner.invalid/repo", active_milestone="v0.5.4",
@@ -1074,18 +927,13 @@ def test_pick_issue_external_scan_never_claims_a_plain_ticket(
 
 
 def test_pick_issue_external_scan_failure_fails_open(monkeypatch, caplog):
-    """Issue #842: a failed fifth-scan query fails open like any other
-    scan (Issue #54) — the tick claims nothing, the structured error is
-    logged, never raised, and the next tick retries."""
+    """Issue #842: a failed read fails open like any other scan (Issue
+    #54) — the tick claims nothing, the structured error is logged, never
+    raised, and the next tick retries."""
     error = subprocess.CalledProcessError(1, ["gh"], output="boom")
-
-    def fake_run(command, **kwargs):
-        search = command[command.index("--search") + 1]
-        if "orbi:external-pr" in search:
-            raise error
-        return json.dumps([])
-
-    monkeypatch.setattr(seam, "run_command", fake_run)
+    monkeypatch.setattr(seam, "run_command",
+        lambda command, **kwargs: (_ for _ in ()).throw(error),
+    )
     with caplog.at_level("INFO"):
         assert claim.pick_issue(
             "owner.invalid/repo", active_milestone="v0.5.4",
@@ -1097,10 +945,8 @@ def test_pick_issue_without_milestone_claims_external_ticket_first(
     monkeypatch,
 ):
     """Issue #842 regression: without a configured `active_milestone`
-    the plain ready scan is already milestone-free and claims the
-    external ticket like any other — the fifth scan is not even
-    reached, so repositories without `active_milestone` behave exactly
-    as before."""
+    the plain partition is already milestone-free and claims the external
+    ticket like any other — the external partition is not needed."""
     ticket = {
         "number": 842, "title": "external contribution", "body": (
             "<!-- orbi:external-pr:838 -->"
@@ -1111,29 +957,30 @@ def test_pick_issue_without_milestone_claims_external_ticket_first(
     searches = []
 
     def fake_run(command, **kwargs):
-        search = command[command.index("--search") + 1]
-        searches.append(search)
-        if "label:p0" in search or "label:bug" in search:
-            return json.dumps([])
+        searches.append(command[command.index("--search") + 1])
         return json.dumps([ticket])
 
     monkeypatch.setattr(seam, "run_command", fake_run)
     assert claim.pick_issue("owner.invalid/repo") == ticket
-    assert len(searches) == 3
-    assert all("orbi:external-pr" not in search for search in searches)
+    assert len(searches) == 1
 
 
-def test_pick_issue_never_scopes_the_takeover_scan_to_a_milestone():
-    """Issue #842, the release-gate reverse assertion: the takeover scan
-    must not carry ANY `milestone:` qualifier (with or without a
-    configured active milestone) — an external ticket entering the
-    active milestone's queue would let an external contributor block
-    `release_milestone_incomplete` forever."""
-    for search in (
-        claim.external_takeover_search(None),
-        claim.external_takeover_search("go"),
-    ):
-        assert "milestone:" not in search
+def test_the_one_open_issue_read_never_carries_a_milestone_qualifier(
+    monkeypatch,
+):
+    """Issue #842: the shared read is unscoped; every partition applies
+    its own Milestone rule in memory, so the takeover scan can never be
+    scoped to the active Milestone."""
+    calls = []
+    install_run_command(
+        monkeypatch,
+        lambda command, **kwargs: calls.append(command) or "[]",
+    )
+    assert claim.pick_issue(
+        "owner.invalid/repo", active_milestone="v1.0",
+    ) is None
+    assert len(calls) == 1
+    assert "milestone:" not in calls[0][calls[0].index("--search") + 1]
 
 
 def test_gather_claim_facts_routes_marker_ticket_to_takeover(
@@ -1355,9 +1202,7 @@ def test_release_without_milestone_claimed_without_api_call(
 
     def fake_run(command, **kwargs):
         commands_seen.append(command)
-        if "label:ai-release" in " ".join(command):
-            return json.dumps([release])
-        return json.dumps([])
+        return json.dumps([release])
 
     monkeypatch.setattr(seam, "run_command", fake_run)
     with caplog.at_level("INFO"):
@@ -1375,6 +1220,7 @@ def test_release_milestone_falls_back_to_active_milestone(
     release = {
         "number": 254, "title": "release", "body": "",
         "labels": [{"name": "ai-ready"}, {"name": "ai-release"}],
+        "milestone": {"title": "v0.3.0"},
         "blockedBy": {"nodes": [], "totalCount": 0},
     }
     api_calls = []
@@ -1383,10 +1229,7 @@ def test_release_milestone_falls_back_to_active_milestone(
         if command[1] == "api":
             api_calls.append(command)
             return milestone_listing("v0.3.0", 2)
-        search = command[command.index("--search") + 1]
-        if "label:ai-release" in search:
-            return json.dumps([release])
-        return json.dumps([])
+        return json.dumps([release])
 
     monkeypatch.setattr(seam, "run_command", fake_run)
     with caplog.at_level("INFO"):
@@ -1411,10 +1254,7 @@ def test_release_fallback_scan_fetches_milestone(monkeypatch):
 
     def fake_run(command, **kwargs):
         scans.append(command)
-        search = command[command.index("--search") + 1]
-        if "label:ai-release" in search:
-            return json.dumps([release])
-        return json.dumps([])
+        return json.dumps([release])
 
     monkeypatch.setattr(seam, "run_command", fake_run)
     assert claim.pick_issue("owner.invalid/repo") == release
@@ -1442,21 +1282,15 @@ def test_pick_issue_p0_blocked_by_open_blocker_falls_back_to_bug(
 
     def fake_run(command, **kwargs):
         searches.append(command[command.index("--search") + 1])
-        # Only the P0 and bug scans run (the bug scan claims the bug):
-        # the P0 scan sees the blocked P0, the bug scan the bug.
-        if "label:p0" in searches[-1]:
-            return json.dumps([blocked_p0])
-        return json.dumps([bug])
+        return json.dumps([bug, blocked_p0])
 
     monkeypatch.setattr(seam, "run_command", fake_run)
     with caplog.at_level("INFO"):
         assert claim.pick_issue("owner.invalid/repo") == bug
-    # The blocked P0 was skipped with the structured blocked_by line;
-    # the bug was claimed with priority=normal (it is not a P0).
     assert "blocked_by" in caplog.text
     assert "issue=7" in caplog.text
     assert "3" in caplog.text
-    assert len(searches) == 2
+    assert len(searches) == 1
     assert "priority=normal" in caplog.text
 
 
@@ -1485,13 +1319,9 @@ def test_pick_issue_logs_priority_normal_for_plain_pickup(
         "blockedBy": {"nodes": [], "totalCount": 0},
     }
 
-    def fake_run(command, **kwargs):
-        search = command[command.index("--search") + 1]
-        if "label:p0" in search or "label:bug" in search:
-            return json.dumps([])
-        return json.dumps([feature])
-
-    monkeypatch.setattr(seam, "run_command", fake_run)
+    monkeypatch.setattr(seam, "run_command",
+        lambda command, **kwargs: json.dumps([feature]),
+    )
     with caplog.at_level("INFO"):
         assert claim.pick_issue("owner.invalid/repo") == feature
     assert "priority=normal" in caplog.text
@@ -1588,23 +1418,12 @@ def test_pick_issue_returns_none_when_only_epics_are_ready(
     }
     epic_b = {
         "number": 133, "title": "0.2.0 workspace", "body": "",
-        "labels": [{"name": "ai-epic"}],
+        "labels": [{"name": "ai-epic"}, {"name": "ai-ready"}],
         "blockedBy": {"nodes": [], "totalCount": 0},
     }
-
-    def fake_run(command, **kwargs):
-        search = command[command.index("--search") + 1]
-        # The Epics carry no p0/bug/ai-release label: only the plain
-        # ready scan sees them; the release fallback scan (Issue #255)
-        # matches nothing.
-        if (
-            "label:p0" in search or "label:bug" in search
-            or "label:ai-release" in search
-        ):
-            return json.dumps([])
-        return json.dumps([epic_a, epic_b])
-
-    monkeypatch.setattr(seam, "run_command", fake_run)
+    monkeypatch.setattr(seam, "run_command",
+        lambda command, **kwargs: json.dumps([epic_b, epic_a]),
+    )
     with caplog.at_level("INFO"):
         assert claim.pick_issue("owner.invalid/repo") is None
     assert caplog.text.count("epic_not_claimed") == 2
@@ -1659,18 +1478,15 @@ def test_pick_issue_skips_epic_in_p0_and_bug_scans(monkeypatch, caplog):
         "blockedBy": {"nodes": [], "totalCount": 0},
     }
 
-    def fake_run(command, **kwargs):
-        search = command[command.index("--search") + 1]
-        if "label:p0" in search:
-            return json.dumps([epic_p0])
-        if "label:bug" in search:
-            return json.dumps([epic_bug])
-        return json.dumps([feature])
-
-    monkeypatch.setattr(seam, "run_command", fake_run)
+    # Oldest-first: both Epics are older than the plain feature.
+    monkeypatch.setattr(seam, "run_command",
+        lambda command, **kwargs: json.dumps([epic_p0, epic_bug, feature]),
+    )
     with caplog.at_level("INFO"):
         assert claim.pick_issue("owner.invalid/repo") == feature
-    assert caplog.text.count("epic_not_claimed") == 2
+    # Each Epic is skipped by every tier whose partition carries it (p0,
+    # bug, plain) — the plain scan covers all three Issues.
+    assert caplog.text.count("epic_not_claimed") == 4
     assert "issue=80" in caplog.text
     assert "issue=81" in caplog.text
 
@@ -1680,24 +1496,16 @@ def test_pick_in_progress_issue_scan_excludes_epics(monkeypatch, tmp_path):
     legacy Epic left behind with `ai-in-progress` (the #80 scene,
     before the Epic mechanism existed) must never be resumed into
     `run_pi`: an Epic is coordination, not an executable task."""
-    calls = []
-
-    def fake_run(command, **kwargs):
-        calls.append(command)
-        return json.dumps([])
-
-    monkeypatch.setattr(seam, "run_command", fake_run)
+    epic = {
+        "number": 80, "title": "legacy epic", "body": "",
+        "labels": [{"name": "ai-in-progress"}, {"name": "ai-epic"}],
+    }
+    monkeypatch.setattr(seam, "run_command",
+        lambda command, **kwargs: json.dumps([epic]),
+    )
     assert claim.pick_in_progress_issue(
         "owner.invalid/repo", tmp_path / "slots", 1,
     ) is None
-    assert calls == [[
-        "gh", "issue", "list", "--repo", "owner.invalid/repo",
-        "--state", "open", "--search",
-        "label:ai-in-progress -label:ai-pr-opened "
-        "-label:ai-fix-needed -label:ai-merged -label:ai-blocked "
-        "-label:ai-epic",
-        "--json", "number,title,body,labels,milestone", "--limit", "100",
-    ]]
 
 
 def _local_run_worktree(repo_dir: Path, issue: int, run_id: str,
@@ -1724,7 +1532,7 @@ def test_pick_in_progress_issue_scan_fetches_labels(monkeypatch, tmp_path):
     progress comment on resume (the scan's exclusions are unchanged)."""
     issue = {
         "number": 18, "title": "task", "body": "body",
-        "labels": [{"name": "p0"}, {"name": "ai-ready"}],
+        "labels": [{"name": "p0"}, {"name": "ai-in-progress"}],
     }
     calls = []
 
@@ -1738,14 +1546,10 @@ def test_pick_in_progress_issue_scan_fetches_labels(monkeypatch, tmp_path):
     assert claim.pick_in_progress_issue(
         "owner.invalid/repo", tmp_path / "slots", 1, repo_dir=tmp_path,
     ) == issue
-    assert calls == [[
-        "gh", "issue", "list", "--repo", "owner.invalid/repo",
-        "--state", "open", "--search",
-        "label:ai-in-progress -label:ai-pr-opened "
-        "-label:ai-fix-needed -label:ai-merged -label:ai-blocked "
-        "-label:ai-epic",
-        "--json", "number,title,body,labels,milestone", "--limit", "100",
-    ]]
+    assert len(calls) == 1
+    assert "ai-in-progress" in calls[0][calls[0].index("--search") + 1]
+    fields = calls[0][calls[0].index("--json") + 1].split(",")
+    assert "labels" in fields and "milestone" in fields
 
 
 def test_pick_in_progress_issue_scan_fetches_milestone(monkeypatch, tmp_path):
@@ -1756,7 +1560,7 @@ def test_pick_in_progress_issue_scan_fetches_milestone(monkeypatch, tmp_path):
     resume (Issue #139)."""
     issue = {
         "number": 664, "title": "Release v0.4.3", "body": "body",
-        "labels": [{"name": "ai-ready"}, {"name": "ai-release"}],
+        "labels": [{"name": "ai-in-progress"}, {"name": "ai-release"}],
         "milestone": {"title": "v0.4.3"},
     }
     calls = []
@@ -1770,16 +1574,9 @@ def test_pick_in_progress_issue_scan_fetches_milestone(monkeypatch, tmp_path):
     resumed = claim.pick_in_progress_issue(
         "owner.invalid/repo", tmp_path / "slots", 1, repo_dir=tmp_path,
     )
-    assert calls == [[
-        "gh", "issue", "list", "--repo", "owner.invalid/repo",
-        "--state", "open", "--search",
-        "label:ai-in-progress -label:ai-pr-opened "
-        "-label:ai-fix-needed -label:ai-merged -label:ai-blocked "
-        "-label:ai-epic",
-        "--json", "number,title,body,labels,milestone", "--limit", "100",
-    ]]
-    # The resumed release's gate scope is its own Milestone, not the
-    # config value.
+    assert len(calls) == 1
+    fields = calls[0][calls[0].index("--json") + 1].split(",")
+    assert "milestone" in fields
     assert runner.release_target_milestone(resumed, "v0.4.4") == "v0.4.3"
 
 
@@ -1791,7 +1588,7 @@ def test_pick_in_progress_issue_scans_in_flight_issues(monkeypatch, tmp_path):
     `ai-in-progress` and would strand the run forever."""
     issue = {
         "number": 18, "title": "task", "body": "body",
-        "labels": [{"name": "ai-ready"}],
+        "labels": [{"name": "ai-ready"}, {"name": "ai-in-progress"}],
     }
     calls = []
 
@@ -1801,18 +1598,10 @@ def test_pick_in_progress_issue_scans_in_flight_issues(monkeypatch, tmp_path):
 
     monkeypatch.setattr(seam, "run_command", fake_run)
     _local_run_worktree(tmp_path, 18, "abcd0018")
-    # No slot dir yet: every slot is free, so the scan runs.
     assert claim.pick_in_progress_issue(
         "owner.invalid/repo", tmp_path / "slots", 1, repo_dir=tmp_path,
     ) == issue
-    assert calls == [[
-        "gh", "issue", "list", "--repo", "owner.invalid/repo",
-        "--state", "open", "--search",
-        "label:ai-in-progress -label:ai-pr-opened "
-        "-label:ai-fix-needed -label:ai-merged -label:ai-blocked "
-        "-label:ai-epic",
-        "--json", "number,title,body,labels,milestone", "--limit", "100",
-    ]]
+    assert len(calls) == 1
 
 
 def test_pick_in_progress_issue_ignores_a_custom_dispatch_label(
@@ -1837,13 +1626,8 @@ def test_pick_in_progress_issue_ignores_a_custom_dispatch_label(
     assert claim.pick_in_progress_issue(
         "owner.invalid/repo", tmp_path / "slots", 1, repo_dir=tmp_path,
     ) == issue
-    assert calls == [[
-        "gh", "issue", "list", "--repo", "owner.invalid/repo",
-        "--state", "open", "--search",
-        "label:ai-in-progress -label:ai-pr-opened -label:ai-fix-needed "
-        "-label:ai-merged -label:ai-blocked -label:ai-epic",
-        "--json", "number,title,body,labels,milestone", "--limit", "100",
-    ]]
+    assert len(calls) == 1
+    assert "ai-in-progress" in calls[0][calls[0].index("--search") + 1]
 
 
 def test_pick_in_progress_issue_returns_none_when_idle(
@@ -1968,7 +1752,7 @@ def test_pick_in_progress_issue_keeps_looking_past_another_deployments_run(
     assert claim.pick_in_progress_issue(
         "owner.invalid/repo", tmp_path / "slots", 1, repo_dir=tmp_path,
     ) == mine
-    assert calls[0][-2:] == ["--limit", "100"]
+    assert len(calls) == 1
 
 
 def test_pick_in_progress_issue_without_a_repo_dir_resumes_nothing(

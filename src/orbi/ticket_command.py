@@ -77,11 +77,11 @@ from orbi.command_line import parse_commands
 from orbi.command_line import strip_fenced_code_blocks  # noqa: F401
 from orbi.comment_trust import comment_is_trusted
 from orbi.comment_write import comment_issue
+from orbi import open_issue_read
 from orbi.github import (
     WRITE_PERMISSIONS,
     authenticated_github_login,
     issue_comments,
-    list_issues,
     normalize_login,
     repository_permission,
 )
@@ -760,9 +760,12 @@ def process_labeled_commands(
     imported.
     """
     specs = list(commands)
-    for issue in list_issues(
-        repo, state="open", label=label, json_fields="number", limit=limit,
-    ):
+    dispatch_label = context.get("dispatch_label")
+    reader = open_issue_read.open_issues(
+        repo,
+        dispatch_label=dispatch_label if isinstance(dispatch_label, str) else None,
+    )
+    for issue in reader.labelled(label, limit=limit):
         process_commands(
             repo, int(issue["number"]), specs,
             comment_cache=comment_cache, **context,

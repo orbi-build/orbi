@@ -36,7 +36,8 @@ HEAD = "0123456789abcdef0123456789abcdef01234567"
 
 
 def _scene(monkeypatch, *, owner_type="Organization",
-           check_read_failure=True, fail_on=None) -> FakeGh:
+           check_read_failure=True, fail_on=None,
+           failure_stderr="gh: Server Error (HTTP 500)") -> FakeGh:
     """One open-PR delivery whose check read the App refuses.
 
     `fail_on` is a predicate over the argv for a test that needs one
@@ -51,7 +52,7 @@ def _scene(monkeypatch, *, owner_type="Organization",
     def fake_run(command, **kwargs):
         if fail_on is not None and fail_on(command):
             raise subprocess.CalledProcessError(
-                1, command, stderr="gh: Server Error (HTTP 500)",
+                1, command, stderr=failure_stderr,
             )
         return gh(command, **kwargs)
 
@@ -520,7 +521,18 @@ def test_a_failed_scan_never_stops_the_tick(
     from orbi import claim
     from orbi.resume_scan import ResumeHooks
 
-    _scene(monkeypatch, fail_on=lambda command: "ai-blocked" in command)
+    remaining = [2]
+
+    def fail_first_two(command):
+        if command[1:3] != ["issue", "list"] or remaining[0] == 0:
+            return False
+        remaining[0] -= 1
+        return True
+
+    _scene(
+        monkeypatch, fail_on=fail_first_two,
+        failure_stderr="error: HTTP 422: Validation Failed",
+    )
     caplog.set_level("INFO")
     noop = lambda *args, **kwargs: None
     hooks = ResumeHooks(

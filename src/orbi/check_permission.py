@@ -381,7 +381,7 @@ def _edit_state(repo: str, issue_number: int, comment: dict,
     )
 
 
-def recover(repo: str) -> list[int]:
+def recover(repo: str, *, dispatch_label: str | None = None) -> list[int]:
     """Re-try every paused check read once; resume the ones that work.
 
     One bounded scan per tick, before the resume scan: an `ai-blocked`
@@ -398,7 +398,7 @@ def recover(repo: str) -> list[int]:
 
     Returns the Issue numbers that were resumed.
     """
-    reads = blocked_scan.blocked_reads(repo)
+    reads = blocked_scan.blocked_reads(repo, dispatch_label=dispatch_label)
     resumed: list[int] = []
     for issue in reads.blocked_issues():
         number = issue["number"]

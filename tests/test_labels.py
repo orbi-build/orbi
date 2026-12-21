@@ -265,22 +265,18 @@ def test_every_role_reads_and_writes_the_configured_name(tmp_path, role):
         role in label_data.LIFECYCLE_ROLES and role != "queue"
     )
 
-    # 4. The scans and message paths build their query from the table.
-    scans = claim.ready_searches(
-        None, dispatch_label=table.name("queue"),
+    # 4. The one open-Issue read and the state decisions use the table.
+    read_names = claim.open_issue_read.delivery_label_names(
+        table.name("queue"),
     )
-    tokens = set(" ".join(scans).split())
-    assert f"-label:{old_name}" not in tokens
-    assert f"label:{old_name}" not in tokens
-    assert f"label:{table.name('queue')}" in tokens
-    assert f"label:{table.name('priority')}" in tokens
-    assert f"label:{table.name('bug')}" in tokens
+    assert old_name not in read_names
+    assert table.name("queue") in read_names
+    assert table.name("priority") in read_names
+    assert table.name("bug") in read_names
     for lifecycle_role in ("in_progress", "pr_opened", "fix_needed",
                            "merged", "blocked"):
-        assert f"-label:{table.name(lifecycle_role)}" in tokens
-    takeover = claim.external_takeover_search(table.name("queue"))
-    assert old_name not in takeover
-    assert table.name("queue") in takeover
+        assert table.name(lifecycle_role) in read_names
+    assert old_name not in claim.claim_decision.delivery_state_exclusions()
     stages = milestone.release_stage_labels()
     if role in label_data.LIFECYCLE_ROLES[1:]:
         assert new_name in stages

@@ -1911,8 +1911,10 @@ def test_stale_pickup_ignores_ready_tickets_outside_the_active_milestone(
     assert alerts == []
     assert fake.commands("gh issue create") == []
     assert "health_degraded" not in caplog.text
-    # The ordinary scans carried the Milestone scope in the query itself.
-    assert fake.commands('milestone:"v1.0"')
+    # The one open-Issue read is unscoped; the Milestone scope is applied
+    # to the pickup partitions in memory (Issue #2743).
+    assert fake.commands(CLAIM_SCAN_NEEDLE)
+    assert not fake.commands('milestone:"v1.0"')
     assert "picked" not in caplog.text
 
 

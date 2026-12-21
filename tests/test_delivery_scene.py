@@ -282,9 +282,10 @@ def test_pick_resumable_scene_less_fix_respects_blocked_precedence(
         "owner/repo", tmp_path / "slots", 1, tmp_path,
         hooks=resume_deps(), language_code="en",
     ) is None
-    assert events == [(
-        "claim_yield", {"issue": 1216, "reason": "scene_blocked"},
-    )]
+    # The shared partition already excludes `ai-blocked` (the former query's
+    # `-label:ai-blocked`), so the stale blocked candidate never reaches the
+    # decision and nothing is yielded or claimed.
+    assert events == []
 
 
 def test_pick_resumable_scene_less_fix_without_open_pr_stays_unclaimable(

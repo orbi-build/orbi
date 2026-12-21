@@ -61,3 +61,17 @@ def once(key: tuple, read: Callable[[], T]) -> T:
     if isinstance(value, Exception):
         raise value
     return value
+
+
+def forget(key_prefix: tuple) -> None:
+    """Drop this tick's cached reads under `key_prefix` (a write changed them).
+
+    A label write inside the tick changes the answer of the shared
+    open-Issue read (`orbi.open_issue_read`); dropping it lets the scans
+    after the write read fresh state instead of a snapshot that predates
+    the write. Outside a tick there is no cache to drop.
+    """
+    if _SCOPE is None:
+        return
+    for key in [key for key in _SCOPE if key[:len(key_prefix)] == key_prefix]:
+        del _SCOPE[key]
