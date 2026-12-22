@@ -407,6 +407,7 @@ JOURNAL_EVENTS: dict[str, str] = {
     "leftover_worktree_reclaimed": "a re-queued Issue's leftover worktree and unpushed branch were removed for a fresh claim (Issue #2441)",
     "worktree_reclaimed": "released task worktrees were reclaimed in bulk",
     "worktree_reclaim_failed": "a worktree reclamation step failed (bypass; the pass continues)",
+    "worktree_reclaim_missing_issue": "a candidate worktree's Issue no longer exists on GitHub, so its worktree is kept (Issue #2751)",
     "branches_reclaimed": "merged-PR remote delivery branches were deleted in bulk",
     "branch_reclaim_failed": "a remote-branch reclamation step failed (bypass; the pass continues)",
     "delivery_branch_synced": "the local delivery branch absorbed commits the remote branch already carried",

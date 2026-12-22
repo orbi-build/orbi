@@ -664,6 +664,22 @@ def test_verify_release_scope_fails_on_unknown_item(monkeypatch):
         release.verify_release_scope("o/r", [999], Path("/repo"), "release123")
 
 
+@pytest.mark.parametrize("stderr", [
+    "GraphQL: Could not resolve to an Issue with the number of 999999.",
+    "GraphQL: Could not resolve to an issue or pull request with the "
+    "number of 999999. (repository.issue)",
+])
+def test_verify_release_scope_recognises_both_missing_issue_wordings(
+    monkeypatch, stderr,
+):
+    """Issue #2751: the release scope check and the worktree cleanup share
+    the one "this Issue does not exist" rule, so both wordings read as an
+    unknown item instead of a real gh failure."""
+    make_scope_gh(monkeypatch, issue_missing_stderr=stderr)
+    with pytest.raises(RuntimeError, match="neither a PR nor an Issue"):
+        release.verify_release_scope("o/r", [999999], Path("/repo"), "release123")
+
+
 def test_verify_release_scope_reraises_real_gh_failure(monkeypatch):
     calls = []
 

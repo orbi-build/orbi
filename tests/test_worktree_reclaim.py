@@ -551,6 +551,91 @@ def test_read_failure_removes_nothing_and_warns(tmp_path, monkeypatch, caplog):
     )
 
 
+@pytest.mark.parametrize("stderr", [
+    "GraphQL: Could not resolve to an Issue with the number of 1.",
+    "GraphQL: Could not resolve to an issue or pull request with the "
+    "number of 1. (repository.issue)",
+])
+def test_missing_issue_keeps_its_worktree_and_reclaims_the_others(
+    tmp_path, monkeypatch, caplog, stderr,
+):
+    """Issue #2751: one deleted/transferred ticket no longer stops the pass.
+
+    Its worktree stays (the closing time cannot be read), the other closed
+    ticket's worktree is removed, and the journal names the missing Issue
+    and its kept worktree."""
+    repo = _git_repo(tmp_path / "repo")
+    missing = _register(repo, "orbi-owner-repo-issue-1-aaaa1111")
+    closed = _register(repo, "orbi-owner-repo-issue-2-bbbb2222")
+    closed_issue = _closed(2, hours_ago=100)
+    real_run = seam.run_command
+
+    def run(command, **kwargs):
+        if command_is(command, "gh", "issue", "view"):
+            if command[3] == "1":
+                raise subprocess.CalledProcessError(
+                    1, command, stderr=stderr,
+                )
+            assert command[3] == "2"
+            return json.dumps(closed_issue)
+        return real_run(command, **kwargs)
+
+    install_run_command(monkeypatch, run)
+    with caplog.at_level(logging.INFO, logger=LOGGER_NAME):
+        runner.reclaim_released_worktrees(_config(repo), now=NOW)
+
+    assert str(missing) in _registered(repo)
+    assert str(closed) not in _registered(repo)
+    assert not closed.exists()
+    journal_text = "\n".join(
+        record.getMessage() for record in caplog.records
+    )
+    assert "worktree_reclaim_missing_issue" in journal_text
+    assert "issue=1" in journal_text
+    assert "repo=owner/repo" in journal_text
+    assert str(missing) in journal_text
+    assert "worktree_reclaimed count=1" in journal_text
+
+
+@pytest.mark.parametrize("stderr", [
+    "error connecting to api.github.com: dial tcp: i/o timeout",
+    "HTTP 502: Bad Gateway",
+    "gh: To use GitHub CLI in a GitHub Actions workflow, set the GH_TOKEN",
+    "GraphQL: Could not resolve to a Repository with the name 'owner/repo'.",
+])
+def test_other_read_failures_remove_nothing_in_the_pass(
+    tmp_path, monkeypatch, caplog, stderr,
+):
+    """Acceptance 3: network, 5xx, auth and an unresolvable repository still
+    abort the whole pass and remove nothing."""
+    repo = _git_repo(tmp_path / "repo")
+    first = _register(repo, "orbi-owner-repo-issue-1-aaaa1111")
+    second = _register(repo, "orbi-owner-repo-issue-2-bbbb2222")
+    closed_issue = _closed(1, hours_ago=100)
+    real_run = seam.run_command
+
+    def run(command, **kwargs):
+        if command_is(command, "gh", "issue", "view"):
+            if command[3] == "2":
+                raise subprocess.CalledProcessError(
+                    1, command, stderr=stderr,
+                )
+            assert command[3] == "1"
+            return json.dumps(closed_issue)
+        return real_run(command, **kwargs)
+
+    install_run_command(monkeypatch, run)
+    with caplog.at_level(logging.WARNING, logger=LOGGER_NAME):
+        runner.reclaim_released_worktrees(_config(repo), now=NOW)
+    assert str(first) in _registered(repo)
+    assert str(second) in _registered(repo)
+    assert any(
+        "worktree_reclaim_failed" in record.getMessage()
+        and "removing nothing" in record.getMessage()
+        for record in caplog.records
+    )
+
+
 def test_single_removal_failure_warns_and_continues(
     tmp_path, monkeypatch, caplog,
 ):

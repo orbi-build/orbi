@@ -693,6 +693,7 @@ journalctl --user -u orbi@1.service -u orbi@2.service | grep e07383c2
 | `worktree_reclaimed` | 批量回收了已释放的任务 worktree | — |
 | `leftover_worktree_reclaimed` | 重新排队的 Issue 遗留的 worktree 与未推送分支已移除，以便从当前 base 重新开始（Issue #2441） | — |
 | `worktree_reclaim_failed` | worktree 回收的一步失败（旁路；扫描继续） | — |
+| `worktree_reclaim_missing_issue` | 候选 worktree 对应的 Issue 在 GitHub 上已不存在，因此保留该 worktree（Issue #2751） | — |
 | `branches_reclaimed` | 批量删除了已合并 PR 的远端交付分支 | — |
 | `branch_reclaim_failed` | 远端分支回收的一步失败（旁路；扫描继续） | — |
 | `delivery_branch_synced` | 本地交付分支已吸收远端分支已有的提交：推送被拒后，Runner 取回该分支、合并这些提交并重推一次，交付自行继续（Issue #2273、#2530） | — |
@@ -1349,9 +1350,13 @@ Issue 号一次 `gh issue view` 直读，不再读取仓库的已关闭 Issue �
 本进程绑定 run 的 worktree（按 run id 或 stop-scene 路径）永远不是
 候选，而已关闭的 Issue 永远不会被恢复扫描选中，所以被回收的现场是
 不可达的垃圾，绝不是恢复状态。移除按关闭时间从旧到新排序、每 tick
-最多 25 个，积压在多个 tick 内消化，单个 tick 不会无限耗时。整个
-回收是纯旁路：GitHub 读取失败记录
-`worktree_reclaim_failed reason=...` 且一个都不删，单个移除失败记录
+最多 25 个，积压在多个 tick 内消化，单个 tick 不会无限耗时。在 GitHub 上已不存在（被删除或转移）的 Issue 不再阻塞整趟回收：
+它的 worktree 会保留在磁盘上（因为读不到关闭时间），并在 journal 中以
+`worktree_reclaim_missing_issue issue=<n> repo=<owner/repo>
+worktree=<dir>` 点名，其他候选仍照常回收。整个回收是纯旁路：其他任何
+GitHub 读取失败（网络、5xx、认证、无法解析仓库）记录
+`worktree_reclaim_failed reason=...` 且这一趟一个都不删（主速率限制
+仍会结束本 tick），单个移除失败记录
 `worktree_reclaim_failed path=... reason=...` 后继续，有移除的 tick
 记录结构化 `worktree_reclaimed count=N freed=<bytes>` 行。
 

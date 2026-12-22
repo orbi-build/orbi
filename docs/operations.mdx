@@ -796,6 +796,7 @@ empty `—` cell means no field contract is documented for that event:
 | `worktree_reclaimed` | released task worktrees were reclaimed in bulk | — |
 | `leftover_worktree_reclaimed` | a re-queued Issue's leftover worktree and unpushed branch were removed for a fresh claim (Issue #2441) | — |
 | `worktree_reclaim_failed` | a worktree reclamation step failed (bypass; the pass continues) | — |
+| `worktree_reclaim_missing_issue` | a candidate worktree's Issue no longer exists on GitHub, so its worktree is kept (Issue #2751) | — |
 | `branches_reclaimed` | merged-PR remote delivery branches were deleted in bulk | — |
 | `branch_reclaim_failed` | a remote-branch reclamation step failed (bypass; the pass continues) | — |
 | `delivery_branch_synced` | the local delivery branch absorbed commits the remote branch already carried — after a rejected push, the Runner fetches the branch, merges those commits and pushes again once, so the delivery continues on its own (Issues #2273, #2530) | — |
@@ -1579,11 +1580,17 @@ stop-scene path) is never a candidate, and a closed Issue is never
 resumed, so a reclaimed scene is unreachable garbage, never recovery
 state. Removals are ordered oldest-closed first and capped at 25 per
 tick, so a backlog drains over ticks and no tick spends unbounded time.
-The pass is a pure bypass: a GitHub read failure logs
-`worktree_reclaim_failed reason=...` and removes nothing, a single
-removal failure logs `worktree_reclaim_failed path=... reason=...` and
-the pass continues, and a successful tick with removals logs the
-structured `worktree_reclaimed count=N freed=<bytes>` line.
+A missing Issue (deleted or transferred on GitHub) no longer stops the
+pass: its worktree is kept on disk — its closing time cannot be read — and
+is named in the journal by `worktree_reclaim_missing_issue issue=<n>
+repo=<owner/repo> worktree=<dir>`, while the other candidates are still
+reclaimed. The pass is a pure bypass: any other GitHub read failure
+(network, 5xx, authentication, an unresolvable repository) logs
+`worktree_reclaim_failed reason=...` and removes nothing in that pass (a
+primary rate limit still ends the tick), a single removal failure logs
+`worktree_reclaim_failed path=... reason=...` and the pass continues, and
+a successful tick with removals logs the structured `worktree_reclaimed
+count=N freed=<bytes>` line.
 
 #### Retaining a terminally failed attempt (Issue #2175)
 
