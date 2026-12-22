@@ -1,0 +1,40 @@
+---
+title: "v0.7.94 release (latest)"
+description: "Orbi v0.7.94 release notes: One open-Issue read per tick replaces the thirteen partitioned lists on an idle tick and 2 more changes."
+---
+
+`v0.7.94` was published 2026-12-22T03:17:50Z as the GitHub Release [v0.7.94](https://github.com/orbi-build/orbi/releases/tag/v0.7.94) (release task: Issue #2749).
+
+## Tag state (verified against origin)
+
+| Ref | Object | Points at |
+|---|---|---|
+| `v0.7.94` | annotated tag `23719f26e16ae184520066fba81eaf545e07e70a` | commit `ae45d3fcf1100934bdcc6f3d4b7945ed405d2507` |
+
+## Release notes
+
+## Changelog
+
+### Features
+
+- One open-Issue read per tick replaces the thirteen partitioned lists on an idle tick ([Issue #2743](https://github.com/orbi-build/orbi/issues/2743); [PR #2746](https://github.com/orbi-build/orbi/pull/2746))
+- Epic reconciliation checks the sub-issues list state instead of re-reading every closed child ([Issue #2745](https://github.com/orbi-build/orbi/issues/2745); [PR #2748](https://github.com/orbi-build/orbi/pull/2748))
+
+### Reliability and recovery
+
+- Housekeeping history reads run only when the local candidate set changed, not every tick ([Issue #2744](https://github.com/orbi-build/orbi/issues/2744); [PR #2747](https://github.com/orbi-build/orbi/pull/2747))
+
+## Contributors
+
+<a href="https://github.com/orbi-build"><img src="https://avatars.githubusercontent.com/in/4897724?v=4&s=48" width="32" height="32" alt="orbi-build" /></a>
+
+- tag: `v0.7.94`
+- release commit: `ae45d3fcf1100934bdcc6f3d4b7945ed405d2507`
+- release task: Issue #2749
+
+## Tests
+
+- release tests gated by GitHub Actions CI on the release commit ae45d3fcf1100934bdcc6f3d4b7945ed405d2507 (the #268 CI-wait gate; no local test execution)
+
+
+Released by [Orbi](https://orbi.build/?ref=prfoot-orbi-build)
