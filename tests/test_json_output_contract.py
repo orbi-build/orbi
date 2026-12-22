@@ -290,7 +290,7 @@ def test_status_json_success_and_failure_through_the_shared_entry_point(
 
     state_file.write_text(
         json.dumps({"issues": [], "active": [],
-                    "fail_contains": "label:ai-ready,p0,bug,"}),
+                    "fail_contains": "label:ai-ready,ai-in-progress,"}),
         encoding="utf-8",
     )
     failed = _run_cli_status(config, env, "--json")

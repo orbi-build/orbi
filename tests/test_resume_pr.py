@@ -1058,7 +1058,7 @@ def test_pick_resumable_delivery_returns_issue_with_scene(
         "gh", "issue", "list", "--repo", "owner/repo", "--state", "open",
     ]
     search = calls[0][calls[0].index("--search") + 1]
-    assert search.startswith("label:ai-ready,p0,bug,")
+    assert search.startswith("label:ai-ready,ai-in-progress,")
     assert "ai-fix-needed" in search and "ai-pr-opened" in search
     # The shared windowed read (Issue #2743) partitions the opened-PR
     # candidates in memory, oldest first, with the 100-candidate scan limit.
@@ -1097,7 +1097,7 @@ def test_pick_resumable_delivery_scans_all_open_pr_states(
     command = calls[0]
     assert command_is(command, "gh", "issue", "list")
     search = command[command.index("--search") + 1]
-    assert search.startswith("label:ai-ready,p0,bug,")
+    assert search.startswith("label:ai-ready,ai-in-progress,")
     assert "ai-fix-needed" in search and "ai-pr-opened" in search
     assert command[command.index("--limit") + 1] == "200"
 
@@ -2035,7 +2035,7 @@ def test_pick_awaiting_merge_delivery_queries_only_the_waiting_state(
     command = calls[0]
     assert command_is(command, "gh", "issue", "list")
     search = command[command.index("--search") + 1]
-    assert search.startswith("label:ai-ready,p0,bug,")
+    assert search.startswith("label:ai-ready,ai-in-progress,")
     assert "ai-awaiting-merge" in search
     assert command[command.index("--limit") + 1] == "200"
 

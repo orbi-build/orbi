@@ -160,7 +160,7 @@ def test_ready_issue_runs_the_claim_searches_under_the_status_bound(
         if "--search" in command
     ]
     assert len(searches) == 1
-    assert searches[0].startswith("label:ai-ready,p0,bug,")
+    assert searches[0].startswith("label:ai-ready,ai-in-progress,")
     assert "milestone:" not in searches[0]
     assert {timeout for _, timeout in calls} == {
         observe.STATUS_READ_TIMEOUT_SECONDS,
