@@ -762,36 +762,25 @@ def _tree_size(path: Path) -> int:
 
 def reclaim_released_worktrees(config: config_domain.RunnerConfig, *,
                                now: datetime | None = None) -> None:
-    """Remove the task worktrees of closed Issues past the retention
-    window.
+    """Remove the task worktrees of closed Issues past the retention window.
 
     Called at every tick start beside `check_unit_drift` — idempotent,
-    bounded (at most `WORKTREE_RECLAIM_MAX_PER_TICK` removals,
-    oldest-closed first) and never fatal: a GitHub read failure removes
-    nothing, a single removal failure is a `worktree_reclaim_failed`
-    warning and the pass continues. Safety, in order:
+    bounded (at most `WORKTREE_RECLAIM_MAX_PER_TICK` removals, oldest-closed
+    first) and never fatal: a read failure removes nothing, a single removal
+    failure is a `worktree_reclaim_failed` warning and the pass continues.
+    Safety, in order:
 
-    - only REGISTERED worktrees under `repo_dir/.worktrees` are
-      considered, and only names matching the `worktree_path` pattern
-      for the CONFIGURED source repos (a foreign worktree or an
-      old-slug scene left by a repo rename is never touched);
-    - the worktree of this process's bound run is never a candidate —
-      matched by run id and by the stop-scene path (an
-      external takeover checks out a head branch whose directory name
-      is not run-id-derived);
-    - the Issue must be closed and past `worktree_retain_hours` since
-      its `closedAt`. Each local candidate Issue is read by number
-      (`gh issue view`), never the broad closed-Issue history list
-      (Issue #2744). Labels never decide: a closed Issue is never
-      resumed, so a stale in-flight label left by a human closing the
-      Issue would keep the scene on disk forever (Issue #2447 — one
-      rule, seven days after close).
-
-    A closed Issue is never resumed (`pick_resumable_delivery` scans
-    open Issues only) and nothing reads the task worktree after the
-    merge, so a reclaimed scene is unreachable garbage — never recovery
-    state. The structured `worktree_reclaimed count=N freed=<bytes>`
-    line lands in the journal only when something was removed.
+    - only REGISTERED worktrees under `repo_dir/.worktrees` matching the
+      `worktree_path` pattern for the CONFIGURED source repos are read (a
+      foreign worktree or old-slug scene is never touched);
+    - the worktree of this process's bound run is never a candidate (by run
+      id and by the stop-scene path);
+    - the Issue must be closed and past `worktree_retain_hours` since its
+      `closedAt`; each candidate Issue is read by number (`gh issue view`),
+      never the broad closed-Issue history list (Issue #2744). A missing
+      Issue (deleted/transferred) is skipped, its worktree kept and named
+      by `worktree_reclaim_missing_issue`; any other read failure removes
+      nothing. Labels never decide (Issue #2447 — one rule, seven days).
     """
     repo_dir = Path(config.repo_dir)
     worktrees_root = repo_dir / ".worktrees"
@@ -819,38 +808,44 @@ def reclaim_released_worktrees(config: config_domain.RunnerConfig, *,
         candidates.append((match["slug"], int(match["number"]), path))
     if not candidates:
         return
-    # ONE candidate-scoped Issue read per unique (repo, number) — never
-    # the broad closed-Issue history list (Issue #2744), because the
-    # local worktree names already name every candidate and an Issue can
-    # close or reopen while that candidate set stays unchanged. Two
-    # source repos can carry the same Issue number, and one repo's
-    # Issue never answers for the other's. Any read or parse failure
-    # removes NOTHING (the safe direction: 宁可不删).
+    # ONE candidate-scoped Issue read per unique (repo, number) (Issue
+    # #2744); any other read or parse failure removes NOTHING (宁可不删).
     closed: dict[tuple[str, int], dict] = {}
-    try:
-        for repo, number in sorted({
-            (repo_of_slug[slug], number)
-            for slug, number, _path in candidates
-        }):
+    missing: set[tuple[str, int]] = set()
+    for repo, number in sorted({
+        (repo_of_slug[slug], number)
+        for slug, number, _path in candidates
+    }):
+        try:
             issue = issue_view(
                 number, "number,state,closedAt,labels", repo=repo,
             )
-            if issue.get("state") != "CLOSED":
+        except gh_rate_limit.GitHubRateLimited:
+            raise
+        except Exception as exc:
+            if gh_response.issue_missing(exc):
+                missing.add((repo, number))
                 continue
-            closed[(repo, number)] = issue
-    except gh_rate_limit.GitHubRateLimited:
-        raise
-    except Exception as exc:
-        event(
-            "worktree_reclaim_failed", level=logging.WARNING,
-            reason=f"{exc} (removing nothing)",
-        )
-        return
+            event(
+                "worktree_reclaim_failed", level=logging.WARNING,
+                reason=f"{exc} (removing nothing)",
+            )
+            return
+        if issue.get("state") != "CLOSED":
+            continue
+        closed[(repo, number)] = issue
     now = now or datetime.now(timezone.utc)
     retain = timedelta(hours=config.worktree_retain_hours)
     reclaimable: list[tuple[datetime, Path]] = []
     for slug, number, path in candidates:
-        issue = closed.get((repo_of_slug[slug], number))
+        key = (repo_of_slug[slug], number)
+        if key in missing:
+            event(
+                "worktree_reclaim_missing_issue",
+                issue=number, repo=key[0], worktree=path,
+            )
+            continue
+        issue = closed.get(key)
         if issue is None:
             continue
         closed_at = timestamps.parse(

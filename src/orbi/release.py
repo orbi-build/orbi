@@ -23,7 +23,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from orbi import failure, release_ci, version_string
+from orbi import failure, gh_response, release_ci, version_string
 from orbi import delivery_labels
 from orbi.config import (
     RELEASE_CI_WAIT_SECONDS, RELEASE_DELIVERIES_WAIT_SECONDS,
@@ -239,7 +239,7 @@ def verify_release_scope(repo: str, scope: list[int], repo_dir: Path,
         try:
             issue = issue_view(number, "number,state,stateReason", repo=repo)
         except subprocess.CalledProcessError as exc:
-            if "Could not resolve to an Issue" not in (exc.stderr or ""):
+            if not gh_response.issue_missing(exc):
                 raise
             raise RuntimeError(
                 f"release scope item #{number} is neither a PR nor an "

@@ -194,7 +194,7 @@ RELEASE_MILESTONE_DECLARATION_BODY = """Ship v0.3.0 to the remote.
 
 
 def make_scope_gh(monkeypatch, *, pr_state_map=None, issue_state_map=None,
-                  issue_reason_map=None):
+                  issue_reason_map=None, issue_missing_stderr=None):
     """Answer `gh pr view` / `gh issue view` for scope verification.
 
     `pr_state_map`: number -> (state, merge_commit_oid) for PRs; a
@@ -233,7 +233,7 @@ def make_scope_gh(monkeypatch, *, pr_state_map=None, issue_state_map=None,
             if number not in issue_state_map:
                 raise subprocess.CalledProcessError(
                     1, command,
-                    stderr=(
+                    stderr=issue_missing_stderr or (
                         "GraphQL: Could not resolve to an Issue with "
                         f"the number of {number}."
                     ),

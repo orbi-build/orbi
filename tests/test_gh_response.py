@@ -288,3 +288,47 @@ def test_not_found_is_never_read_from_the_bare_phrase(stdout, stderr):
 def test_not_found_of_no_error_is_false():
     assert gh_response.not_found(None) is False
 
+
+# --- the ONE "this Issue does not exist" rule (Issue #2751) -----------------
+
+OLD_MISSING_ISSUE = (
+    "GraphQL: Could not resolve to an Issue with the number of 999999."
+)
+NEW_MISSING_ISSUE = (
+    "GraphQL: Could not resolve to an issue or pull request with the "
+    "number of 999999. (repository.issue)"
+)
+
+
+@pytest.mark.parametrize("stderr", [OLD_MISSING_ISSUE, NEW_MISSING_ISSUE])
+def test_issue_missing_recognises_both_gh_wordings(stderr):
+    assert gh_response.issue_missing(subprocess.CalledProcessError(
+        1, ["gh", "issue", "view", "999999"], stderr=stderr,
+    )) is True
+
+
+@pytest.mark.parametrize("stderr", [
+    "error connecting to api.github.com: dial tcp: i/o timeout",
+    "GraphQL: Something went wrong while executing your query. (HTTP 502)",
+    "gh: To use GitHub CLI in a GitHub Actions workflow, set the GH_TOKEN",
+    "GraphQL: Could not resolve to a Repository with the name 'o/r'.",
+    "GraphQL: Could not resolve to a PullRequest with the number of 9.",
+])
+def test_issue_missing_rejects_other_failed_reads(stderr):
+    assert gh_response.issue_missing(subprocess.CalledProcessError(
+        1, ["gh", "issue", "view", "9"], stderr=stderr,
+    )) is False
+
+
+def test_issue_missing_reads_the_response_status_before_any_text():
+    assert gh_response.issue_missing(gh_response.GitHubRequestFailed(
+        1, ["gh", "api"], status=403, stderr=OLD_MISSING_ISSUE,
+    )) is False
+    assert gh_response.issue_missing(gh_response.GitHubRequestFailed(
+        1, ["gh", "api"], status=404, stderr="gh: whatever",
+    )) is True
+
+
+def test_issue_missing_of_no_error_is_false():
+    assert gh_response.issue_missing(None) is False
+

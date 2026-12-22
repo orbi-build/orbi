@@ -1,17 +1,11 @@
 """The response a failed `gh` request received, read from gh's own output.
 
-A GitHub failure is classified from the HTTP status the response carries,
-never from the error text: the detail of a `CalledProcessError` also holds
-the command's argv, so a branch named `credential` could be misread (#1760).
-
-`gh api --include` (documented: "Include HTTP response status line and
-headers in the output") prints the status line and the headers in front of
-the body — for a failed request too, verified against gh 2.100.0: a 403
-prints `HTTP/2.0 403 Forbidden`, its headers and the error body on stdout
-and exits 1. `X-Ratelimit-Remaining` is one of those headers, and a 403
-with `0` remaining is the rate limit while one with quota left is a
-permission failure. JSON escapes newlines inside string values, so a line
-starting with a status line is gh's own header block, never body text.
+A failure is classified from the HTTP status, never the error text (the
+detail also holds argv, #1760). `gh api --include` prints the status line
+and headers in front of the body, for a failed request too (gh 2.100.0):
+`X-Ratelimit-Remaining` separates the rate limit (403, `0` left) from a
+permission failure. JSON escapes newlines, so a line starting with a status
+line is gh's header block, never body text.
 """
 from __future__ import annotations
 
@@ -34,6 +28,10 @@ _RATELIMIT_RE = re.compile(r"^x-ratelimit-remaining:\s*(\d+)\s*$", re.IGNORECASE
 # status-less `gh` subcommand: a 403/5xx sentence says "not found" too.
 _NOT_FOUND_RE = re.compile(r'"status"\s*:\s*"?404|(?:http|status) ?404',
                            re.IGNORECASE)
+# Both status-less `gh issue view` wordings for "this Issue does not
+# exist" (Issue #2751): "Could not resolve to an Issue" and "Could not
+# resolve to an issue or pull request ... (repository.issue)".
+_MISSING_ISSUE_PHRASE = "could not resolve to an issue"
 
 
 class GitHubRequestFailed(subprocess.CalledProcessError):
@@ -41,8 +39,8 @@ class GitHubRequestFailed(subprocess.CalledProcessError):
 
     `status` is the status the response itself reported, or None when the
     request produced no response (a connection failure). A
-    `CalledProcessError` subclass, so every existing
-    `except subprocess.CalledProcessError` handler keeps its behaviour.
+    `CalledProcessError` subclass, so every existing handler keeps its
+    behaviour.
     """
 
     def __init__(self, returncode: int, cmd: list[str],
@@ -103,9 +101,8 @@ def _header_block_end(lines: list[str], start: int) -> int | None:
 def response_parts(output: str | None) -> tuple[int | None, int | None, str]:
     """Split gh's output into (status, x-ratelimit-remaining, body).
 
-    Every header block is removed, including the ones between the pages of
-    a `--paginate` read; the LAST block wins, so a failed paginated request
-    ends on the response that failed.
+    Every header block is removed (also between `--paginate` pages); the
+    LAST block wins, so a failed paginated request ends on its failed response.
     """
     lines = str(output or "").splitlines()
     statuses: list[int] = []
@@ -131,16 +128,10 @@ def response_parts(output: str | None) -> tuple[int | None, int | None, str]:
             continue
         body.append(line)
         index += 1
-    return (
-        statuses[-1] if statuses else None,
-        remaining,
-        "\n".join(body).strip(),
-    )
+    return statuses[-1] if statuses else None, remaining, "\n".join(body).strip()
 
 
-def failed_request(
-    exc: subprocess.CalledProcessError,
-) -> GitHubRequestFailed:
+def failed_request(exc: subprocess.CalledProcessError) -> GitHubRequestFailed:
     """Return `exc` carrying the status of the response it received.
 
     An already structured error is returned unchanged.
@@ -161,14 +152,9 @@ def failed_request(
 def transient_command(failure: GitHubRequestFailed) -> bool:
     """Whether a failed gh command is worth retrying.
 
-    The response status decides whenever gh printed one — a response
-    status always wins, so a permission failure is never retried. A `gh`
-    subcommand other than `gh api` prints no response headers, and a
-    transport failure (a DNS refusal, a connection reset, a timeout)
-    never reaches a response at all: both keep the ONE definition of a
-    transient GitHub or network failure (`transient_failure`, Issue
-    #2443). A retried mutation stays guarded by the caller's
-    `already_applied` check.
+    A response status always wins; a status-less `gh` subcommand and a
+    transport failure keep the ONE `transient_failure` rule (Issue #2443).
+    A retried mutation stays guarded by the caller's `already_applied` check.
     """
     if failure.status is not None or failure.authentication_required:
         return transient(failure)
@@ -182,6 +168,11 @@ def status_of(exc: BaseException | None) -> int | None:
     return exc.status if isinstance(exc, GitHubRequestFailed) else None
 
 
+def _detail(exc: BaseException | None) -> str:
+    return " ".join(
+        str(getattr(exc, name, "") or "") for name in ("stderr", "stdout"))
+
+
 def not_found(exc: BaseException | None) -> bool:
     """Whether a failed request is GitHub's 404 (the ONE missing-path rule).
 
@@ -192,9 +183,21 @@ def not_found(exc: BaseException | None) -> bool:
         getattr(exc, "stdout", None))[0]
     if status is not None:
         return status == 404
-    detail = " ".join(
-        str(getattr(exc, name, "") or "") for name in ("stderr", "stdout"))
-    return _NOT_FOUND_RE.search(detail) is not None
+    return _NOT_FOUND_RE.search(_detail(exc)) is not None
+
+
+def issue_missing(exc: BaseException | None) -> bool:
+    """Whether a failed Issue read means this Issue does not exist.
+
+    The ONE rule shared by worktree cleanup and release scope verification:
+    a present response status decides (404 yes, any other status no), and a
+    status-less `gh issue view` matches both GitHub resolution wordings.
+    """
+    if not_found(exc):
+        return True
+    status = status_of(exc) or response_parts(
+        getattr(exc, "stdout", None))[0]
+    return status is None and _MISSING_ISSUE_PHRASE in _detail(exc).lower()
 
 
 def authentication_required(exc: BaseException) -> bool:
