@@ -33,7 +33,7 @@ from orbi.delivery_labels import (
     READY_LABEL,
     RELEASE_LABEL,
 )
-from tests.fakes.github import FakeGh, install_run_command
+from tests.fakes.github import FakeGh, command_is, install_run_command
 
 REPO = "owner/repo"
 
@@ -430,3 +430,106 @@ def test_a_failed_later_window_never_feeds_a_partial_partition(
     with caplog.at_level("INFO"):
         assert claim.pick_issue(REPO) is None
     assert "blocked_by_check_failed" in caplog.text
+
+
+def _issue_list_reads(gh) -> list[list[str]]:
+    return [
+        command for command in gh.commands
+        if command_is(command, "gh", "issue", "list")
+    ]
+
+
+@pytest.mark.parametrize(
+    "older_label",
+    [delivery_labels.BUG_LABEL, P0_LABEL],
+    ids=["bug", "p0"],
+)
+def test_a_queued_ticket_is_claimed_behind_a_thousand_unqueued_issues(
+    monkeypatch, older_label,
+):
+    """Issue #2750: 1,000 older open Issues carrying only `bug` (or only
+    `p0`) are not in any partition, must not fill the read, and the newer
+    queued ticket is claimed from ONE open-Issue list read."""
+    gh = FakeGh(REPO)
+    for number in range(1, 1001):
+        gh.add_issue(number, title=f"unqueued {number}", labels=(older_label,))
+    gh.add_issue(1001, title="queued", labels=(READY_LABEL,))
+    install_run_command(monkeypatch, gh)
+
+    picked = claim.pick_issue(REPO)
+
+    assert picked["number"] == 1001
+    assert len(_issue_list_reads(gh)) == 1
+
+
+def test_pickup_order_holds_behind_a_thousand_unqueued_issues(monkeypatch):
+    """Issue #2750: behind 1,000 unqueued Issues, the queued `p0` ticket
+    is claimed first; without it, the queued `bug` ticket beats plain."""
+    gh = FakeGh(REPO)
+    for number in range(1, 1001):
+        gh.add_issue(
+            number, title=f"unqueued {number}",
+            labels=(delivery_labels.BUG_LABEL,),
+        )
+    gh.add_issue(1001, title="plain", labels=(READY_LABEL,))
+    gh.add_issue(
+        1002, title="bug", labels=(READY_LABEL, delivery_labels.BUG_LABEL),
+    )
+    gh.add_issue(1003, title="p0", labels=(READY_LABEL, P0_LABEL))
+    install_run_command(monkeypatch, gh)
+
+    assert claim.pick_issue(REPO)["number"] == 1003
+    assert len(_issue_list_reads(gh)) == 1
+
+    without_p0 = FakeGh(REPO)
+    for number in range(1, 1001):
+        without_p0.add_issue(
+            number, title=f"unqueued {number}",
+            labels=(delivery_labels.BUG_LABEL,),
+        )
+    without_p0.add_issue(1001, title="plain", labels=(READY_LABEL,))
+    without_p0.add_issue(
+        1002, title="bug", labels=(READY_LABEL, delivery_labels.BUG_LABEL),
+    )
+    install_run_command(monkeypatch, without_p0)
+
+    assert claim.pick_issue(REPO)["number"] == 1002
+    assert len(_issue_list_reads(without_p0)) == 1
+
+
+@pytest.mark.parametrize(
+    "only_label",
+    [delivery_labels.BUG_LABEL, P0_LABEL],
+    ids=["bug", "p0"],
+)
+def test_an_unqueued_issue_is_never_claimed(monkeypatch, only_label):
+    """Issue #2750: an Issue carrying only `bug` or only `p0` is still
+    never claimed."""
+    gh = FakeGh(REPO)
+    gh.add_issue(1, title="unqueued", labels=(only_label,))
+    install_run_command(monkeypatch, gh)
+
+    assert claim.pick_issue(REPO) is None
+
+
+def test_an_overridden_queue_label_still_claims_behind_unqueued_issues(
+    monkeypatch,
+):
+    """Issue #2750: a repository that overrides the queue label reads only
+    its own queue label plus lifecycle labels, claims its server-side
+    queued ticket behind 1,000 unqueued Issues, and ignores the default
+    queue label."""
+    gh = FakeGh(REPO)
+    for number in range(1, 1001):
+        gh.add_issue(
+            number, title=f"unqueued {number}",
+            labels=(delivery_labels.BUG_LABEL,),
+        )
+    gh.add_issue(1001, title="default queue", labels=(READY_LABEL,))
+    gh.add_issue(1002, title="repo queue", labels=("ship",))
+    install_run_command(monkeypatch, gh)
+
+    picked = claim.pick_issue(REPO, dispatch_label="ship")
+
+    assert picked["number"] == 1002
+    assert len(_issue_list_reads(gh)) == 1

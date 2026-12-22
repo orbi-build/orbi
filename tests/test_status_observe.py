@@ -1326,7 +1326,7 @@ def _search_failing_gh(tmp_path):
         "#!/bin/sh\n"
         'for arg in "$@"; do\n'
         '  case "$arg" in\n'
-        '    *label:ai-ready,p0,bug,*)\n'
+        '    *label:ai-ready,ai-in-progress,*)\n'
         '      echo "error: HTTP 422: Validation Failed" >&2\n'
         "      exit 1\n"
         "      ;;\n"
@@ -2156,7 +2156,7 @@ def test_status_json_empty_queue_failed_read_and_follow_conflict(
     assert doc["repositories"][0]["confirmed"] is None
 
     state = json.loads(state_file.read_text(encoding="utf-8"))
-    state["fail_contains"] = "label:ai-ready,p0,bug,"
+    state["fail_contains"] = "label:ai-ready,ai-in-progress,"
     state_file.write_text(json.dumps(state), encoding="utf-8")
     failed = _run_cli_status(config, env, "--json")
     assert failed.returncode != 0

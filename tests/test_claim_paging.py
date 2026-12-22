@@ -73,7 +73,10 @@ def test_pickup_finds_a_p0_behind_200_blocked_plain_candidates(monkeypatch):
     # The one shared windowed read widened past the blocked first 200; the
     # p0 partition of the same read claimed it.
     assert [read["limit"] for read in reads] == [200, 400]
-    assert all("p0" in read["search"] for read in reads)
+    assert all(read["search"] == reads[0]["search"] for read in reads)
+    # `p0` is selected in memory from the queue read, never a query label
+    # (Issue #2750).
+    assert "p0" not in reads[0]["search"]
 
 
 def test_a_failed_later_window_fails_the_claim_open(monkeypatch, caplog):
@@ -256,7 +259,8 @@ def test_pickup_under_200_candidates_keeps_todays_reads(monkeypatch):
     assert claim.pick_issue("o/r") == _candidate(7)
     assert [read["limit"] for read in reads] == [200]
     assert "label:p0" not in reads[0]["search"]
-    assert ",p0," in reads[0]["search"] and ",bug," in reads[0]["search"]
+    assert ",p0," not in reads[0]["search"]
+    assert ",bug," not in reads[0]["search"]
 
 
 def test_small_epic_and_pr_sweeps_read_one_window_each(monkeypatch):

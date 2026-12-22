@@ -271,8 +271,8 @@ def test_every_role_reads_and_writes_the_configured_name(tmp_path, role):
     )
     assert old_name not in read_names
     assert table.name("queue") in read_names
-    assert table.name("priority") in read_names
-    assert table.name("bug") in read_names
+    assert table.name("priority") not in read_names
+    assert table.name("bug") not in read_names
     for lifecycle_role in ("in_progress", "pr_opened", "fix_needed",
                            "merged", "blocked"):
         assert table.name(lifecycle_role) in read_names

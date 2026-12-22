@@ -136,7 +136,7 @@ def test_pick_issue_uses_github_queue(monkeypatch):
     command = calls[0]
     assert command_is(command, "gh", "issue", "list")
     search = command[command.index("--search") + 1]
-    assert search.startswith("label:ai-ready,p0,bug,")
+    assert search.startswith("label:ai-ready,ai-in-progress,")
     assert command[command.index("--limit") + 1] == "200"
 
 
@@ -422,7 +422,7 @@ def test_pick_issue_scopes_ready_pickup_to_active_milestone(monkeypatch):
     ) == inside
     assert len(calls) == 1
     search = calls[0][calls[0].index("--search") + 1]
-    assert "label:ai-ready,p0,bug," in search
+    assert "label:ai-ready,ai-in-progress," in search
     assert "milestone:" not in search
 
 
@@ -461,7 +461,7 @@ def test_ready_read_without_milestone_has_no_milestone_filter(monkeypatch):
     assert claim.pick_issue("owner.invalid/repo") is None
     search = calls[0][calls[0].index("--search") + 1]
     assert "milestone:" not in search
-    for label in ("ai-ready", "p0", "bug", "ai-release", "ai-epic",
+    for label in ("ai-ready", "ai-release", "ai-epic",
                   "ai-in-progress", "ai-awaiting-merge", "ai-needs-detail"):
         assert label in search.split(",") or label in search
     fields = calls[0][calls[0].index("--json") + 1].split(",")
@@ -574,7 +574,7 @@ def test_pick_issue_prefers_bug_labeled_issues(monkeypatch):
     assert claim.pick_issue("owner.invalid/repo") == bug
     # One read feeds every tier; the bug partition claims before plain.
     assert len(searches) == 1
-    assert "label:ai-ready,p0,bug," in searches[0]
+    assert "label:ai-ready,ai-in-progress," in searches[0]
 
 
 def test_pick_issue_bug_scan_keeps_existing_exclusions(monkeypatch):
@@ -597,7 +597,7 @@ def test_pick_issue_bug_scan_keeps_existing_exclusions(monkeypatch):
     # One shared read carries every delivery label; the exclusions are
     # applied in memory to every tier.
     assert len(searches) == 1
-    assert "label:ai-ready,p0,bug," in searches[0]
+    assert "label:ai-ready,ai-in-progress," in searches[0]
 
 
 def test_pick_issue_falls_back_to_ready_scan_when_no_bug(monkeypatch):
@@ -691,7 +691,7 @@ def test_pick_issue_prefers_p0_over_bug_and_plain(monkeypatch, caplog):
     with caplog.at_level("INFO"):
         assert claim.pick_issue("owner.invalid/repo") == p0
     assert len(searches) == 1
-    assert "label:ai-ready,p0,bug," in searches[0]
+    assert "label:ai-ready,ai-in-progress," in searches[0]
     # The pickup log carries the explicit priority field.
     assert "priority=p0" in caplog.text
     assert "issue=7" in caplog.text
@@ -716,23 +716,26 @@ def test_pick_issue_p0_scan_keeps_existing_exclusions(monkeypatch):
     monkeypatch.setattr(seam, "run_command", fake_run)
     assert claim.pick_issue("owner.invalid/repo") == p0
     assert len(searches) == 1
-    assert "label:ai-ready,p0,bug," in searches[0]
+    assert "label:ai-ready,ai-in-progress," in searches[0]
 
 
 # --- Issue #255: release fallback scan ------------------------------------
 
 
 def test_the_one_read_carries_every_delivery_label():
-    """Issue #255/#2743: the one open-Issue read carries the queue label
-    plus every delivery/routing label the partitions need (release, epic,
-    priority, bug, blocked, ...), so no partition needs its own query."""
+    """Issue #255/#2743/#2750: the one open-Issue read carries the queue
+    label plus every delivery/routing label the partitions need (release,
+    epic, blocked, ...), so no partition needs its own query. The `p0`
+    and `bug` labels are selected in memory and never widen the query."""
     names = claim.open_issue_read.delivery_label_names()
     for label in (
-        "ai-ready", "p0", "bug", "ai-in-progress", "ai-pr-opened",
+        "ai-ready", "ai-in-progress", "ai-pr-opened",
         "ai-fix-needed", "ai-merged", "ai-blocked", "ai-awaiting-merge",
         "ai-needs-detail", "ai-epic", "ai-release",
     ):
         assert label in names
+    for label in ("p0", "bug"):
+        assert label not in names
 
 
 def test_release_issue_not_claimed_when_ordinary_delivery_exists(

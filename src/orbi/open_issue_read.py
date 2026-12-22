@@ -36,13 +36,16 @@ def delivery_label_names(dispatch_label: str | None = None) -> tuple[str, ...]:
     """Every platform label name that may make an open Issue a candidate.
 
     The resolved queue label is included (a repository may override it),
-    together with every lifecycle state, routing marker and the reserved
-    `bug` label. One read carrying any of these covers every partition.
+    together with every lifecycle state and routing marker. One read
+    carrying any of these covers every partition. The priority (`p0`) and
+    reserved `bug` labels are NOT query labels: an Issue carrying only one
+    of them is in no partition, and including them would let unqueued
+    Issues fill the 1,000 ceiling and push newer queued tickets out
+    (Issue #2750). The ready tiers select those labels in memory on the
+    queued Issues the read returns.
     """
     names = (
         delivery_labels.queue_label(dispatch_label),
-        delivery_labels.P0_LABEL,
-        delivery_labels.BUG_LABEL,
         delivery_labels.IN_PROGRESS_LABEL,
         delivery_labels.PR_OPENED_LABEL,
         delivery_labels.FIX_NEEDED_LABEL,
