@@ -201,7 +201,9 @@ def fake_run_factory(state: dict):
                 '"defaultBranchRef":{"name":"main"}}'
             )
         if head[:3] == ["gh", "label", "list"]:
-            return json.dumps(state.get("existing_labels", []))
+            existing = state.get("existing_labels", [])
+            # Real gh prints zero bytes with exit 0 for an empty label set.
+            return json.dumps(existing) if existing else ""
         if head[:3] == ["gh", "label", "create"]:
             return ""
         if head[:3] == ["systemctl", "--user", "show"]:
@@ -880,6 +882,28 @@ def test_align_labels_reports_partial_alignment(tmp_path):
     assert result["aligned"] == 14
     assert result["total"] == 14
     assert len([c for c in calls if c[:3] == ["gh", "label", "create"]]) == 14
+
+
+def test_align_labels_treats_empty_gh_label_list_output_as_empty_set(tmp_path):
+    """Issue #2754: a fresh repo with an empty label set makes gh print
+    zero bytes and exit 0; setup must create every platform label."""
+    state = {"existing_labels": []}
+    fake_run, calls = fake_run_factory(state)
+    repo = make_repo(tmp_path)
+    defs = pilot_setup.load_label_defs(repo / "labels.toml")
+
+    result = pilot_setup.align_labels(
+        "owner.invalid/repo", defs, run_command=fake_run,
+    )
+
+    assert result == {
+        "repo": "owner.invalid/repo",
+        "aligned": len(defs),
+        "total": len(defs),
+    }
+    creates = [c for c in calls if c[:3] == ["gh", "label", "create"]]
+    assert len(creates) == len(defs)
+    assert all("--force" in command for command in creates)
 
 
 def test_align_labels_fails_fast_on_a_label_write_error(tmp_path):
@@ -2395,12 +2419,16 @@ def test_check_repo_fails_fast_without_default_branch():
 
 
 def test_align_labels_fails_fast_on_unparseable_label_list():
-    with pytest.raises(pilot_setup.SetupError, match="label list"):
+    with pytest.raises(pilot_setup.SetupError) as excinfo:
         pilot_setup.align_labels(
             "owner.invalid/repo",
             VALID_DEFS,
             run_command=lambda command, **kwargs: "not-json",
         )
+    assert str(excinfo.value) == (
+        "cannot parse gh label list output for owner.invalid/repo: "
+        "'not-json'"
+    )
 
 
 def test_align_labels_fails_fast_on_non_array_label_list():

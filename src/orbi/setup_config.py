@@ -178,12 +178,18 @@ def align_labels(repo: str, defs: list[dict], run_command) -> dict:
         "gh", "label", "list", "--repo", repo,
         "--json", "name,color,description", "--limit", "100",
     ], command_runner=run_command)
-    try:
-        existing = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise SetupError(
-            f"cannot parse gh label list output for {repo}: {raw!r}"
-        ) from exc
+    # A repo with an empty label set makes gh print zero bytes and exit 0
+    # (a fresh repo during GitHub's default-label seeding window); that is
+    # an empty list, not unparseable output (Issue #2754).
+    if not raw.strip():
+        existing = []
+    else:
+        try:
+            existing = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise SetupError(
+                f"cannot parse gh label list output for {repo}: {raw!r}"
+            ) from exc
     if not isinstance(existing, list):
         raise SetupError(
             f"cannot parse gh label list output for {repo}: {raw!r}"
