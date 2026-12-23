@@ -693,6 +693,9 @@ journalctl --user -u orbi@1.service -u orbi@2.service | grep e07383c2
 | `worktree_reclaimed` | 批量回收了已释放的任务 worktree | — |
 | `leftover_worktree_reclaimed` | 重新排队的 Issue 遗留的 worktree 与未推送分支已移除，以便从当前 base 重新开始（Issue #2441） | — |
 | `worktree_reclaim_failed` | worktree 回收的一步失败（旁路；扫描继续） | — |
+| `worktree_partial_cleanup_failed` | 存储耗尽后无法清理半成品检出 worktree（Issue #2759） | — |
+| `storage_capacity_hold` | worktree 文件系统低于空闲空间下限，本 tick 不领取任何 Issue（Issue #2759） | — |
+| `storage_checkout_failed` | 检出遇到 ENOSPC/EDQUOT；Issue 重新排队并发出一条事故评论（Issue #2759） | — |
 | `worktree_reclaim_missing_issue` | 候选 worktree 对应的 Issue 在 GitHub 上已不存在，因此保留该 worktree（Issue #2751） | — |
 | `branches_reclaimed` | 批量删除了已合并 PR 的远端交付分支 | — |
 | `branch_reclaim_failed` | 远端分支回收的一步失败（旁路；扫描继续） | — |
@@ -1359,6 +1362,18 @@ GitHub 读取失败（网络、5xx、认证、无法解析仓库）记录
 仍会结束本 tick），单个移除失败记录
 `worktree_reclaim_failed path=... reason=...` 后继续，有移除的 tick
 记录结构化 `worktree_reclaimed count=N freed=<bytes>` 行。
+
+仅宿主侧的 `worktree_free_floor_mb`（默认 2048 MiB，`0` 关闭）增加容量
+感知（Issue #2759）。每个 tick 领取前 Runner 在 worktree 文件系统上测一次
+`statvfs`（空闲字节数与空闲 inode 数）；任一低于下限时不领取任何工作，
+队列等待、下一 tick 重新测量，不写持久状态，因此重启或并发部署不会留下
+过期的占位。同一文件系统低于该下限期间，回收会跳过已关闭 Issue 的
+`worktree_retain_hours` 年龄门槛，按关闭时间从旧到新分批移除（同样的每
+tick 25 个上限和同样的安全过滤——OPEN 的 Issue 与活跃 run 绝不触碰），
+批间重新测量并在达到下限时立即停止。若检出仍然撞上 ENOSPC/EDQUOT，则
+在源头归类为 `storage_exhausted`（`requeue`、可重试）：Issue 回到队列，
+并发出一条带脱敏致命行与修复步骤的事故评论，绝不 `ai-blocked`、绝不
+`fix_ticket`。
 
 #### 保留终态失败的现场（Issue #2175）
 

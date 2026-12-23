@@ -797,6 +797,9 @@ empty `—` cell means no field contract is documented for that event:
 | `leftover_worktree_reclaimed` | a re-queued Issue's leftover worktree and unpushed branch were removed for a fresh claim (Issue #2441) | — |
 | `worktree_reclaim_failed` | a worktree reclamation step failed (bypass; the pass continues) | — |
 | `worktree_reclaim_missing_issue` | a candidate worktree's Issue no longer exists on GitHub, so its worktree is kept (Issue #2751) | — |
+| `worktree_partial_cleanup_failed` | a partial checkout worktree could not be removed after storage exhaustion (Issue #2759) | — |
+| `storage_capacity_hold` | the tick claims nothing because the worktree filesystem is below its free-space floor (Issue #2759) | — |
+| `storage_checkout_failed` | a checkout hit ENOSPC/EDQUOT; the Issue is re-queued with one incident comment (Issue #2759) | — |
 | `branches_reclaimed` | merged-PR remote delivery branches were deleted in bulk | — |
 | `branch_reclaim_failed` | a remote-branch reclamation step failed (bypass; the pass continues) | — |
 | `delivery_branch_synced` | the local delivery branch absorbed commits the remote branch already carried — after a rejected push, the Runner fetches the branch, merges those commits and pushes again once, so the delivery continues on its own (Issues #2273, #2530) | — |
@@ -1591,6 +1594,22 @@ primary rate limit still ends the tick), a single removal failure logs
 `worktree_reclaim_failed path=... reason=...` and the pass continues, and
 a successful tick with removals logs the structured `worktree_reclaimed
 count=N freed=<bytes>` line.
+
+The host-only `worktree_free_floor_mb` (default 2048 MiB, `0` disables)
+adds capacity awareness (Issue #2759). Before claiming work each tick the
+Runner measures free bytes and free inodes on the worktree filesystem
+(`statvfs`) and claims nothing while either is below the floor — the
+queue waits and the next tick re-measures, with no persisted state, so a
+restart or a concurrent deployment cannot leave a stale hold behind. While
+the filesystem is below the same floor, the reclamation pass skips the
+`worktree_retain_hours` age gate for CLOSED Issues, removes the oldest
+closed scenes in bounded batches (the same 25-per-tick cap and the same
+safety filter — open Issues and the live run are never touched), remeasures
+between batches and stops as soon as the floor is met. A checkout that
+still hits ENOSPC/EDQUOT is classified `storage_exhausted` (`requeue`,
+retry-safe) at the source: the Issue is put back in the queue with one
+incident comment naming the redacted fatal line and the repair step, never
+`ai-blocked` and never `fix_ticket`.
 
 #### Retaining a terminally failed attempt (Issue #2175)
 

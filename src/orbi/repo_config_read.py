@@ -98,9 +98,11 @@ HOST_ONLY_KEYS = frozenset({
     "max_concurrency",
     "unit_name",
     "git_transport",
-    # Worktree upkeep (reclamation, terminal-failure retention, #2175).
+    # Worktree upkeep (reclamation, terminal-failure retention, #2175;
+    # filesystem capacity floor, #2759).
     "worktree_retain_hours",
     "keep_failed_worktrees",
+    "worktree_free_floor_mb",
     # Engine source update channel: a deploy-home decision,
     # never a repository policy.
     "engine_source_track",

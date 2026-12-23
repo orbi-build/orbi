@@ -44,6 +44,7 @@ from orbi import (
     plan_milestone,
     recoverable_failure,
     run_state,
+    storage_recovery,
     user_summary,
 )
 from orbi.blocked_comment import post_blocked_comment
@@ -310,6 +311,9 @@ def _start_implementation(issue: dict, source_repo: str,
         # Issue #2482: end the tick; no labels, comment or worktree cleanup.
         return IssueResult("rate-limited", None)
     except Exception as exc:
+        if attempt.worktree is None and storage_recovery.is_storage_exhaustion(exc):
+            storage_recovery.handle_storage_failure(attempt, exc)
+            return IssueResult("requeued", None)
         return _handle_terminal_failure(attempt, exc)
 
 

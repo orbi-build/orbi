@@ -384,4 +384,26 @@ FAILURE_MESSAGES: dict[str, tuple[str, str]] = {
         "GitHub 错误（{reason}），因此已放回队列。下一个 tick 会把它作为一次"
         "新的运行重新领取——无需任何操作。",
     ),
+    # Issue #2759: a checkout that ran out of space (ENOSPC/EDQUOT) is a
+    # runner-filesystem incident, never ticket blame; the Issue is re-queued
+    # and the operator gets the redacted fatal line plus the repair step.
+    "failure.storage_exhausted_headline": (
+        "Orbi: storage exhausted on the runner filesystem — this Issue "
+        "was re-queued",
+        "Orbi：运行器文件系统存储耗尽——这个 Issue 已重新排队",
+    ),
+    "failure.storage_exhausted_reason": (
+        "**Reason:** The checkout could not write to the worktree "
+        "filesystem: {fatal_line}",
+        "**Reason:** 检出无法写入 worktree 文件系统：{fatal_line}",
+    ),
+    "failure.storage_exhausted_recovery": (
+        "**Action:** Free space on the worktree filesystem (or enlarge "
+        "the volume), then this Issue is claimed again automatically — no "
+        "relabel is needed. If a partial directory remains under "
+        "`.worktrees/`, remove it with `git worktree remove --force <dir>`.",
+        "**Action:** 释放 worktree 文件系统空间（或扩容），之后该 Issue 会自动"
+        "被重新领取——无需重新打标签。若 `.worktrees/` 下残留半成品目录，"
+        "用 `git worktree remove --force <dir>` 清理。",
+    ),
 }

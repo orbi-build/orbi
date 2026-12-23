@@ -27,7 +27,8 @@ import re
 import subprocess
 
 from orbi import (
-    gh_response, language, provider_balance, transient_failure, user_summary,
+    gh_response, language, provider_balance, storage_capacity,
+    transient_failure, user_summary,
 )
 # Issue #2351: the stop wording moved to its own module (this one is at its
 # size-ratchet ceiling); it is re-exported here for its existing callers.
@@ -96,6 +97,8 @@ REASON_CODES = frozenset({
     # The delivery PR body lost its `Fixes #N` closing keyword (#2506): the
     # PR would merge without closing the source Issue.
     "pr_body_fixes_missing",
+    # Checkout ENOSPC/EDQUOT (#2759): infrastructure, never ticket blame.
+    "storage_exhausted",
     # Any other runner exception the classifier does not recognize.
     "unclassified",
 })
@@ -332,6 +335,7 @@ DISPOSITIONS: dict[str, tuple[str, bool]] = {
     "no_file_change": ("fix_ticket", False),
     "attachment_unavailable": ("fix_ticket", False),
     "pr_body_fixes_missing": ("fix_ticket", False),
+    "storage_exhausted": ("requeue", True),
     "unclassified": ("fix_ticket", False),
 }
 
@@ -398,6 +402,9 @@ def classify(detail: str, *, outcome: str = "blocked",
     elif isinstance(error, subprocess.TimeoutExpired):
         # A transport timeout is transient by type, whatever it says.
         reason_code = "github_transient"
+    elif storage_capacity.is_storage_exhaustion(error):
+        # ENOSPC/EDQUOT from a checkout is infrastructure, never a ticket.
+        reason_code = "storage_exhausted"
     elif gh_response.authentication_required(error):
         reason_code = "credential_missing"
     elif gh_response.transient(error):

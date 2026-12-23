@@ -76,6 +76,8 @@ import orbi.issue_material as issue_material
 import orbi.question as question
 import orbi.steering as steering
 import orbi.stopped_scans as stopped_scans
+import orbi.storage_capacity as storage_capacity
+import orbi.storage_recovery as storage_recovery
 import orbi.requeue as requeue
 import orbi.run_state as run_state
 import orbi.pr_head_refresh as pr_head_refresh
@@ -112,6 +114,7 @@ _MODULES = (
     check_permission,
     split_command, amend_command, acceptance_section, clarify_stop,
     answer, merge_blocked, steering, stopped_scans, worktree_retention,
+    storage_capacity, storage_recovery,
 )
 
 
