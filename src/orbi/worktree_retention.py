@@ -23,7 +23,10 @@ worktree of the repository shares.
 The module is a sibling of `runner` (CONSTITUTION Article 3): it owns one
 domain, imports the `journal` seam and never imports `runner`.
 """
+import logging
 import math
+import os
+from datetime import datetime
 from pathlib import Path
 
 from orbi import run_state
@@ -89,6 +92,62 @@ def load_keep_failed_worktrees(data: dict) -> bool:
             f"(got {type(value).__name__} {value!r})"
         )
     return value
+
+
+def _tree_size(path: Path) -> int:
+    """The byte size of one worktree tree (informational `freed=` field).
+
+    Unreadable entries are skipped, never raised: the size is journal
+    metadata, not a gate.
+    """
+    total = 0
+    for root, _dirs, files in os.walk(path):
+        for name in files:
+            try:
+                total += (Path(root) / name).stat().st_size
+            except OSError:
+                continue
+    return total
+
+
+PRESSURE_RECLAIM_BATCH_SIZE = 5
+
+
+def remove_reclaimable_worktrees(
+    repo_dir: Path,
+    reclaimable: list[tuple[datetime, Path]],
+    *,
+    max_removals: int,
+    stop_when_healthy=None,
+) -> tuple[int, int]:
+    """Remove reclaimable worktrees (oldest first), bounded per tick.
+
+    Without `stop_when_healthy` every candidate up to `max_removals` is
+    removed (the normal retention sweep). Under filesystem pressure the
+    caller passes a predicate that remeasures capacity: removals run in
+    bounded batches, the predicate is re-evaluated between batches and
+    the loop stops as soon as the floor is met.
+    """
+    removed = 0
+    freed = 0
+    selected = reclaimable[:max_removals]
+    for start in range(0, len(selected), PRESSURE_RECLAIM_BATCH_SIZE):
+        batch = selected[start:start + PRESSURE_RECLAIM_BATCH_SIZE]
+        for _closed_at, path in batch:
+            try:
+                size = _tree_size(path)
+                remove_worktree(repo_dir, path)
+            except Exception as exc:
+                event(
+                    "worktree_reclaim_failed", level=logging.WARNING,
+                    path=path, reason=exc,
+                )
+                continue
+            removed += 1
+            freed += size
+        if stop_when_healthy is not None and stop_when_healthy():
+            break
+    return removed, freed
 
 
 def cleanup_task_worktree(ctx: RunContext, repo_dir: Path, *,

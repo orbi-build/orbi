@@ -699,6 +699,7 @@ review 与 ops session），因此自定义 prompt 模板同样会收到：会�
 | `no_file_change` | 交付的提交没有改动任何文件（head tree 与冻结的 base tree 相同） | `fix_ticket` | false |
 | `attachment_unavailable` | Issue 附带的某张图片读不出来（Issue #2364）：session 不启动，附件本身往往就是需求，所以不能跳过 | `fix_ticket` | false |
 | `pr_body_fixes_missing` | 交付 PR 的正文丢掉了 `Fixes #N` 关闭关键字（Issue #2506）：恢复校验会拒绝这个 PR，因为合并它不会关闭源 Issue | `fix_ticket` | false |
+| `storage_exhausted` | worktree 检出在运行器文件系统上遇到 ENOSPC/EDQUOT（Issue #2759）：这是基础设施问题，绝不归咎工单 —— Issue 重新排队并发出一条带脱敏致命行的事故评论 | `requeue` | true |
 | `unclassified` | 其它任何 Runner 异常 | `fix_ticket` | false |
 
 动作：`requeue` 给 Issue 重新加 `ai-ready`（或点击重试）——无需修复；

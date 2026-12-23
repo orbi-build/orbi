@@ -37,6 +37,7 @@ DOCUMENTED_KEYS = (
     "version_file",
     "worktree_retain_hours",
     "keep_failed_worktrees",
+    "worktree_free_floor_mb",
     "pi_providers",
     "pi_provider",
     "pi_model",

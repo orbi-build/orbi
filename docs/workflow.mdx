@@ -902,6 +902,7 @@ at all — readers ignore it (`parse` returns `None`).
 | `no_file_change` | the delivered commits change no file (the head tree equals the frozen base tree) | `fix_ticket` | false |
 | `attachment_unavailable` | an image the Issue attaches cannot be read (Issue #2364): the session does not start, because an attachment is often the request itself | `fix_ticket` | false |
 | `pr_body_fixes_missing` | the delivery PR body lost its `Fixes #N` closing keyword (Issue #2506): resume verification refuses the PR, because merging it would not close the source Issue | `fix_ticket` | false |
+| `storage_exhausted` | the worktree checkout hit ENOSPC/EDQUOT on the runner filesystem (Issue #2759): an infrastructure condition, never ticket blame — the Issue is re-queued with one incident comment carrying the redacted fatal line | `requeue` | true |
 | `unclassified` | any other runner exception | `fix_ticket` | false |
 
 Actions: `requeue` relabels the Issue `ai-ready` (or presses retry) —

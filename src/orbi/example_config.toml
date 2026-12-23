@@ -250,6 +250,17 @@ max_concurrency = 1
 # (exactly the pre-#2175 behavior) or removes a scene by hand with
 # `git worktree remove --force <dir>`. Default: true.
 # keep_failed_worktrees = true
+# Worktree filesystem capacity floor (Issue #2759): before claiming work
+# each tick the Runner measures free bytes and free inodes on the
+# worktree filesystem. Below this many MiB free (or below 1000 free
+# inodes) it claims nothing and the queue waits; the same measurement
+# puts the tick-start reclamation into pressure mode, skipping the
+# retention age gate for CLOSED Issues and removing the oldest closed
+# worktrees in bounded batches until the floor is met (open Issues and
+# the live run are never touched). Default: 2048 (2 GiB). 0 disables
+# both the hold and pressure reclamation. Must be a finite non-negative
+# number; anything else fails the start fast.
+# worktree_free_floor_mb = 2048
 # Optional Pi model selection for implementation. Review sessions use
 # these values unless a review_pi_* override is configured below. Omit a
 # key to keep Pi's own default for that setting; values are passed verbatim

@@ -27,6 +27,10 @@ from orbi.pilot_slots import slot_dir_for
 # re-exported here for the modules that resolve it through the config.
 from orbi.repo_config import REPO_CONFIG_PATH, repository_config_path
 from orbi.scheduler_units import MAX_RUNNER_INSTANCES
+from orbi.storage_capacity import (
+    WORKTREE_FREE_FLOOR_MB,
+    load_worktree_free_floor_mb,
+)
 from orbi.worktree_retention import (
     KEEP_FAILED_WORKTREES,
     WORKTREE_RETAIN_HOURS,
@@ -209,6 +213,7 @@ class RunnerConfig:
     issue_comments_limit: int = ISSUE_COMMENTS_LIMIT
     worktree_retain_hours: float = WORKTREE_RETAIN_HOURS
     keep_failed_worktrees: bool = KEEP_FAILED_WORKTREES
+    worktree_free_floor_mb: float = WORKTREE_FREE_FLOOR_MB
     model_wait_probe_url: str | None = None
     model_wait_probe_seconds: float = PI_MODEL_WAIT_PROBE_SECONDS
     steering_enabled: bool = True
@@ -446,6 +451,7 @@ def load_config(path: Path, *, check_provider_api_keys: bool = True,
     issue_comments_limit = _issue_comments_limit(data)
     worktree_retain_hours = load_worktree_retain_hours(data)
     keep_failed_worktrees = load_keep_failed_worktrees(data)
+    worktree_free_floor_mb = load_worktree_free_floor_mb(data)
     # Swallowed-model-request probe: the /slots endpoint
     # (optional) and its sustained-idle grace (default 60 s). Absent URL
     # -> the probe is disabled (the exact pre-#233 behavior: the run is
@@ -610,6 +616,7 @@ def load_config(path: Path, *, check_provider_api_keys: bool = True,
         issue_comments_limit=issue_comments_limit,
         worktree_retain_hours=worktree_retain_hours,
         keep_failed_worktrees=keep_failed_worktrees,
+        worktree_free_floor_mb=worktree_free_floor_mb,
         model_wait_probe_url=model_wait_probe_url,
         model_wait_probe_seconds=model_wait_probe_seconds,
         steering_enabled=steering_enabled,

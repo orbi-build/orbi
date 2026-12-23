@@ -72,14 +72,12 @@ class SecretRedactingFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         return redact_secrets(super().format(record))
 
-
 def configure_logging() -> None:
     """Configure the standard journal format with source redaction."""
     logging.basicConfig(level=logging.INFO, format=log_format())
     formatter = SecretRedactingFormatter(log_format())
     for handler in logging.getLogger().handlers:
         handler.setFormatter(formatter)
-
 
 # Run correlation: one task attempt generates one run_id and
 # every journal line of the attempt starts with `[run_id]`, so a single
@@ -94,7 +92,6 @@ def validate_run_id(run_id: object) -> str:
     if not isinstance(run_id, str) or not RUN_ID_PATTERN.fullmatch(run_id):
         raise ValueError(f"invalid run id: {run_id!r}")
     return run_id
-
 
 class RunIdFilter(logging.Filter):
     """Prefix every log message with the current `[run_id]`, if bound."""
@@ -408,6 +405,9 @@ JOURNAL_EVENTS: dict[str, str] = {
     "worktree_reclaimed": "released task worktrees were reclaimed in bulk",
     "worktree_reclaim_failed": "a worktree reclamation step failed (bypass; the pass continues)",
     "worktree_reclaim_missing_issue": "a candidate worktree's Issue no longer exists on GitHub, so its worktree is kept (Issue #2751)",
+    "worktree_partial_cleanup_failed": "a partial checkout worktree could not be removed after storage exhaustion (Issue #2759)",
+    "storage_capacity_hold": "the tick claims nothing because the worktree filesystem is below its free-space floor (Issue #2759)",
+    "storage_checkout_failed": "a checkout hit ENOSPC/EDQUOT; the Issue is re-queued with one incident comment (Issue #2759)",
     "branches_reclaimed": "merged-PR remote delivery branches were deleted in bulk",
     "branch_reclaim_failed": "a remote-branch reclamation step failed (bypass; the pass continues)",
     "delivery_branch_synced": "the local delivery branch absorbed commits the remote branch already carried",

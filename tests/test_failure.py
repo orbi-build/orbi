@@ -80,6 +80,7 @@ def test_reason_and_action_codes_are_closed_sets_with_expected_members():
         "no_file_change",
         "attachment_unavailable",
         "pr_body_fixes_missing",
+        "storage_exhausted",
         "unclassified",
     }
     assert failure.ACTION_CODES == {

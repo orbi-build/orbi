@@ -33,6 +33,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from orbi import storage_capacity
 from orbi.failure import BaseBranchMissingError
 from orbi.journal import (
     GIT_NETWORK_TIMEOUT_SECONDS,
@@ -299,14 +300,14 @@ def create_worktree(repo_dir: Path, source_repo: str, number: int,
                 # Ahead or diverged: a rejected push's own commits (Issue
                 # #2273) are reused as-is; the closeout absorbs the pushed
                 # ones. Raising here blocked every later run of the Issue.
-            run_command([
+            storage_capacity.run_worktree_command(repo_dir, path, [
                 "git", "worktree", "add", "--force", str(path), branch,
-            ], cwd=repo_dir)
+            ], cleanup=remove_worktree)
         else:
-            run_command([
+            storage_capacity.run_worktree_command(repo_dir, path, [
                 "git", "worktree", "add", "--force", "-b", branch,
                 str(path), f"origin/{branch}",
-            ], cwd=repo_dir)
+            ], cleanup=remove_worktree)
     else:
         # A SIGKILLed run can leave the
         # stable branch behind with no worktree and no remote counterpart
@@ -321,13 +322,12 @@ def create_worktree(repo_dir: Path, source_repo: str, number: int,
         # A leftover worktree holding the branch (a re-queued Issue, never
         # pushed, Issue #2441) is removed: the fresh claim starts at base.
         if not local.strip() or reclaim_leftover_worktree(repo_dir, branch):
-            run_command([
+            storage_capacity.run_worktree_command(repo_dir, path, [
                 "git", "worktree", "add", "-b", branch, str(path), base_sha,
-            ], cwd=repo_dir)
+            ], cleanup=remove_worktree)
         else:
-            run_command([
-                "git", "worktree", "add", str(path), branch,
-            ], cwd=repo_dir)
+            storage_capacity.run_worktree_command(repo_dir, path, [
+                "git", "worktree", "add", str(path), branch], remove_worktree)
     return path
 
 

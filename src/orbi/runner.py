@@ -247,6 +247,7 @@ from orbi.github import (
 from orbi.github_feedback import check_summaries, pr_delivery_status
 from orbi import gh_rate_limit, gh_response
 from orbi import check_permission
+from orbi import storage_capacity
 from orbi.checks import classify_checks
 from orbi.gitops import (
     acquire_base_sync_lock,
@@ -259,7 +260,10 @@ from orbi.gitops import (
     task_branch,
     worktree_path,
 )
-from orbi.worktree_retention import cleanup_task_worktree
+from orbi.worktree_retention import (
+    cleanup_task_worktree,
+    remove_reclaimable_worktrees,
+)
 from orbi.journal import (
     LOGGER,
     RunIdFilter,
@@ -744,22 +748,6 @@ def resume_run_id(repo_dir: Path, source_repo: str,
     return scene[0] if scene is not None else None
 
 
-def _tree_size(path: Path) -> int:
-    """The byte size of one worktree tree (informational `freed=` field).
-
-    Unreadable entries are skipped, never raised: the size is journal
-    metadata, not a gate.
-    """
-    total = 0
-    for root, _dirs, files in os.walk(path):
-        for name in files:
-            try:
-                total += (Path(root) / name).stat().st_size
-            except OSError:
-                continue
-    return total
-
-
 def reclaim_released_worktrees(config: config_domain.RunnerConfig, *,
                                now: datetime | None = None) -> None:
     """Remove the task worktrees of closed Issues past the retention window.
@@ -836,6 +824,7 @@ def reclaim_released_worktrees(config: config_domain.RunnerConfig, *,
         closed[(repo, number)] = issue
     now = now or datetime.now(timezone.utc)
     retain = timedelta(hours=config.worktree_retain_hours)
+    pressure = storage_capacity.under_pressure(config)
     reclaimable: list[tuple[datetime, Path]] = []
     for slug, number, path in candidates:
         key = (repo_of_slug[slug], number)
@@ -853,27 +842,21 @@ def reclaim_released_worktrees(config: config_domain.RunnerConfig, *,
         )
         if closed_at is None:
             continue
-        if now - closed_at < retain:
+        if not pressure and now - closed_at < retain:
             continue
         reclaimable.append((closed_at, path))
     reclaimable.sort(key=lambda item: item[0])
-    removed = 0
-    freed = 0
-    for _closed_at, path in reclaimable[:WORKTREE_RECLAIM_MAX_PER_TICK]:
-        try:
-            size = _tree_size(path)
-            # One registration, never a global `git worktree prune`: a
-            # prune would rewrite the registry another run's fresh
-            # worktree is being written into (Issue #2397).
-            gitops.remove_worktree(repo_dir, path)
-        except Exception as exc:
-            event(
-                "worktree_reclaim_failed", level=logging.WARNING,
-                path=path, reason=exc,
-            )
-            continue
-        removed += 1
-        freed += size
+    # One registration per removal, never a global `git worktree prune`: a
+    # prune would rewrite the registry another run's fresh worktree is
+    # being written into (Issue #2397).
+    removed, freed = remove_reclaimable_worktrees(
+        repo_dir, reclaimable,
+        max_removals=WORKTREE_RECLAIM_MAX_PER_TICK,
+        stop_when_healthy=(
+            (lambda: not storage_capacity.under_pressure(config))
+            if pressure else None
+        ),
+    )
     if removed:
         event("worktree_reclaimed", count=removed, freed=freed)
 
@@ -1914,6 +1897,16 @@ def _preflight(config: config_domain.RunnerConfig) -> None:
         raise
     except Exception:
         LOGGER.exception("worktree_reclaim_failed")
+    # Capacity gate (Issue #2759): one statvfs check before any claim. Below
+    # the floor the queue waits; the next tick re-evaluates, so the hold
+    # survives restarts and concurrent deployments without any state.
+    capacity = storage_capacity.capacity_hold(config)
+    if capacity is not None:
+        event("storage_capacity_hold", level=logging.WARNING,
+              free_bytes=capacity.free_bytes, free_inodes=capacity.free_inodes,
+              floor_bytes=capacity.floor_bytes,
+              min_free_inodes=capacity.min_free_inodes)
+        raise storage_capacity.CapacityHold(capacity)
     # Remote delivery-branch reclamation: a merged PR's `orbi/*` branch
     # is unreachable evidence and otherwise stays on the remote forever.
     # Bounded, idempotent, never fatal: one delete failure is a warning.
@@ -2055,7 +2048,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     try:
         _preflight(config)
-    except gh_rate_limit.GitHubRateLimited:
+    except (gh_rate_limit.GitHubRateLimited, storage_capacity.CapacityHold):
         return 0
     # Concurrency cap: take one slot BEFORE claiming anything. The slot is
     # held for the whole delivery lifecycle (implement -> review -> fix ->

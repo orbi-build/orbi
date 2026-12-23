@@ -110,7 +110,7 @@ def _with_runner_marker(body: str) -> str:
     return comment_format.with_runner_marker(body, runner_fingerprint())
 
 
-def fenced(content: str, *, cap: int = 4000) -> str:
+def fenced(content: str, *, cap: int = 4000, tail: bool = False) -> str:
     """One raw-output segment inside a CommonMark code fence.
 
     GitHub renders fenced content literally and monospaced, so coverage
@@ -118,11 +118,14 @@ def fenced(content: str, *, cap: int = 4000) -> str:
     markdown parser. The fence is one backtick longer than every run in
     the content, so a payload containing markdown fences can never close
     it; content past `cap` is cut and the cut is noted after the fence.
+    With `tail=True` the TAIL is kept (the decisive final line survives,
+    Issue #2759); the default keeps the head.
     """
     omitted = 0
     if len(content) > cap:
         omitted = len(content) - cap
-        content = content[:cap]
+        content = ((content[-cap:] if cap else "") if tail
+                   else content[:cap])
     fence = "`" * max(
         3,
         1 + max((len(run) for run in re.findall(r"`+", content)), default=0),
