@@ -211,6 +211,32 @@ def _default_health_check_preflight(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _default_storage_capacity(monkeypatch):
+    """Default: the worktree filesystem measures healthy free space.
+
+    The preflight capacity gate and the pressure-reclaim branch (Issue
+    #2759) read the REAL host filesystem with `os.statvfs`; the
+    in-process dispatch tests use tmp repo_dirs and must not depend on how
+    much free space the machine running the suite has (a disk-tight host
+    would otherwise trip the hold and fail every tick test). The storage
+    policy tests patch `os.statvfs` or `measure_capacity` themselves —
+    a test-level `monkeypatch` always wins over this default."""
+    import orbi.storage_capacity as storage_capacity
+
+    class _Healthy:
+        f_bsize = 4096
+        f_frsize = 4096
+        f_bavail = (100 * 1024 * 1024 * 1024) // 4096
+        f_files = 10_000_000
+        f_ffree = 10_000_000
+        f_favail = 10_000_000
+
+    monkeypatch.setattr(
+        storage_capacity.os, "statvfs", lambda path: _Healthy(),
+    )
+
+
+@pytest.fixture(autouse=True)
 def _no_open_tick_reads():
     """Default: a test starts OUTSIDE a tick's shared-read scope.
 
