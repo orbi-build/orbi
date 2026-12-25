@@ -17,7 +17,9 @@ Unsupported argv fails fast with ``CalledProcessError`` whose stderr
 names the command — the same contract a mistyped ``gh`` invocation
 gets from the real CLI, never a silent empty success. Failure stderr
 never matches the adapter's transient-error classes (401/429/5xx/rate
-limit), so a fake failure is never retried.
+limit), so a fake failure is never retried; the one explicit exception
+is ``refuse_nth_read_with_primary_limit``, which models GitHub's
+primary limit and the exempt ``rate_limit`` probe (Issue #2757).
 """
 from __future__ import annotations
 
@@ -156,6 +158,12 @@ class FakeGh:
         # answer never arrived (Issue #2426).
         self.fail_label_replace_status: int | None = None
         self.fail_label_replace_after_apply = False
+        # The Nth ordinary read answers GitHub's primary-limit sentence
+        # instead of its data; the exempt `rate_limit` probe answers the
+        # reset (Issue #2757).
+        self.primary_limit_at_read: int | None = None
+        self.primary_limit_reset = 1900000000
+        self.primary_limit_reads = 0
         self._clock = 0
 
     # --- state arrangement (what a test does instead of patching) -------
@@ -333,6 +341,19 @@ class FakeGh:
         """Make that user's permission read fail server-side (a 5xx)."""
         self.permission_failure = login
 
+    def refuse_nth_read_with_primary_limit(
+        self, read_number: int, *, reset: int = 1900000000,
+    ) -> None:
+        """Answer the Nth ordinary gh read with GitHub's primary limit.
+
+        Every command except the exempt `gh api rate_limit` probe counts
+        as a read. The refusal carries GitHub's GraphQL sentence and no
+        response headers, as the real CLI does for `gh pr view`; the
+        probe answers `reset` for the GraphQL resource.
+        """
+        self.primary_limit_at_read = read_number
+        self.primary_limit_reset = reset
+
     def fail_label_edit(self, verb: str, label: str) -> None:
         """Make one `gh issue edit --add/--remove-label` write fail."""
         self.fail_label_edits.add((verb, label))
@@ -378,6 +399,20 @@ class FakeGh:
         # the caller's business.
         if len(command) < 2 or command[:1] != ["gh"]:
             return self._unsupported(command)
+        if command[:3] == ["gh", "api", "rate_limit"]:
+            # GitHub's documented endpoint exempt from the primary limit.
+            return json.dumps({"resources": {
+                "core": {"reset": self.primary_limit_reset},
+                "graphql": {"reset": self.primary_limit_reset},
+            }})
+        if self.primary_limit_at_read is not None:
+            self.primary_limit_reads += 1
+            if self.primary_limit_reads == self.primary_limit_at_read:
+                raise subprocess.CalledProcessError(
+                    1, command,
+                    stderr="GraphQL: API rate limit already exceeded "
+                           "for user ID 1.",
+                )
         verb = command[1]
         if verb == "issue" and len(command) > 2:
             return self._issue(command[2:])

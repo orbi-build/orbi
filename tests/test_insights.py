@@ -12,10 +12,11 @@ import re
 import subprocess
 from datetime import timedelta
 
-from fakes.github import command_is
+from fakes.github import FakeGh, command_is
 from fakes.insights import (
     BASE_TIME, REPO, clone, closing_reference, commit_file, delivery_pr,
-    freeze_clock, git, init_repo, install_gh, install_judgment, remote_path,
+    freeze_clock, git, init_repo, install_gh, install_github,
+    install_judgment, remote_path,
 )
 from orbi import config as config_domain
 from orbi import insights, insights_cache, insights_proposal
@@ -987,3 +988,114 @@ def test_a_dry_run_fetches_the_base_branch_too(monkeypatch, tmp_path):
 
     assert git(repo, "rev-parse", "origin/main") == rework
     assert result["deliveries"] == []
+
+
+# --- a primary rate limit ends the run at that read (Issue #2757) --------
+
+def _two_delivery_rate_limit_world(tmp_path):
+    """Two reworked deliveries over the in-memory GitHub adapter."""
+    repo = init_repo(tmp_path / "repo")
+    commit_file(repo, "readme.txt", "base\n", "base", BASE_TIME)
+    gh = FakeGh(REPO)
+    for index in (1, 2):
+        name = f"file{index}.txt"
+        commit_file(repo, name, "v1\n", f"base {index}", BASE_TIME)
+        merged_at = BASE_TIME + timedelta(days=index)
+        delivery = commit_file(
+            repo, name, f"delivery-{index}-a\ndelivery-{index}-b\n",
+            f"delivery {index}", merged_at,
+        )
+        rework = commit_file(
+            repo, name, f"rework-{index}-a\ndelivery-{index}-b\n",
+            f"rework {index}", BASE_TIME + timedelta(days=4 + index),
+        )
+        issue = index * 10
+        change_pr = issue + 1
+        change_issue = issue + 2
+        gh.add_pr(
+            issue, head=f"orbi/{REPO.replace('/', '-')}-issue-{issue}",
+            state="MERGED", merged_at=merged_at.isoformat(),
+            merge_commit=delivery, closing_issues=(issue,),
+            commits=(delivery,), title=f"Delivery {index}",
+            body=f"Delivery body {index}",
+        )
+        gh.add_issue(
+            issue, title=f"Ticket {index}", body=f"Ticket body {index}",
+        )
+        gh.add_pr(
+            change_pr, head=f"later/change-{index}", state="MERGED",
+            merged_at=(BASE_TIME + timedelta(days=4 + index)).isoformat(),
+            merge_commit=rework, closing_issues=(change_issue,),
+            title=f"Rework {index}", body=f"Rework body {index}",
+        )
+        gh.add_commit_pull_request(
+            rework, change_pr, title=f"Rework {index}",
+            body=f"Rework body {index}",
+        )
+        gh.add_issue(
+            change_issue, title=f"Later issue {change_issue}",
+            body=f"Later reason {change_issue}",
+        )
+    return repo, gh
+
+
+def test_a_primary_rate_limit_ends_the_insights_run_at_that_read(
+        monkeypatch, tmp_path, capsys, caplog):
+    """A refused evidence read is not missing evidence (Issue #2757).
+
+    Read 5 is delivery 10's later-change `gh pr view 11 --json
+    closingIssuesReferences` (after the policy read, the merged list, the
+    delivery's PR commit list and the commit's `pulls` read). The run must
+    stop there: one `github_rate_limited` line with the reset, no further
+    read, no judge session, no cache write, and `insights_failed` naming
+    the refused command.
+    """
+    import types
+    from orbi import cli_commands
+
+    repo, gh = _two_delivery_rate_limit_world(tmp_path)
+    config = config_for(repo, tmp_path)
+    cache_file = insights_cache.cache_path(config.deploy_home, REPO)
+    insights_cache.save(cache_file, {"version": 1, "deliveries": {}})
+    before = cache_file.read_text(encoding="utf-8")
+    install_github(monkeypatch, gh)
+    freeze_clock(monkeypatch, NOW)
+    calls = []
+    install_judgment(monkeypatch, {
+        10: {"verdicts": [{
+            "change": "11", "category": "evolution",
+            "reason": "An ordinary improvement.",
+        }]},
+        20: {"verdicts": [{
+            "change": "21", "category": "evolution",
+            "reason": "An ordinary improvement.",
+        }]},
+    }, calls=calls)
+    gh.refuse_nth_read_with_primary_limit(5, reset=1900000000)
+    args = types.SimpleNamespace(repo=REPO, json=True, dry_run=True)
+
+    with caplog.at_level(logging.WARNING, logger="orbi.bootstrap"):
+        exit_code = cli_commands.command_insights(config, args, None)
+    err = capsys.readouterr().err
+
+    assert exit_code == 1
+    assert calls == []
+    assert cache_file.read_text(encoding="utf-8") == before
+    refused = next(
+        index for index, command in enumerate(gh.commands)
+        if command_is(command, "gh", "pr", "view", "11")
+    )
+    assert gh.commands[refused + 1:] == [["gh", "api", "rate_limit"]]
+    rate_lines = [
+        record.getMessage() for record in caplog.records
+        if "github_rate_limited" in record.getMessage()
+    ]
+    assert len(rate_lines) == 1
+    assert "reset=1900000000" in rate_lines[0]
+    assert not any(
+        "insights_change_issue_unreadable" in record.getMessage()
+        for record in caplog.records
+    )
+    assert "insights_failed reason=" in err
+    assert "'gh', 'pr', 'view', '11'" in err
+    assert "closingIssuesReferences" in err

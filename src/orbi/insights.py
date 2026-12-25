@@ -36,8 +36,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from orbi import (
-    github, insights_cache, insights_proposal, issue_material, json_output,
-    timestamps,
+    gh_rate_limit, github, insights_cache, insights_proposal,
+    issue_material, json_output, timestamps,
 )
 from orbi.closing_references import local_closing_issue
 from orbi.gitops import fetch_base_ref, is_delivery_branch
@@ -247,7 +247,11 @@ def _later_change_issue_text(repo: str, number: int) -> str:
     rendered by the one Issue text renderer.
 
     A failed read is no evidence, never a failed judgment: the change
-    keeps the PR title and description it has always carried.
+    keeps the PR title and description it has always carried. A primary
+    rate limit is not a failed read of the evidence, it is a refused
+    read: no retry succeeds before the reset, so it ends the run at that
+    read instead of continuing and caching judgments without the Issue
+    (Issue #2757).
     """
     try:
         closing = github.pr_view(
@@ -261,6 +265,8 @@ def _later_change_issue_text(repo: str, number: int) -> str:
         )
         if issue.get("number") != issue_number:
             raise ValueError("later change Issue evidence is malformed")
+    except gh_rate_limit.GitHubRateLimited:
+        raise
     except (subprocess.CalledProcessError, ValueError) as exc:
         event(
             "insights_change_issue_unreadable", level=logging.WARNING,
