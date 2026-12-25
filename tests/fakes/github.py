@@ -148,6 +148,8 @@ class FakeGh:
         self.create_failure: str | None = None
         # A failed `gh issue view --json comments` read (Issue #2364).
         self.comment_read_failure: str | None = None
+        # A failed `gh issue list` read (Issue #2756 failure path).
+        self.issue_list_failure: str | None = None
         # The whole-set label replacement fails server-side (Issue #2369):
         # "before" leaves the labels untouched, "applied" is GitHub's
         # documented lost-response shape — the request DID land and the
@@ -526,6 +528,8 @@ class FakeGh:
             ["gh", "issue", "list"],
         )
         self._repo_or_fail((flags.get("--repo") or [self.repo])[0])
+        if self.issue_list_failure is not None:
+            self._fail(1, self.issue_list_failure)
         state = (flags.get("--state") or ["open"])[0]
         label = (flags.get("--label") or [None])[0]
         search = (flags.get("--search") or [None])[0]
@@ -697,6 +701,8 @@ class FakeGh:
                 }
             elif field == "state":
                 rendered[field] = issue["state"].upper()
+            elif field == "updatedAt":
+                rendered[field] = self._updated_at(issue)
             elif field == "url":
                 rendered[field] = (
                     f"https://github.com/{self.repo}/issues/"
@@ -725,6 +731,8 @@ class FakeGh:
             head = (flags.get("--head") or [None])[0]
             fields = flags["--json"][0].split(",")
             limit = int((flags.get("--limit") or ["30"])[0])
+            if self.check_read_failure and "statusCheckRollup" in fields:
+                self._fail(1, self.check_read_failure)
             matches = [
                 pr for pr in self.prs.values()
                 if pr["state"].lower() == state.lower()
@@ -1191,6 +1199,25 @@ class FakeGh:
                 values.append(args[index])
                 index += 1
         return flags
+
+    def _updated_at(self, issue: dict) -> str:
+        """Issue `updatedAt`: changes whenever content is mutated."""
+        content = {
+            "title": issue.get("title"), "body": issue.get("body"),
+            "state": issue.get("state"),
+            "labels": list(issue.get("labels", [])),
+            "comments": [
+                (comment.get("id"), comment.get("body"))
+                for comment in issue.get("comments", [])
+            ],
+        }
+        fingerprint = hashlib.sha256(
+            json.dumps(content, sort_keys=True, default=str).encode("utf-8")
+        ).hexdigest()
+        if issue.get("_content_fingerprint") != fingerprint:
+            issue["_content_fingerprint"] = fingerprint
+            issue["updatedAt"] = self._next_stamp()
+        return issue["updatedAt"]
 
     def _next_clock(self) -> int:
         self._clock += 1

@@ -16,8 +16,8 @@ import orbi.claim as claim
 import orbi.milestone as milestone
 import orbi.runner as runner
 from orbi import (
-    base_ci_fix, blocked_scan, config as config_domain, open_issue_read,
-    pilot_slots, stopped_scans, tick_reads,
+    base_ci_fix, blocked_scan, config as config_domain, github,
+    open_issue_read, pilot_slots, stopped_scans, tick_reads,
 )
 from orbi.delivery_labels import BLOCKED_LABEL, FIX_NEEDED_LABEL
 from seam import resume_deps
@@ -313,3 +313,28 @@ def test_one_reader_lets_the_permission_scan_resume_and_retires_it(
     # scans after it read the recovered label instead of the pre-write one.
     reader = open_issue_read.open_issues(REPO)
     assert [issue["number"] for issue in reader.opened_pr_candidates()] == [7]
+
+
+def test_gh_auth_status_is_read_once_per_tick(monkeypatch):
+    """Issue #2756 reduction 3: `gh auth status` costs one command in a
+    process/tick, not one per candidate; outside a tick every call reads."""
+    gh = FakeGh(REPO, login="orbi-bot")
+    install_run_command(monkeypatch, gh)
+    tick_reads.begin()
+    try:
+        assert github.authenticated_github_login() == "orbi-bot"
+        assert github.authenticated_github_login() == "orbi-bot"
+    finally:
+        tick_reads.end()
+    auth = [
+        command for command in gh.commands
+        if len(command) > 2 and command[1] == "auth"
+    ]
+    assert len(auth) == 1, gh.commands
+    github.authenticated_github_login()
+    github.authenticated_github_login()
+    auth = [
+        command for command in gh.commands
+        if len(command) > 2 and command[1] == "auth"
+    ]
+    assert len(auth) == 3, gh.commands

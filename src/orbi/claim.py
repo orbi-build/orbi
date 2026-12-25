@@ -37,6 +37,7 @@ from orbi.pilot_slots import slot_held_deliveries
 from orbi.restart_scan import pick_in_progress_issue
 from orbi.resume_scan import (
     ResumeHooks, pick_awaiting_merge_delivery, pick_resumable_delivery,
+    unchanged_human_review_waits,
 )
 from orbi import language, review_wait, user_summary
 from orbi.progress import run_marker
@@ -120,6 +121,7 @@ def orphan_pr_branch_issue(repo: str, head_ref: object) -> int | None:
 def reconcile_orphan_prs(
     repo: str, run_id: str, *, hooks: ResumeHooks, language_code: str,
     status_url: str | None = None,
+    skipped_wait_issues: set[int] | None = None,
 ) -> list[str]:
     """Report open delivery PRs whose source Issue is closed.
 
@@ -149,6 +151,8 @@ def reconcile_orphan_prs(
             repo, pr.get("headRefName"),
         )
         if not isinstance(pr_number, int) or issue_number is None:
+            continue
+        if skipped_wait_issues and issue_number in skipped_wait_issues:
             continue
         details = issue_view(issue_number, "state", repo=repo, timeout=30)
         state = details.get("state") if isinstance(details, dict) else None
@@ -332,6 +336,7 @@ def _run_preclaim_sweeps(
     milestone: str | None, dispatch_label: str, slot_dir: Path,
     config: RunnerConfig | None, hooks: ResumeHooks,
     comment_cache: dict[int, list[dict]] | None = None,
+    skipped_wait_issues: set[int] | None = None,
 ) -> None:
     """The per-tick sweeps that run before the claim scans (bypasses).
 
@@ -384,6 +389,7 @@ def _run_preclaim_sweeps(
             repo, tick_run_id, hooks=hooks,
             language_code=repo_language,
             status_url=config.status_url if config is not None else None,
+            skipped_wait_issues=skipped_wait_issues,
         )
     except gh_rate_limit.GitHubRateLimited:
         raise
@@ -418,6 +424,7 @@ def _run_preclaim_sweeps(
         stopped_scans.run(
             repo, dispatch_label=dispatch_label,
             language_code=repo_language, comment_cache=comment_cache,
+            skip_issues=skipped_wait_issues,
         )
     except gh_rate_limit.GitHubRateLimited:
         raise
@@ -474,11 +481,15 @@ def pick_next_delivery(
             config, repo, active_milestone,
         )
         comment_cache: dict[int, list[dict]] = {}
+        skipped_wait_issues = unchanged_human_review_waits(
+            config, repo, dispatch_label,
+        )
         _run_preclaim_sweeps(
             repo, tick_run_id=tick_run_id, repo_language=repo_language,
             milestone=milestone, dispatch_label=dispatch_label,
             slot_dir=slot_dir, config=config, hooks=hooks,
             comment_cache=comment_cache,
+            skipped_wait_issues=skipped_wait_issues,
         )
         selected = pick_resumable_delivery(
             repo, slot_dir, max_concurrency,
@@ -488,6 +499,7 @@ def pick_next_delivery(
             status_url=config.status_url if config is not None else None,
             review_waiting=review_waiting, config=config,
             comment_cache=comment_cache,
+            skipped_wait_issues=skipped_wait_issues,
         )
         if selected is not None:
             issue, scene = selected
