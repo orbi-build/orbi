@@ -159,7 +159,10 @@ def _save_waits(path: Path, waits: dict) -> None:
                        encoding="utf-8")
         os.replace(tmp, path)
     except OSError:
-        LOGGER.warning("human_review_wait_state_failed path=%s", path,
+        # Prose, not a journal event line: the local fingerprint is a
+        # bypass, so a write failure costs the optimization and nothing
+        # else (the one emission point is `orbi.journal.event`).
+        LOGGER.warning("human_review_wait_state_failed (%s)", path,
                        exc_info=True)
 
 
@@ -318,6 +321,15 @@ def wait_holds(
     return bool(decision and decision[0])
 
 
+def yield_wait(number: int) -> None:
+    """Journal a known wait's claim yield (the ONE place both paths emit it).
+
+    Issue #2335's scan skip and Issue #2756's unchanged-wait skip yield the
+    same claim with the same reason; one helper keeps the line identical.
+    """
+    event("claim_yield", issue=number, reason="scene_human_review_wait")
+
+
 def skip(
     config: "RunnerConfig | None", source_repo: str, issue: dict, found,
     *, comments: list[dict] | None = None,
@@ -348,6 +360,5 @@ def skip(
     _remember_wait(
         config, source_repo, issue, found, decision[1], decision[2],
     )
-    event("claim_yield", issue=number,
-          reason="scene_human_review_wait")
+    yield_wait(number)
     return True

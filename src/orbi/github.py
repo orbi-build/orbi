@@ -834,7 +834,7 @@ def pr_review_comments(number: int, *, repo: str) -> list[dict]:
 
 
 def authenticated_github_login() -> str:
-    """Resolve the active gh account once per process's tick read scope."""
+    """The active gh login, read once per tick (Issue #2756): ``gh api installation`` is unavailable with installation tokens, while ``gh auth status`` reports the account selected in gh's local credential store."""
     return tick_reads.once(("gh_login",), _resolve_github_login)
 
 

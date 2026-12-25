@@ -15,8 +15,8 @@ from pathlib import Path
 from typing import NamedTuple
 
 from orbi import (
-    delivery_labels, human_review_gate, journal, open_issue_read,
-    resume_decision, run_state,
+    delivery_labels, human_review_gate, open_issue_read, resume_decision,
+    run_state,
 )
 from orbi.pilot_slots import slot_held_deliveries
 
@@ -246,8 +246,7 @@ def _pick_opened_pr_delivery(
         if skipped_wait_issues and int(issue["number"]) in skipped_wait_issues:
             # Issue #2756: unchanged since the last decided wait — re-emit
             # the yield with no per-candidate GitHub read.
-            journal.event("claim_yield", issue=int(issue["number"]),
-                          reason="scene_human_review_wait")
+            human_review_gate.yield_wait(int(issue["number"]))
             continue
         result = resume_decision.opened_pr_candidate(
             issue, repo=repo, repo_dir=repo_dir, hooks=hooks,
