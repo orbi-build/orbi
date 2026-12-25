@@ -1,0 +1,51 @@
+---
+title: "v0.7.95 release (latest)"
+description: "Orbi v0.7.95 release notes: A delivery waiting for human review costs five GitHub reads on every tick and 5 more changes."
+---
+
+`v0.7.95` was published 2026-12-25T10:26:23Z as the GitHub Release [v0.7.95](https://github.com/orbi-build/orbi/releases/tag/v0.7.95) (release task: Issue #2764).
+
+## Tag state (verified against origin)
+
+| Ref | Object | Points at |
+|---|---|---|
+| `v0.7.95` | annotated tag `c25e8c8375f19e17e7ca7324e5e2e7b2736e302a` | commit `d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66` |
+
+## Release notes
+
+## Changelog
+
+### Features
+
+- A delivery waiting for human review costs five GitHub reads on every tick ([Issue #2756](https://github.com/orbi-build/orbi/issues/2756); [PR #2762](https://github.com/orbi-build/orbi/pull/2762))
+- orbi insights keeps reading and judging after a primary rate-limit refusal, then fails without a report ([Issue #2757](https://github.com/orbi-build/orbi/issues/2757); [PR #2763](https://github.com/orbi-build/orbi/pull/2763))
+
+### Reliability and recovery
+
+- One full disk blocked five unrelated issues in 31 minutes: stop dispatch on ENOSPC and bound retained worktrees ([Issue #2759](https://github.com/orbi-build/orbi/issues/2759); [PR #2760](https://github.com/orbi-build/orbi/pull/2760))
+
+### Deployment and operations
+
+- orbi setup fails on a fresh repo with an empty label set: cannot parse gh label list output '' ([Issue #2754](https://github.com/orbi-build/orbi/issues/2754); [PR #2755](https://github.com/orbi-build/orbi/pull/2755))
+
+### Bug fixes
+
+- A queued ticket is never claimed when 1,000 older open Issues carry only bug or p0 ([Issue #2750](https://github.com/orbi-build/orbi/issues/2750); [PR #2752](https://github.com/orbi-build/orbi/pull/2752))
+- One deleted ticket stops all worktree cleanup ([Issue #2751](https://github.com/orbi-build/orbi/issues/2751); [PR #2753](https://github.com/orbi-build/orbi/pull/2753))
+
+## Contributors
+
+<a href="https://github.com/orbi-build"><img src="https://avatars.githubusercontent.com/in/4897724?v=4&s=48" width="32" height="32" alt="orbi-build" /></a>
+
+- tag: `v0.7.95`
+- release commit: `d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66`
+- release task: Issue #2764
+
+## Tests
+
+- release tests gated by GitHub Actions CI on the release commit d8b711fc97ee39d3c3209a6467e5e45d2d2e9b66 (the #268 CI-wait gate; no local test execution)
+
+
+Released by [Orbi](https://orbi.build/?ref=prfoot-orbi-build)
+
+[![Download Orbi](https://a.fsdn.com/con/app/sf-download-button)](https://sourceforge.net/projects/orbi/files/v0.7.95/v0.7.95%20source%20code.zip/download)
