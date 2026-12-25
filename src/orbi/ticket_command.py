@@ -743,6 +743,7 @@ def process_commands(
 def process_labeled_commands(
     repo: str, label: str, *, commands: Iterable[CommandSpec],
     limit: int = 200, comment_cache: dict[int, list[dict]] | None = None,
+    skip_issues: set[int] | None = None,
     **context: object,
 ) -> None:
     """Run ``commands`` on every open ticket carrying ``label``.
@@ -766,7 +767,10 @@ def process_labeled_commands(
         dispatch_label=dispatch_label if isinstance(dispatch_label, str) else None,
     )
     for issue in reader.labelled(label, limit=limit):
+        number = int(issue["number"])
+        if skip_issues and number in skip_issues:
+            continue
         process_commands(
-            repo, int(issue["number"]), specs,
+            repo, number, specs,
             comment_cache=comment_cache, **context,
         )

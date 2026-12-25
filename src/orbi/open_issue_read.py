@@ -28,7 +28,7 @@ SCAN_CEILING = 1000
 
 # Superset of every field the former per-scan reads requested.
 ISSUE_FIELDS = (
-    "number,title,body,labels,blockedBy,author,milestone,state,url"
+    "number,title,body,labels,blockedBy,author,milestone,state,url,updatedAt"
 )
 
 

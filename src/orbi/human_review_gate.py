@@ -17,6 +17,15 @@ and the decision is re-read from the CURRENT evidence on every scan, so a
 delivery whose column 2 emptied when its checks passed (a green docs-only
 change, for example) is eligible again immediately.
 
+Issue #2756: a KNOWN wait is re-decided from cheap signals only — the
+tick's one open-Issue read (`updatedAt` + labels), this deployment's
+worktree and one open-PR list read (`headRefOid` + `statusCheckRollup`).
+The last decided wait's fingerprint lives in `.orbi/human-review-waits.json`;
+when it still matches, the scan re-emits `claim_yield
+reason=scene_human_review_wait` with no per-candidate GitHub read, and a
+changed wait takes the full read in the same tick. A read failure is not a
+known wait (the candidate proceeds and the dispatch gate decides).
+
 Issue #2522: the two layers are handed DIFFERENT configs. The dispatch
 resolves the repository's effective base branch (its `[[repositories]]`
 entry, then its `.github/orbi.toml` policy) before the review round, while
@@ -39,12 +48,16 @@ known wait costs one extra `gh pr view` only while the gate is on.
 """
 from __future__ import annotations
 
+import hashlib
+import json
+import os
+from pathlib import Path
 from typing import TYPE_CHECKING
 
-from orbi import effective_config, merge_exec, repo_config, review_wait
+from orbi import effective_config, github, merge_exec, repo_config, review_wait
 from orbi.delivery_labels import HUMAN_REVIEW_LABEL, label_name_set
 from orbi.gitops import worktree_path
-from orbi.journal import event
+from orbi.journal import LOGGER, event
 
 if TYPE_CHECKING:
     # Annotation-only: the host configuration the gate is read from.
@@ -111,6 +124,186 @@ def _repository_config(
     )
 
 
+# The local fingerprint of the last decided human-review wait (Issue #2756):
+# a known wait is re-decided from cheap signals until the Issue or its PR
+# changes, so an unchanged wait costs no per-candidate GitHub reads.
+_WAIT_STATE_FILENAME = "human-review-waits.json"
+
+
+def _wait_key(source_repo: str, number: int) -> str:
+    return f"{source_repo}#{number}"
+
+
+def _wait_state_path(config: "RunnerConfig") -> Path:
+    base = (config.slot_dir.parent if config.slot_dir is not None
+            else config.repo_dir / ".orbi")
+    return base / _WAIT_STATE_FILENAME
+
+
+def _load_waits(path: Path) -> dict:
+    """The persisted wait fingerprints; a missing or corrupt file is empty
+    (local state is an optimization bypass, never a delivery decision)."""
+    try:
+        return dict(json.loads(path.read_text(encoding="utf-8"))["waits"])
+    except Exception:
+        return {}
+
+
+def _save_waits(path: Path, waits: dict) -> None:
+    """Write the wait fingerprints atomically; a write failure costs only
+    the optimization, never the tick."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        tmp.write_text(json.dumps({"waits": waits}, sort_keys=True),
+                       encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        # Prose, not a journal event line: the local fingerprint is a
+        # bypass, so a write failure costs the optimization and nothing
+        # else (the one emission point is `orbi.journal.event`).
+        LOGGER.warning("human_review_wait_state_failed (%s)", path,
+                       exc_info=True)
+
+
+def _rollup_fingerprint(rollup: object) -> str:
+    """Stable digest of a PR check rollup, so a finished check is a change."""
+    payload = json.dumps(rollup, sort_keys=True, default=str)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _same_issue_signal(
+    config: "RunnerConfig", source_repo: str, issue: dict, record: dict,
+) -> bool:
+    number = int(issue["number"])
+    run_id = record.get("run_id")
+    run_id_text = run_id if isinstance(run_id, str) else ""
+    return (
+        issue.get("updatedAt") == record.get("updated_at")
+        and sorted(label_name_set(issue)) == record.get("labels")
+        and bool(run_id_text)
+        and worktree_path(
+            config.repo_dir, source_repo, number, run_id_text,
+        ).is_dir()
+    )
+
+
+def _pr_signal_matches(record: dict, pr: object) -> bool:
+    if not isinstance(pr, dict):
+        return False
+    return (
+        pr.get("headRefOid") == record.get("head")
+        and _rollup_fingerprint(pr.get("statusCheckRollup"))
+        == record.get("rollup")
+    )
+
+
+def _open_pr_signals(source_repo: str) -> dict:
+    """One open-PR list read: number -> head + rollup for every candidate."""
+    try:
+        prs = github.list_pull_requests(
+            source_repo, state="open",
+            json_fields="number,headRefOid,statusCheckRollup",
+            limit=200, timeout=30,
+        )
+        return {pr["number"]: pr for pr in prs}
+    except Exception:
+        return {}
+
+
+def unchanged_wait_issues(
+    config: "RunnerConfig | None", source_repo: str, issues: list[dict],
+) -> set[int]:
+    """Opened-PR candidates proven unchanged since their last decided wait.
+
+    The cheap signals are the tick's own Issue read (`updatedAt` + labels),
+    the local worktree held by this deployment, and one open-PR list read
+    covering every candidate (`headRefOid` + `statusCheckRollup`). Any
+    unreadable or different signal leaves the candidate out, so it takes
+    the full per-candidate path exactly as before.
+    """
+    if config is None or not config.human_review_gate or not issues:
+        return set()
+    waits = _load_waits(_wait_state_path(config))
+    matching: list[tuple[int, dict]] = []
+    for issue in issues:
+        number = int(issue["number"])
+        record = waits.get(_wait_key(source_repo, number))
+        if not isinstance(record, dict):
+            continue
+        if not _same_issue_signal(config, source_repo, issue, record):
+            continue
+        matching.append((number, record))
+    if not matching:
+        return set()
+    prs = _open_pr_signals(source_repo)
+    unchanged: set[int] = set()
+    for number, record in matching:
+        if _pr_signal_matches(record, prs.get(record.get("pr"))):
+            unchanged.add(number)
+    return unchanged
+
+
+def _remember_wait(
+    config: "RunnerConfig", source_repo: str, issue: dict, found,
+    head: str | None, rollup: list,
+) -> None:
+    path = _wait_state_path(config)
+    waits = _load_waits(path)
+    number = int(issue["number"])
+    waits[_wait_key(source_repo, number)] = {
+        "updated_at": issue.get("updatedAt"),
+        "labels": sorted(label_name_set(issue)),
+        "run_id": found.parsed.run_id,
+        "pr": github.pr_number(found.parsed.pr_url),
+        "head": head,
+        "rollup": _rollup_fingerprint(rollup),
+    }
+    _save_waits(path, waits)
+
+
+def _forget_wait(
+    config: "RunnerConfig | None", source_repo: str, number: int,
+) -> None:
+    if config is None or not config.human_review_gate:
+        return
+    path = _wait_state_path(config)
+    waits = _load_waits(path)
+    key = _wait_key(source_repo, number)
+    if key not in waits:
+        return
+    waits.pop(key)
+    _save_waits(path, waits)
+
+
+def _wait_decision(
+    config: "RunnerConfig | None", source_repo: str, issue: dict, found,
+    *, publish: bool, comments: list[dict] | None,
+) -> tuple[bool, str | None, list] | None:
+    """`(held, head, rollup)` for an OPEN candidate, or None when it is not
+    a readable gate decision (off, no policy, unreadable or terminal PR)."""
+    if config is None or not config.human_review_gate:
+        return None
+    config = _repository_config(config, source_repo)
+    if config is None:
+        return None
+    number = int(issue["number"])
+    try:
+        pr_state, head, rollup = review_wait.pr_delivery_head_rollup(
+            found.parsed.pr_url, source_repo,
+        )
+    except Exception:
+        return None
+    if pr_state != "OPEN":
+        return None
+    return holds(
+        config, source_repo, number, found.parsed.run_id,
+        label_name_set(issue), pr_url=found.parsed.pr_url,
+        title=issue.get("title"), rollup=rollup, publish=publish,
+        comments=comments,
+    ), head, rollup
+
+
 def wait_holds(
     config: "RunnerConfig | None", source_repo: str, issue: dict, found,
     *, publish: bool = True, comments: list[dict] | None = None,
@@ -121,26 +314,20 @@ def wait_holds(
     preview (Issue #2691): `publish=False` decides the wait without
     posting the checklist.
     """
-    if config is None or not config.human_review_gate:
-        return False
-    config = _repository_config(config, source_repo)
-    if config is None:
-        return False
-    number = int(issue["number"])
-    try:
-        pr_state, _head, rollup = review_wait.pr_delivery_head_rollup(
-            found.parsed.pr_url, source_repo,
-        )
-    except Exception:
-        return False
-    if pr_state != "OPEN":
-        return False
-    return holds(
-        config, source_repo, number, found.parsed.run_id,
-        label_name_set(issue), pr_url=found.parsed.pr_url,
-        title=issue.get("title"), rollup=rollup, publish=publish,
-        comments=comments,
+    decision = _wait_decision(
+        config, source_repo, issue, found,
+        publish=publish, comments=comments,
     )
+    return bool(decision and decision[0])
+
+
+def yield_wait(number: int) -> None:
+    """Journal a known wait's claim yield (the ONE place both paths emit it).
+
+    Issue #2335's scan skip and Issue #2756's unchanged-wait skip yield the
+    same claim with the same reason; one helper keeps the line identical.
+    """
+    event("claim_yield", issue=number, reason="scene_human_review_wait")
 
 
 def skip(
@@ -162,9 +349,16 @@ def skip(
     would use (see `_repository_config`). An unreadable policy is not a
     known wait either — the candidate proceeds and the dispatch blocks it.
     """
-    if not wait_holds(
-            config, source_repo, issue, found, comments=comments):
+    decision = _wait_decision(
+        config, source_repo, issue, found,
+        publish=True, comments=comments,
+    )
+    number = int(issue["number"])
+    if decision is None or not decision[0]:
+        _forget_wait(config, source_repo, number)
         return False
-    event("claim_yield", issue=int(issue["number"]),
-          reason="scene_human_review_wait")
+    _remember_wait(
+        config, source_repo, issue, found, decision[1], decision[2],
+    )
+    yield_wait(number)
     return True

@@ -20,6 +20,8 @@ import pytest
 
 import orbi.gitops as gitops
 import orbi.claim as claim
+import orbi.human_review_gate as human_review_gate
+import orbi.resume_scan as resume_scan
 import orbi.failure as failure
 import orbi.failure_report as failure_report
 import orbi.comment_trust as comment_trust
@@ -33,6 +35,7 @@ import orbi.pi_session as pi_session
 from orbi.run_fields import RunFields
 from orbi import language
 from orbi import progress
+from orbi import tick_reads
 from orbi.delivery_labels import (
     AWAITING_MERGE_LABEL, HUMAN_REVIEW_LABEL, IN_PROGRESS_LABEL,
     PR_OPENED_LABEL, READY_LABEL,
@@ -1490,6 +1493,7 @@ def _gate_config(repo_dir):
     """The host configuration with the human acceptance gate ON."""
     return config_domain.RunnerConfig(
         repo_dir=repo_dir, base_branch="main", human_review_gate=True,
+        slot_dir=repo_dir / ".orbi" / "slots",
     )
 
 
@@ -1507,6 +1511,18 @@ def _human_review_wait(fake, tmp_path, number, *,
     _add_delivery(fake, number, PR_OPENED_LABEL, base_branch=base_branch)
     _killed_run_worktree(tmp_path, number, run_id=f"{number:08x}")
     fake.changed_files = list(changed)
+
+
+def _wait_with_checklist(fake, tmp_path, number, **kwargs):
+    """A human-review wait whose PR-open checklist is already posted."""
+    _human_review_wait(fake, tmp_path, number, **kwargs)
+    fake.comment(
+        number,
+        f"<!-- orbi:run={number:08x} -->\n"
+        f"{human_review.CHECKLIST_MARKER}\n"
+        "existing checklist",
+        login="orbi-bot", association="NONE",
+    )
 
 
 def test_tick_skips_a_human_acceptance_wait_for_an_interrupted_restart(
@@ -1630,8 +1646,8 @@ def test_tick_reads_each_human_review_wait_comment_list_once(
     }
     assert [len(checklists(number)) for number in numbers] == [1] * 10
 
-    # Delete one checklist: the next scan posts it again exactly once
-    # from the complete read, and appends nothing to the other nine.
+    # Issue #2756: delete one checklist: only the changed wait is read in
+    # full and repaired; the nine unchanged waits cost no comment read.
     fake.issues[1]["comments"] = [
         comment for comment in fake.issues[1]["comments"]
         if human_review.CHECKLIST_MARKER not in comment["body"]
@@ -1644,9 +1660,228 @@ def test_tick_reads_each_human_review_wait_comment_list_once(
     assert "https://github.com/owner/repo/pull/1" in (
         checklists(1)[0]["body"]
     )
-    assert _comment_list_reads(fake) == {
-        number: 1 for number in numbers
-    }
+    assert _comment_list_reads(fake) == {1: 1}
+
+
+def _gh_commands(fake, verb, sub=None):
+    return [
+        command for command in fake.commands
+        if len(command) > 2 and command[1] == verb
+        and (sub is None or command[2] == sub)
+    ]
+
+
+def _auth_reads(fake):
+    return [
+        command for command in fake.commands
+        if len(command) > 2 and command[1] == "auth"
+    ]
+
+
+def _collaborator_reads(fake):
+    return [
+        command for command in fake.commands
+        if len(command) > 2 and command[1] == "api"
+        and "collaborators" in command[2]
+    ]
+
+
+def test_tick_skips_unchanged_human_review_waits_without_candidate_reads(
+    monkeypatch, tmp_path, caplog,
+):
+    """Issue #2756: an unchanged known wait re-emits its claim_yield with
+    no per-candidate read — no comments, PR view, permission, auth or
+    Issue view — across N waiting deliveries."""
+    caplog.set_level("INFO")
+    fake = _tick_queue(monkeypatch)
+    numbers = list(range(1, 6))
+    for number in numbers:
+        _wait_with_checklist(fake, tmp_path, number)
+    config = _gate_config(tmp_path)
+    assert _tick(monkeypatch, tmp_path, config=config) is None
+    fake.commands.clear()
+    caplog.clear()
+    assert _tick(monkeypatch, tmp_path, config=config) is None
+    assert caplog.text.count("reason=scene_human_review_wait") == len(numbers)
+    assert _comment_list_reads(fake) == {}
+    assert _gh_commands(fake, "pr", "view") == []
+    assert _gh_commands(fake, "issue", "view") == []
+    assert _collaborator_reads(fake) == []
+    assert _auth_reads(fake) == []
+
+
+def test_unchanged_wait_tick_command_count_does_not_grow_with_n(
+    monkeypatch, tmp_path,
+):
+    """Issue #2756 acceptance: a tick with N unchanged waits issues the
+    same number of gh commands whatever N is."""
+    def second_tick_commands(count, root):
+        root.mkdir()
+        fake = _tick_queue(monkeypatch)
+        for number in range(1, count + 1):
+            _wait_with_checklist(fake, root, number)
+        config = _gate_config(root)
+        tick_reads.begin()
+        try:
+            assert _tick(monkeypatch, root, config=config) is None
+        finally:
+            tick_reads.end()
+        fake.commands.clear()
+        tick_reads.begin()
+        try:
+            assert _tick(monkeypatch, root, config=config) is None
+        finally:
+            tick_reads.end()
+        return list(fake.commands)
+
+    small = second_tick_commands(2, tmp_path / "two")
+    large = second_tick_commands(5, tmp_path / "five")
+    assert len(large) == len(small)
+
+
+def test_changed_wait_is_fully_read_among_unchanged_waits(
+    monkeypatch, tmp_path, caplog,
+):
+    """Issue #2756: in the same tick an unchanged wait is skipped and a
+    changed wait (a person added `ai-human-review`) is read in full and
+    selected."""
+    caplog.set_level("INFO")
+    fake = _tick_queue(monkeypatch)
+    _wait_with_checklist(fake, tmp_path, 1)
+    _wait_with_checklist(fake, tmp_path, 2)
+    config = _gate_config(tmp_path)
+    assert _tick(monkeypatch, tmp_path, config=config) is None
+    fake.issues[2]["labels"].append(HUMAN_REVIEW_LABEL)
+    fake.commands.clear()
+    caplog.clear()
+    repo, issue, scene = _tick(monkeypatch, tmp_path, config=config)
+    assert (repo, issue["number"], scene.parsed.run_id) == (
+        "owner/repo", 2, "00000002",
+    )
+    assert _comment_list_reads(fake) == {2: 1}
+    assert "reason=scene_human_review_wait" in caplog.text
+
+
+def test_finished_checks_redecide_a_known_wait_in_the_same_tick(
+    monkeypatch, tmp_path,
+):
+    """Issue #2756: a wait whose PR checks finished is re-decided from the
+    full evidence in the same tick — a green docs-only delivery becomes
+    eligible immediately."""
+    fake = _tick_queue(monkeypatch)
+    _wait_with_checklist(
+        fake, tmp_path, 1, changed=("docs/workflow.mdx",),
+    )
+    fake.prs[1]["statusCheckRollup"] = [
+        {"name": "tests", "status": "IN_PROGRESS"},
+    ]
+    config = _gate_config(tmp_path)
+    assert _tick(monkeypatch, tmp_path, config=config) is None
+    fake.prs[1]["statusCheckRollup"] = [
+        {"name": "tests", "status": "COMPLETED", "conclusion": "SUCCESS"},
+    ]
+    fake.commands.clear()
+    repo, issue, _scene = _tick(monkeypatch, tmp_path, config=config)
+    assert (repo, issue["number"]) == ("owner/repo", 1)
+    assert _comment_list_reads(fake) == {1: 1}
+
+
+def test_new_comment_on_a_known_wait_is_fully_read_and_record_refreshed(
+    monkeypatch, tmp_path, caplog,
+):
+    """Issue #2756: a new comment changes the Issue's updatedAt and forces
+    the full read; once still a wait, the new fingerprint is recorded so
+    the next unchanged tick is cheap again."""
+    caplog.set_level("INFO")
+    fake = _tick_queue(monkeypatch)
+    _wait_with_checklist(fake, tmp_path, 1)
+    config = _gate_config(tmp_path)
+    assert _tick(monkeypatch, tmp_path, config=config) is None
+    fake.comment(1, "a note from the reviewer", login="maintainer",
+                 association="OWNER")
+    fake.commands.clear()
+    caplog.clear()
+    assert _tick(monkeypatch, tmp_path, config=config) is None
+    assert _comment_list_reads(fake) == {1: 1}
+    assert "reason=scene_human_review_wait" in caplog.text
+    fake.commands.clear()
+    assert _tick(monkeypatch, tmp_path, config=config) is None
+    assert _comment_list_reads(fake) == {}
+
+
+def test_moved_pr_head_on_a_known_wait_is_fully_read_and_record_refreshed(
+    monkeypatch, tmp_path,
+):
+    """Issue #2756: a moved PR head forces the full read; the refreshed
+    record makes the next unchanged tick cheap again."""
+    fake = _tick_queue(monkeypatch)
+    _wait_with_checklist(fake, tmp_path, 1)
+    config = _gate_config(tmp_path)
+    assert _tick(monkeypatch, tmp_path, config=config) is None
+    fake.prs[1]["headRefOid"] = "f" * 40
+    fake.commands.clear()
+    assert _tick(monkeypatch, tmp_path, config=config) is None
+    assert _comment_list_reads(fake) == {1: 1}
+    assert len(_gh_commands(fake, "pr", "view")) == 1
+    fake.commands.clear()
+    assert _tick(monkeypatch, tmp_path, config=config) is None
+    assert _comment_list_reads(fake) == {}
+
+
+def test_unreadable_pr_turns_a_known_wait_back_into_the_full_path(
+    monkeypatch, tmp_path,
+):
+    """Issue #2756 failure path: an unreadable PR is not a known wait — the
+    candidate takes the full path and the dispatch gate decides."""
+    fake = _tick_queue(monkeypatch)
+    _wait_with_checklist(fake, tmp_path, 1)
+    config = _gate_config(tmp_path)
+    assert _tick(monkeypatch, tmp_path, config=config) is None
+    fake.check_read_failure = "Resource not accessible by integration"
+    fake.commands.clear()
+    repo, issue, _scene = _tick(monkeypatch, tmp_path, config=config)
+    assert (repo, issue["number"]) == ("owner/repo", 1)
+    assert _comment_list_reads(fake) == {1: 1}
+
+
+def test_wait_state_write_failure_still_yields_the_wait(
+    monkeypatch, tmp_path, caplog,
+):
+    """Issue #2756: the local wait fingerprint is a bypass — an unwritable
+    state file never changes the wait decision."""
+    caplog.set_level("INFO")
+    state_dir = tmp_path / ".orbi"
+    (state_dir / "human-review-waits.json").mkdir(parents=True)
+    fake = _tick_queue(monkeypatch)
+    _wait_with_checklist(fake, tmp_path, 1)
+    assert _tick(
+        monkeypatch, tmp_path, config=_gate_config(tmp_path),
+    ) is None
+    assert "reason=scene_human_review_wait" in caplog.text
+    assert "human_review_wait_state_failed" in caplog.text
+
+
+def test_unchanged_human_review_waits_falls_back_on_issue_list_failure(
+    monkeypatch, tmp_path,
+):
+    """Issue #2756: a failed open-Issue read is not a known wait."""
+    fake = _tick_queue(monkeypatch)
+    fake.issue_list_failure = "gh: Server Error (HTTP 500)"
+    assert resume_scan.unchanged_human_review_waits(
+        _gate_config(tmp_path), "owner/repo",
+    ) == set()
+
+
+def test_unchanged_wait_issues_is_empty_without_the_gate_or_candidates(
+    tmp_path,
+):
+    """Issue #2756: no gate or no candidates means no known-wait skip."""
+    assert human_review_gate.unchanged_wait_issues(
+        config_domain.RunnerConfig(), "owner/repo", [{"number": 1}],
+    ) == set()
+    assert human_review_gate.unchanged_wait_issues(
+        _gate_config(tmp_path), "owner/repo", [],
+    ) == set()
 
 
 def test_tick_reviews_the_wait_once_a_person_confirms(

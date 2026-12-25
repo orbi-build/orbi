@@ -834,13 +834,12 @@ def pr_review_comments(number: int, *, repo: str) -> list[dict]:
 
 
 def authenticated_github_login() -> str:
-    """Return the login represented by the active ``gh`` credential.
+    """The active gh login, read once per tick (Issue #2756): ``gh api installation`` is unavailable with installation tokens, while ``gh auth status`` reports the account selected in gh's local credential store."""
+    return tick_reads.once(("gh_login",), _resolve_github_login)
 
-    ``gh api installation`` is unavailable with installation tokens, while
-    ``gh auth status`` reports the account selected in gh's credential store.
-    Read that local status instead of guessing a bot name or making an API
-    request that cannot identify this credential shape.
-    """
+
+def _resolve_github_login() -> str:
+    """Read ``gh auth status`` for github.com's active account (no API call)."""
     try:
         # The comments being verified come from github.com.  Restrict the
         # status query to that host so an active account on another configured

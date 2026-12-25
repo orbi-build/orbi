@@ -14,7 +14,10 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
 
-from orbi import delivery_labels, open_issue_read, resume_decision, run_state
+from orbi import (
+    delivery_labels, human_review_gate, open_issue_read, resume_decision,
+    run_state,
+)
 from orbi.pilot_slots import slot_held_deliveries
 
 
@@ -28,6 +31,30 @@ from orbi.pilot_slots import slot_held_deliveries
 # still one query; the scan reads it oldest first until it finds the
 # oldest FREE candidate or the candidates run out.
 OPENED_PR_SCAN_LIMIT = 100
+
+
+def unchanged_human_review_waits(
+    config, repo: str, dispatch_label: str | None = None,
+) -> set[int]:
+    """Opened-PR human-review waits proven unchanged since the last tick.
+
+    Issue #2756: computed once per repo before the tick's sweeps, so the
+    stopped-ticket scan, the orphan-PR sweep and the resume scan all skip
+    the per-candidate reads of an unchanged wait. A read failure is not a
+    known wait (empty set: every candidate takes the full path as before).
+    """
+    if config is None or not config.human_review_gate:
+        return set()
+    try:
+        reader = open_issue_read.open_issues(
+            repo, dispatch_label=dispatch_label,
+        )
+        issues = reader.opened_pr_candidates(limit=OPENED_PR_SCAN_LIMIT)
+        return human_review_gate.unchanged_wait_issues(
+            config, repo, issues,
+        )
+    except Exception:
+        return set()
 
 
 class ResumeHooks(NamedTuple):
@@ -54,6 +81,7 @@ def pick_resumable_delivery(
     status_url: str | None = None,
     review_waiting: list[dict] | None = None, config=None,
     comment_cache: dict[int, list[dict]] | None = None,
+    skipped_wait_issues: set[int] | None = None,
 ) -> tuple[dict, dict] | None:
     """Return the oldest FREE reviewable opened-PR delivery and its scene.
 
@@ -101,6 +129,7 @@ def pick_resumable_delivery(
         hooks=hooks, language_code=language_code, ready_label=ready_label,
         status_url=status_url, review_waiting=review_waiting, config=config,
         comment_cache=comment_cache,
+        skipped_wait_issues=skipped_wait_issues,
     )
 
 
@@ -149,6 +178,7 @@ def _pick_opened_pr_delivery(
     ready_label: str | None = None, status_url: str | None = None,
     review_waiting: list[dict] | None = None, config=None,
     comment_cache: dict[int, list[dict]] | None = None,
+    skipped_wait_issues: set[int] | None = None,
 ) -> tuple[dict, dict] | None:
     """Scan ONE opened-PR label set for the oldest FREE resumable delivery.
 
@@ -212,6 +242,11 @@ def _pick_opened_pr_delivery(
         if (repo, int(issue["number"])) in held:
             # In flight in another live runner: never a second review Pi
             # for it — and no candidate read either.
+            continue
+        if skipped_wait_issues and int(issue["number"]) in skipped_wait_issues:
+            # Issue #2756: unchanged since the last decided wait — re-emit
+            # the yield with no per-candidate GitHub read.
+            human_review_gate.yield_wait(int(issue["number"]))
             continue
         result = resume_decision.opened_pr_candidate(
             issue, repo=repo, repo_dir=repo_dir, hooks=hooks,
