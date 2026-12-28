@@ -6,6 +6,8 @@ English | [简体中文](README.zh-CN.md)
 
 [![Orbi deliveries](https://orbi.build/proof/orbi-build/orbi/badge.svg)](https://orbi.build/proof/orbi-build/orbi?ref=badge-orbi)
 
+[![Orbi Trust Audited Open Source](https://trustopensourcealternative.com/badge/orbi.svg)](https://trustopensourcealternative.com/tool/orbi)
+
 [Try Orbi Cloud — 14-day free trial](https://orbi.build/?ref=gh-readme) · no server, no credit card required
 
 [![Watch the 95-second film](https://img.youtube.com/vi/zvPnE2whb08/maxresdefault.jpg)](https://youtu.be/zvPnE2whb08)
